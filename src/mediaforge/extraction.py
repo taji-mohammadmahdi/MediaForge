@@ -1,0 +1,640 @@
+"""Media metadata extraction for MediaForge using the yt-dlp Python API.
+
+The extraction component validates a media URL, runs yt-dlp metadata
+extraction without downloading, normalizes the returned formats into the
+existing :mod:`mediaforge.formats` representation, and translates yt-dlp
+failures into MediaForge domain errors.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import socket
+import ssl
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from yt_dlp import YoutubeDL
+from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
+from yt_dlp.utils import (
+    GeoRestrictedError,
+    UnsupportedError,
+    UserNotLive,
+)
+
+from mediaforge.errors import (
+    AuthenticationRequiredError,
+    ExtractionError,
+    InvalidFormatError,
+    InvalidURLError,
+    MediaForgeError,
+    MediaUnavailableError,
+    NetworkError,
+    UnsupportedURLError,
+)
+from mediaforge.formats import MediaFormat, parse_formats
+
+__all__ = [
+    "DEFAULT_SOCKET_TIMEOUT",
+    "ExtractionResult",
+    "MediaMetadata",
+    "extract_media",
+]
+
+DEFAULT_SOCKET_TIMEOUT = 30.0
+"""Default timeout in seconds for yt-dlp network operations."""
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+_COLLECTION_TYPES = frozenset({"playlist", "multi_video", "compat_list"})
+
+_INVALID_URL_PATTERNS = (
+    "not a valid url",
+    "invalid url",
+    "unsupported url scheme",
+    "invalid scheme",
+    "malformed url",
+)
+
+_UNSUPPORTED_URL_PATTERNS = (
+    "unsupported url",
+    "no suitable extractor",
+    "no extractor found",
+)
+
+_AUTH_PATTERNS = (
+    "sign in",
+    "log in",
+    "login",
+    "log-in",
+    "authentication",
+    "authenticate",
+    "requires login",
+    "cookies",
+    "cookie",
+    "private video",
+    "video is private",
+    "this video is private",
+    "private",
+    "members-only",
+    "members only",
+    "membership",
+    "members",
+    "join this channel",
+    "registered users",
+    "only available to",
+    "subscription",
+    "subscriber",
+    "age-restricted",
+    "age restricted",
+    "confirm your age",
+    "not a bot",
+    "not a robot",
+    "captcha",
+    "access denied",
+    "access is denied",
+    "unauthorized",
+    "forbidden",
+    "http error 401",
+    "http error 403",
+    "http error 407",
+    "password",
+    "drm",
+)
+
+_UNAVAILABLE_PATTERNS = (
+    "video unavailable",
+    "video is unavailable",
+    "media unavailable",
+    "media is unavailable",
+    "content unavailable",
+    "content is unavailable",
+    "is not available",
+    "are not available",
+    "not available in your country",
+    "not available in your region",
+    "has not made this video available",
+    "no longer available",
+    "has been removed",
+    "was removed",
+    "removed by the uploader",
+    "has been deleted",
+    "was deleted",
+    "does not exist",
+    "no longer exists",
+    "has been terminated",
+    "not found",
+    "http error 404",
+    "http error 410",
+    "geo restricted",
+    "not currently live",
+    "is not live",
+    "live event will begin",
+    "premieres in",
+)
+
+_NETWORK_PATTERNS = (
+    "unable to download webpage",
+    "unable to download api page",
+    "unable to download",
+    "unable to connect",
+    "failed to resolve",
+    "connection refused",
+    "connection reset",
+    "connection aborted",
+    "connection timed out",
+    "timed out",
+    "timeout",
+    "temporary failure in name resolution",
+    "name or service not known",
+    "nodename nor servname",
+    "getaddrinfo failed",
+    "network is unreachable",
+    "no route to host",
+    "remote end closed connection",
+    "certificate verify failed",
+    "ssl:",
+    "proxy",
+    "too many requests",
+    "rate limit",
+    "rate-limit",
+    "http error 429",
+    "http error 500",
+    "http error 502",
+    "http error 503",
+    "http error 504",
+    "http error 5",
+    "bad gateway",
+    "service unavailable",
+    "server error",
+)
+
+
+class _SilentLogger:
+    """yt-dlp logger that suppresses direct console output."""
+
+    def debug(self, message: str) -> None:
+        """Ignore debug messages."""
+
+    def info(self, message: str) -> None:
+        """Ignore informational messages."""
+
+    def warning(self, message: str) -> None:
+        """Ignore warnings."""
+
+    def error(self, message: str) -> None:
+        """Ignore direct error output; errors are raised as exceptions."""
+
+
+@dataclass(frozen=True, slots=True)
+class MediaMetadata:
+    """Descriptive metadata for a single extracted media item.
+
+    Optional fields are ``None`` when the source does not provide them or
+    provides a value that cannot be interpreted safely. No values are
+    fabricated for missing metadata.
+
+    Attributes:
+        source_url: The validated URL passed to the extractor.
+        webpage_url: Canonical webpage URL reported by the extractor, if any.
+        id: Media identifier reported by the extractor, if any.
+        title: Media title, if any.
+        description: Media description, if any.
+        uploader: Uploader or channel name, if available.
+        extractor: Extractor name or key that handled the URL.
+        duration: Duration in seconds, if reported.
+        width: Video width in pixels, if reported.
+        height: Video height in pixels, if reported.
+        fps: Frames per second, if reported.
+        view_count: Reported view count, if available (zero is preserved).
+        upload_date: Parsed upload date, if available and valid.
+    """
+
+    source_url: str
+    webpage_url: str | None = None
+    id: str | None = None
+    title: str | None = None
+    description: str | None = None
+    uploader: str | None = None
+    extractor: str | None = None
+    duration: float | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    view_count: int | None = None
+    upload_date: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionResult:
+    """Metadata and available formats extracted for a media URL.
+
+    Attributes:
+        metadata: Descriptive metadata for the media item.
+        formats: Normalized available formats compatible with
+            :mod:`mediaforge.formats` selection functions.
+    """
+
+    metadata: MediaMetadata
+    formats: tuple[MediaFormat, ...]
+
+    @property
+    def has_formats(self) -> bool:
+        """Whether at least one format was extracted."""
+        return bool(self.formats)
+
+
+def _validate_url(url: object) -> str:
+    if not isinstance(url, str):
+        raise InvalidURLError("Media URL must be a string")
+    candidate = url.strip()
+    if not candidate:
+        raise InvalidURLError("Media URL must not be empty")
+    if any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127
+        for char in candidate
+    ):
+        raise InvalidURLError(f"Invalid media URL: {url!r}")
+
+    try:
+        parsed = urlsplit(candidate)
+        # Accessing port validates numeric range and format.
+        _ = parsed.port
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise InvalidURLError(f"Invalid media URL: {url!r}") from exc
+
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise InvalidURLError(
+            f"Unsupported URL scheme in {url!r}; only http and https are supported"
+        )
+    if not hostname:
+        raise InvalidURLError(f"Invalid media URL (missing host): {url!r}")
+    return candidate
+
+
+def _validate_socket_timeout(socket_timeout: object) -> float | None:
+    if socket_timeout is None:
+        return None
+    if isinstance(socket_timeout, bool) or not isinstance(
+        socket_timeout, (int, float)
+    ):
+        raise TypeError("socket_timeout must be a positive number or None")
+    try:
+        timeout = float(socket_timeout)
+    except OverflowError as exc:
+        raise ValueError(
+            "socket_timeout must be a positive finite number or None"
+        ) from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(
+            "socket_timeout must be a positive finite number or None"
+        )
+    return timeout
+
+
+def _build_ydl_options(socket_timeout: float | None) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        "skip_download": True,
+        "color": "no_color",
+        "logger": _SilentLogger(),
+    }
+    if socket_timeout is not None:
+        options["socket_timeout"] = socket_timeout
+    return options
+
+
+def _optional_text(value: Any) -> str | None:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return None
+
+
+def _first_text(info: Mapping[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        text = _optional_text(info.get(key))
+        if text is not None:
+            return text
+    return None
+
+
+def _optional_positive_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _optional_positive_int(value: Any) -> int | None:
+    number = _optional_positive_float(value)
+    if number is None:
+        return None
+    result = int(number)
+    return result if result > 0 else None
+
+
+def _optional_nonnegative_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return int(number)
+
+
+def _parse_upload_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if len(cleaned) != 8 or not cleaned.isdigit():
+        return None
+    try:
+        return date(int(cleaned[:4]), int(cleaned[4:6]), int(cleaned[6:]))
+    except ValueError:
+        return None
+
+
+def _build_metadata(
+    info: Mapping[str, Any], source_url: str
+) -> MediaMetadata:
+    return MediaMetadata(
+        source_url=source_url,
+        webpage_url=_optional_text(info.get("webpage_url")),
+        id=_optional_text(info.get("id")),
+        title=_optional_text(info.get("title")),
+        description=_optional_text(info.get("description")),
+        uploader=_first_text(info, "uploader", "channel"),
+        extractor=_first_text(info, "extractor", "extractor_key"),
+        duration=_optional_positive_float(info.get("duration")),
+        width=_optional_positive_int(info.get("width")),
+        height=_optional_positive_int(info.get("height")),
+        fps=_optional_positive_float(info.get("fps")),
+        view_count=_optional_nonnegative_int(info.get("view_count")),
+        upload_date=_parse_upload_date(info.get("upload_date")),
+    )
+
+
+def _is_collection(info: Mapping[str, Any]) -> bool:
+    result_type = info.get("_type")
+    if isinstance(result_type, str) and result_type in _COLLECTION_TYPES:
+        return True
+    return info.get("entries") is not None
+
+
+def _build_result(info: Any, source_url: str) -> ExtractionResult:
+    if info is None:
+        raise ExtractionError("Media extraction returned no information")
+    if not isinstance(info, Mapping):
+        raise ExtractionError(
+            "Media extraction returned an unexpected result type"
+        )
+    if _is_collection(info):
+        raise UnsupportedURLError(
+            "Playlist and multi-item media extraction is not supported"
+        )
+
+    raw_formats = info.get("formats")
+    if not isinstance(raw_formats, (list, tuple)) or not raw_formats:
+        raise ExtractionError(
+            "Media extraction returned no available formats"
+        )
+
+    try:
+        parsed_formats = parse_formats(raw_formats)
+    except InvalidFormatError as exc:
+        raise ExtractionError(
+            f"Media extraction returned invalid format data: {exc}"
+        ) from exc
+
+    return ExtractionResult(
+        metadata=_build_metadata(info, source_url),
+        formats=parsed_formats,
+    )
+
+
+def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+
+        related: list[BaseException] = []
+        exc_info = getattr(current, "exc_info", None)
+        if (
+            isinstance(exc_info, tuple)
+            and len(exc_info) >= 2
+            and isinstance(exc_info[1], BaseException)
+        ):
+            related.append(exc_info[1])
+        cause_attr = getattr(current, "cause", None)
+        if isinstance(cause_attr, BaseException):
+            related.append(cause_attr)
+        if current.__cause__ is not None:
+            related.append(current.__cause__)
+        if current.__context__ is not None:
+            related.append(current.__context__)
+        stack.extend(reversed(related))
+
+
+def _clean_message(message: str) -> str:
+    cleaned = _ANSI_ESCAPE_RE.sub("", message)
+    cleaned = " ".join(cleaned.split())
+    if cleaned.upper().startswith("ERROR:"):
+        cleaned = cleaned[len("ERROR:") :].strip()
+    return cleaned
+
+
+def _collect_messages(chain: list[BaseException]) -> list[str]:
+    messages: list[str] = []
+    for item in chain:
+        raw = str(item)
+        if not raw.strip():
+            continue
+        cleaned = _clean_message(raw)
+        if cleaned and cleaned not in messages:
+            messages.append(cleaned)
+    return messages
+
+
+def _analysis_text(messages: list[str]) -> str:
+    joined = " ".join(messages)
+    without_urls = _URL_IN_TEXT_RE.sub(" ", joined)
+    return without_urls.lower()
+
+
+def _classify_extraction_error(
+    exc: BaseException, url: str
+) -> ExtractionError:
+    chain = list(_iter_exception_chain(exc))
+    messages = _collect_messages(chain)
+    primary = messages[0] if messages else ""
+    analysis = _analysis_text(messages)
+
+    def item_message(item: BaseException, default: str) -> str:
+        cleaned = _clean_message(str(item))
+        return cleaned or default
+
+    for item in chain:
+        if isinstance(item, UnsupportedError):
+            return UnsupportedURLError(
+                item_message(item, f"Unsupported media URL: {url}")
+            )
+        if isinstance(item, GeoRestrictedError):
+            return MediaUnavailableError(
+                item_message(
+                    item, f"Media is not available in this region: {url}"
+                )
+            )
+        if isinstance(item, UserNotLive):
+            return MediaUnavailableError(
+                item_message(item, f"Media is not currently live: {url}")
+            )
+        if isinstance(item, HTTPError):
+            status = getattr(item, "status", None)
+            if status in (401, 403, 407):
+                return AuthenticationRequiredError(
+                    item_message(
+                        item,
+                        "Authentication required to access media "
+                        f"(HTTP {status})",
+                    )
+                )
+            if status in (404, 410):
+                return MediaUnavailableError(
+                    item_message(item, f"Media is not available (HTTP {status})")
+                )
+            return NetworkError(
+                item_message(
+                    item, f"Network error while extracting media (HTTP {status})"
+                )
+            )
+        if isinstance(item, TransportError):
+            return NetworkError(
+                item_message(
+                    item, f"Network error while extracting media from {url}"
+                )
+            )
+        if isinstance(item, RequestError):
+            return NetworkError(
+                item_message(
+                    item, f"Network error while extracting media from {url}"
+                )
+            )
+        if isinstance(
+            item,
+            (TimeoutError, ConnectionError, socket.gaierror, ssl.SSLError),
+        ):
+            return NetworkError(
+                item_message(
+                    item, f"Network error while extracting media from {url}"
+                )
+            )
+
+    if any(pattern in analysis for pattern in _INVALID_URL_PATTERNS):
+        return InvalidURLError(primary or f"Invalid media URL: {url}")
+
+    if any(pattern in analysis for pattern in _UNSUPPORTED_URL_PATTERNS):
+        return UnsupportedURLError(
+            primary or f"Unsupported media URL: {url}"
+        )
+
+    if any(pattern in analysis for pattern in _AUTH_PATTERNS):
+        return AuthenticationRequiredError(
+            primary
+            or f"Authentication or access permission is required for {url}"
+        )
+
+    if any(pattern in analysis for pattern in _UNAVAILABLE_PATTERNS):
+        return MediaUnavailableError(
+            primary or f"Media is unavailable at {url}"
+        )
+
+    if any(pattern in analysis for pattern in _NETWORK_PATTERNS):
+        return NetworkError(
+            primary or f"Network error while extracting media from {url}"
+        )
+
+    if primary:
+        return ExtractionError(f"Media extraction failed: {primary}")
+    return ExtractionError(f"Media extraction failed for {url}")
+
+
+def extract_media(
+    url: str,
+    *,
+    socket_timeout: float | None = DEFAULT_SOCKET_TIMEOUT,
+) -> ExtractionResult:
+    """Extract metadata and available formats for a media URL using yt-dlp.
+
+    Extraction is metadata-only: yt-dlp is never asked to download media.
+    The returned formats are normalized :class:`~mediaforge.formats.MediaFormat`
+    instances and can be passed directly to the format selection functions.
+
+    Playlists and other multi-item results are rejected with
+    :class:`UnsupportedURLError` because MediaForge currently handles single
+    media items. Missing or malformed format information raises
+    :class:`ExtractionError`.
+
+    Args:
+        url: An HTTP or HTTPS media URL supported by yt-dlp.
+        socket_timeout: Positive network timeout in seconds, or ``None`` to
+            disable the timeout.
+
+    Returns:
+        An :class:`ExtractionResult` with metadata and available formats.
+
+    Raises:
+        InvalidURLError: If the URL is missing, malformed, or not HTTP(S).
+        UnsupportedURLError: If the URL is unsupported or resolves to a
+            playlist/multi-item result.
+        AuthenticationRequiredError: If the source requires authentication,
+            cookies, membership, or other access permission.
+        MediaUnavailableError: If the media is unavailable, removed,
+            geo-restricted, or not currently live.
+        NetworkError: If extraction fails due to a network or HTTP error.
+        ExtractionError: For incomplete results, invalid extracted format
+            data, or other extraction failures.
+        MediaForgeError: Other domain errors propagated without wrapping.
+        TypeError: If ``socket_timeout`` has an invalid type.
+        ValueError: If ``socket_timeout`` is not positive and finite.
+    """
+    clean_url = _validate_url(url)
+    timeout = _validate_socket_timeout(socket_timeout)
+    options = _build_ydl_options(timeout)
+
+    try:
+        with YoutubeDL(options) as ydl:
+            info = ydl.extract_info(clean_url, download=False)
+    except MediaForgeError:
+        raise
+    except Exception as exc:
+        raise _classify_extraction_error(exc, clean_url) from exc
+
+    return _build_result(info, clean_url)

@@ -6,12 +6,12 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 1 core foundation implemented.**
-> The repository contains an installable package scaffold and three core
+> **Project status: Phase 2 extraction core implemented.**
+> The repository contains an installable package scaffold and four core
 > library modules: domain error management, cross-platform filename handling,
-> and media format parsing/selection. Media extraction, downloading, FFmpeg
-> processing, progress reporting, output validation, and the full CLI are
-> **not yet implemented** and remain planned for later phases.
+> media format parsing/selection, and yt-dlp metadata extraction. Downloading,
+> FFmpeg processing, progress reporting, output validation, and the full CLI
+> are **not yet implemented** and remain planned for later phases.
 
 ## Implemented components
 
@@ -23,7 +23,7 @@ space, permissions, and filename failures. Callers can catch the base class
 for user-facing handling or catch specific subclasses:
 
 - `ExtractionError` → `InvalidURLError`, `UnsupportedURLError`,
-  `AuthenticationRequiredError`
+  `AuthenticationRequiredError`, `MediaUnavailableError`
 - `FormatSelectionError` → `InvalidQualityError`, `FormatUnavailableError`,
   `InvalidFormatError`
 - `DownloadError` → `NetworkError`, `InterruptedDownloadError`
@@ -66,14 +66,33 @@ component:
   `format_spec` (for example `137+140`), `needs_merge`, `is_audio_only`, and
   `selected_height`.
 
+### Media metadata extraction (`mediaforge.extraction`)
+
+- `extract_media(url, *, socket_timeout=30.0)` — validates an HTTP(S) URL, runs
+  yt-dlp metadata extraction with downloading disabled, and returns an
+  `ExtractionResult`. Playlists and multi-item results are rejected with
+  `UnsupportedURLError`.
+- `ExtractionResult` — exposes immutable `MediaMetadata` and normalized
+  `MediaFormat` entries ready for the existing selection functions, plus
+  `has_formats`.
+- `MediaMetadata` — source and canonical webpage URLs, ID, title, description,
+  uploader/channel, extractor, duration, dimensions, FPS, view count, and
+  parsed upload date. Missing or invalid optional values are represented as
+  `None` rather than fabricated.
+- yt-dlp failures are classified into structured domain errors, including
+  invalid or unsupported URLs, authentication/access restrictions (including
+  DRM and private content), unavailable/removed/geo-restricted/not-live media,
+  and network/HTTP failures. Exception chains are inspected while preserving
+  the original cause.
+
 ## Main features
 
 The following capabilities are planned; status tags indicate what already
 exists at the library level versus what still requires implementation.
 
-- **Media extraction (planned):** via the yt-dlp Python API, including
-  available formats, title, duration, website, codecs, resolutions, and
-  estimated sizes.
+- **Media extraction (library implemented; CLI wiring planned):** via the
+  yt-dlp Python API, including available formats, title, duration, website
+  details, codecs, resolutions, and estimated sizes.
 - **Quality selection (library implemented; CLI/download wiring planned):**
   best available, 1080p, 720p, 480p, 360p, or a specific available format. A
   requested maximum resolution is never silently exceeded.
@@ -186,13 +205,16 @@ mediaforge download "https://example.com/video" --format 137+140
 mediaforge download "https://example.com/video" --output ./downloads
 ```
 
-The implemented format-selection library can be used directly:
+The implemented extraction and format-selection libraries can be used
+directly:
 
 ```python
-from mediaforge.formats import MediaFormat, select_format
+from mediaforge.extraction import extract_media
+from mediaforge.formats import select_format
 
-formats = [MediaFormat.from_ytdlp(item) for item in raw_ytdlp_formats]
-selection = select_format(formats, "720p")
+result = extract_media("https://example.com/video")
+selection = select_format(result.formats, "720p")
+print(result.metadata.title)
 print(selection.format_spec)  # e.g. "137+140"
 ```
 
@@ -267,19 +289,20 @@ MediaForge/
 │       ├── __main__.py
 │       ├── cli.py
 │       ├── errors.py
+│       ├── extraction.py
 │       ├── filenames.py
 │       └── formats.py
 └── tests/
     ├── __init__.py
     ├── test_cli.py
     ├── test_errors.py
+    ├── test_extraction.py
     ├── test_filenames.py
     └── test_formats.py
 ```
 
 Planned modules for later phases (not yet created):
 
-- `extraction.py` — yt-dlp metadata and format extraction
 - `downloader.py` — download orchestration
 - `ffmpeg.py` — FFmpeg/FFprobe detection and invocation
 - `progress.py` — Rich progress reporting

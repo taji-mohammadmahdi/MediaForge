@@ -27,6 +27,7 @@ __all__ = [
     "InvalidQualityError",
     "InvalidURLError",
     "MediaForgeError",
+    "MediaUnavailableError",
     "NetworkError",
     "OutputValidationError",
     "PermissionDeniedError",
@@ -56,6 +57,10 @@ class UnsupportedURLError(ExtractionError):
 
 class AuthenticationRequiredError(ExtractionError):
     """Raised when a source requires authentication or access permission."""
+
+
+class MediaUnavailableError(ExtractionError):
+    """Raised when media is unavailable, removed, restricted, or not live."""
 
 
 class FormatSelectionError(MediaForgeError):

@@ -43,6 +43,8 @@ __all__ = [
     "ExtractionResult",
     "MediaMetadata",
     "extract_media",
+    "validate_media_url",
+    "validate_socket_timeout",
 ]
 
 DEFAULT_SOCKET_TIMEOUT = 30.0
@@ -249,7 +251,8 @@ class ExtractionResult:
         return bool(self.formats)
 
 
-def _validate_url(url: object) -> str:
+def validate_media_url(url: object) -> str:
+    """Validate and normalize a media URL for extraction or downloading."""
     if not isinstance(url, str):
         raise InvalidURLError("Media URL must be a string")
     candidate = url.strip()
@@ -279,7 +282,8 @@ def _validate_url(url: object) -> str:
     return candidate
 
 
-def _validate_socket_timeout(socket_timeout: object) -> float | None:
+def validate_socket_timeout(socket_timeout: object) -> float | None:
+    """Validate an optional positive finite socket timeout in seconds."""
     if socket_timeout is None:
         return None
     if isinstance(socket_timeout, bool) or not isinstance(
@@ -625,8 +629,8 @@ def extract_media(
         TypeError: If ``socket_timeout`` has an invalid type.
         ValueError: If ``socket_timeout`` is not positive and finite.
     """
-    clean_url = _validate_url(url)
-    timeout = _validate_socket_timeout(socket_timeout)
+    clean_url = validate_media_url(url)
+    timeout = validate_socket_timeout(socket_timeout)
     options = _build_ydl_options(timeout)
 
     try:

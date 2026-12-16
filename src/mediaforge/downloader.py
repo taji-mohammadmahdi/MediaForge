@@ -1,0 +1,1203 @@
+"""Media download engine for MediaForge.
+
+The download engine connects the normalized extraction and format-selection
+representations to yt-dlp's actual download machinery. Selected formats are
+downloaded individually: muxed or audio-only selections produce one file, while
+a separate video/audio selection produces two independent files for a future
+FFmpeg merge step. No FFmpeg processing or terminal progress UI is implemented
+in this module.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import re
+import shutil
+import socket
+import ssl
+import unicodedata
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from yt_dlp import YoutubeDL
+from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
+from yt_dlp.utils import ContentTooShortError, DownloadCancelled
+
+from mediaforge.errors import (
+    AuthenticationRequiredError,
+    DiskSpaceError,
+    DownloadError,
+    FilenameError,
+    FormatUnavailableError,
+    InterruptedDownloadError,
+    InvalidURLError,
+    MediaForgeError,
+    MediaUnavailableError,
+    NetworkError,
+    PermissionDeniedError,
+    UnsupportedURLError,
+)
+from mediaforge.extraction import (
+    DEFAULT_SOCKET_TIMEOUT,
+    ExtractionResult,
+    MediaMetadata,
+    validate_media_url,
+    validate_socket_timeout,
+)
+from mediaforge.filenames import (
+    DEFAULT_FILENAME_STEM,
+    MAX_FILENAME_BYTES,
+    normalize_extension,
+    sanitize_filename,
+)
+from mediaforge.formats import FormatSelection, MediaFormat
+
+__all__ = [
+    "DownloadResult",
+    "DownloadedFile",
+    "download_media",
+]
+
+_MAX_FILENAME_ATTEMPTS = 1000
+_UNKNOWN_EXTENSION_RESERVE_BYTES = 16
+_SEPARATE_STEM_RESERVE_BYTES = 64
+_FORMAT_TOKEN_MAX_BYTES = 40
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+_DISK_ERRNOS = frozenset(
+    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+)
+_PERMISSION_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
+)
+_DISK_WINERRORS = frozenset({39, 112})
+_PERMISSION_WINERRORS = frozenset({5})
+
+_INTERRUPTED_PATTERNS = (
+    "interrupted by user",
+    "interrupted by the user",
+    "download interrupted",
+    "download was interrupted",
+    "download cancelled",
+    "download canceled",
+    "download was cancelled",
+    "download was canceled",
+    "download aborted",
+    "cancelled by user",
+    "canceled by user",
+    "operation cancelled",
+    "operation canceled",
+    "aborted by user",
+    "content too short",
+)
+
+_DISK_PATTERNS = (
+    "no space left on device",
+    "disk quota exceeded",
+    "not enough disk space",
+    "insufficient disk space",
+    "not enough space",
+    "disk full",
+    "no space available",
+)
+
+_PERMISSION_PATTERNS = (
+    "permission denied",
+    "operation not permitted",
+    "read-only file system",
+    "read only file system",
+    "access is denied",
+    "cannot write file",
+    "failed to write",
+)
+
+_FORMAT_UNAVAILABLE_PATTERNS = (
+    "requested format is not available",
+    "requested format not available",
+    "requested format is unavailable",
+    "format is not available",
+    "format not available",
+    "format is unavailable",
+    "no video formats found",
+    "no formats found",
+    "no video formats available",
+    "no audio formats found",
+)
+
+_AUTH_PATTERNS = (
+    "sign in",
+    "log in",
+    "login",
+    "authentication",
+    "authenticate",
+    "requires login",
+    "cookies",
+    "private video",
+    "video is private",
+    "this video is private",
+    "members-only",
+    "members only",
+    "membership",
+    "join this channel",
+    "age-restricted",
+    "age restricted",
+    "not a bot",
+    "not a robot",
+    "captcha",
+    "access denied",
+    "unauthorized",
+    "forbidden",
+    "http error 401",
+    "http error 403",
+    "http error 407",
+    "drm",
+    "password",
+)
+
+_MEDIA_UNAVAILABLE_PATTERNS = (
+    "video unavailable",
+    "video is unavailable",
+    "media unavailable",
+    "media is unavailable",
+    "content unavailable",
+    "content is unavailable",
+    "is not available",
+    "are not available",
+    "not available in your country",
+    "not available in your region",
+    "has not made this video available",
+    "no longer available",
+    "has been removed",
+    "was removed",
+    "removed by the uploader",
+    "has been deleted",
+    "was deleted",
+    "does not exist",
+    "no longer exists",
+    "has been terminated",
+    "not found",
+    "http error 404",
+    "http error 410",
+    "geo restricted",
+    "not currently live",
+    "is not live",
+)
+
+_INVALID_URL_PATTERNS = (
+    "not a valid url",
+    "invalid url",
+    "unsupported url scheme",
+    "invalid scheme",
+    "malformed url",
+)
+
+_UNSUPPORTED_URL_PATTERNS = (
+    "unsupported url",
+    "no suitable extractor",
+    "no extractor found",
+)
+
+_NETWORK_PATTERNS = (
+    "unable to download video data",
+    "unable to download webpage",
+    "unable to download api page",
+    "unable to download",
+    "unable to connect",
+    "failed to resolve",
+    "connection refused",
+    "connection reset",
+    "connection aborted",
+    "connection timed out",
+    "remote end closed connection",
+    "reset by peer",
+    "broken pipe",
+    "timed out",
+    "timeout",
+    "temporary failure in name resolution",
+    "name or service not known",
+    "nodename nor servname",
+    "getaddrinfo",
+    "network is unreachable",
+    "no route to host",
+    "certificate verify failed",
+    "ssl:",
+    "proxy",
+    "too many requests",
+    "rate limit",
+    "rate-limit",
+    "throttled",
+    "http error 429",
+    "http error 500",
+    "http error 502",
+    "http error 503",
+    "http error 504",
+    "http error 5",
+    "bad gateway",
+    "service unavailable",
+    "server error",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadedFile:
+    """A verified, completely downloaded media file.
+
+    Attributes:
+        format: The selected format that was downloaded into the file.
+        path: Absolute path to the verified output file.
+        size_bytes: Actual size of the downloaded file in bytes.
+    """
+
+    format: MediaFormat
+    path: Path
+    size_bytes: int
+
+    @property
+    def is_video(self) -> bool:
+        """Whether the downloaded format contains video."""
+        return self.format.has_video
+
+    @property
+    def is_audio(self) -> bool:
+        """Whether the downloaded format contains audio."""
+        return self.format.has_audio
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadResult:
+    """Result of a completed download operation.
+
+    A result is only returned after every selected format has been downloaded
+    and verified as a non-empty regular file without remaining partial-download
+    sidecars. Failures raise domain errors instead of returning a result.
+
+    Attributes:
+        metadata: Metadata from the extraction result used for this download.
+        selection: The format selection that was downloaded.
+        output_dir: Absolute destination directory containing the outputs.
+        files: Verified downloaded files in selection order (video, then audio).
+        completed: Whether the download operation completed successfully.
+    """
+
+    metadata: MediaMetadata
+    selection: FormatSelection
+    output_dir: Path
+    files: tuple[DownloadedFile, ...]
+    completed: bool = True
+
+    @property
+    def paths(self) -> tuple[Path, ...]:
+        """Paths of all verified downloaded files."""
+        return tuple(item.path for item in self.files)
+
+    @property
+    def primary_path(self) -> Path:
+        """Path of the first downloaded file."""
+        return self.files[0].path
+
+    @property
+    def video_path(self) -> Path | None:
+        """Path of the downloaded video file, or ``None`` for audio-only."""
+        for item in self.files:
+            if item.format.has_video:
+                return item.path
+        return None
+
+    @property
+    def audio_path(self) -> Path | None:
+        """Path of a standalone or separate audio file, if one was downloaded."""
+        for item in self.files:
+            if item.format.has_audio and not item.format.has_video:
+                return item.path
+        return None
+
+    @property
+    def needs_merge(self) -> bool:
+        """Whether separate video and audio files still need FFmpeg merging."""
+        return self.selection.needs_merge
+
+    @property
+    def is_audio_only(self) -> bool:
+        """Whether the downloaded selection contains only an audio stream."""
+        return self.selection.is_audio_only
+
+    @property
+    def total_bytes(self) -> int:
+        """Total size of all verified downloaded files in bytes."""
+        return sum(item.size_bytes for item in self.files)
+
+
+@dataclass(frozen=True, slots=True)
+class _DownloadPlan:
+    format: MediaFormat
+    output_template: str
+    expected_path: Path | None
+    artifact_prefix: str
+
+
+class _SilentLogger:
+    """yt-dlp logger that suppresses direct console output."""
+
+    def debug(self, message: str) -> None:
+        """Ignore debug messages."""
+
+    def info(self, message: str) -> None:
+        """Ignore informational messages."""
+
+    def warning(self, message: str) -> None:
+        """Ignore warnings."""
+
+    def error(self, message: str) -> None:
+        """Ignore direct error output; failures are raised as exceptions."""
+
+
+def _escape_outtmpl(value: str) -> str:
+    return value.replace("%", "%%")
+
+
+def _entry_prefix_occupied(directory: Path, name: str) -> bool:
+    folded_name = unicodedata.normalize("NFC", name).casefold()
+    folded_prefix = f"{folded_name}."
+    try:
+        for entry in directory.iterdir():
+            folded_entry = unicodedata.normalize("NFC", entry.name).casefold()
+            if folded_entry == folded_name or folded_entry.startswith(
+                folded_prefix
+            ):
+                return True
+    except PermissionError as exc:
+        raise PermissionDeniedError(
+            f"Unable to inspect output directory {directory}: {exc}"
+        ) from exc
+    except OSError as exc:
+        raise _filesystem_error(exc, f"Unable to inspect output directory {directory}") from exc
+    return False
+
+
+def _numbered_safe_stem(
+    stem: str, index: int, max_bytes: int
+) -> str | None:
+    numbering = "" if index == 0 else f" ({index})"
+    available = max_bytes - len(numbering.encode("utf-8"))
+    if available <= 0:
+        return None
+    safe_stem = sanitize_filename(
+        stem,
+        fallback=DEFAULT_FILENAME_STEM,
+        max_bytes=available,
+    )
+    return f"{safe_stem}{numbering}"
+
+
+def _allocate_known_path(directory: Path, stem: str, extension: str) -> Path:
+    normalized_extension = normalize_extension(extension)
+    extension_suffix = f".{normalized_extension}" if normalized_extension else ""
+    max_stem_bytes = MAX_FILENAME_BYTES - len(extension_suffix.encode("utf-8"))
+    if max_stem_bytes <= 0:
+        raise FilenameError(
+            f"Extension {extension_suffix!r} leaves no room for a filename "
+            f"within {MAX_FILENAME_BYTES} bytes."
+        )
+    for index in range(_MAX_FILENAME_ATTEMPTS + 1):
+        safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
+        if safe_stem is None:
+            continue
+        filename = f"{safe_stem}{extension_suffix}"
+        candidate = directory / filename
+        if not os.path.lexists(candidate) and not _entry_prefix_occupied(
+            directory, filename
+        ):
+            return candidate
+
+    raise FilenameError(
+        f"Could not find a unique output filename for {stem!r} after "
+        f"{_MAX_FILENAME_ATTEMPTS} attempts."
+    )
+
+
+def _allocate_unknown_extension_template(
+    directory: Path, stem: str
+) -> tuple[str, str]:
+    max_stem_bytes = MAX_FILENAME_BYTES - _UNKNOWN_EXTENSION_RESERVE_BYTES
+    for index in range(_MAX_FILENAME_ATTEMPTS + 1):
+        safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
+        if safe_stem is None:
+            continue
+        if not _entry_prefix_occupied(directory, safe_stem):
+            escaped_prefix = _escape_outtmpl(str(directory / safe_stem))
+            return f"{escaped_prefix}.%(ext)s", f"{safe_stem}."
+
+    raise FilenameError(
+        f"Could not find a unique output filename for {stem!r} after "
+        f"{_MAX_FILENAME_ATTEMPTS} attempts."
+    )
+
+
+def _base_stem(extraction: ExtractionResult, filename_stem: str | None) -> str:
+    if filename_stem is not None:
+        candidate = filename_stem
+    else:
+        title = extraction.metadata.title
+        identifier = extraction.metadata.id
+        if isinstance(title, str) and title.strip():
+            candidate = title
+        elif isinstance(identifier, str) and identifier.strip():
+            candidate = identifier
+        else:
+            candidate = DEFAULT_FILENAME_STEM
+    if not candidate.strip():
+        return DEFAULT_FILENAME_STEM
+    return candidate
+
+
+def _stream_stem(base_stem: str, fmt: MediaFormat, *, separate: bool) -> str:
+    if not separate:
+        return base_stem
+    format_token = sanitize_filename(
+        f"f{fmt.format_id}",
+        fallback="format",
+        max_bytes=_FORMAT_TOKEN_MAX_BYTES,
+    )
+    max_base_bytes = MAX_FILENAME_BYTES - _SEPARATE_STEM_RESERVE_BYTES
+    safe_base = sanitize_filename(
+        base_stem,
+        fallback=DEFAULT_FILENAME_STEM,
+        max_bytes=max_base_bytes,
+    )
+    return f"{safe_base}.{format_token}"
+
+
+def _build_download_plans(
+    extraction: ExtractionResult,
+    selection: FormatSelection,
+    directory: Path,
+    filename_stem: str | None,
+) -> tuple[_DownloadPlan, ...]:
+    selected_formats = selection.formats
+    separate = len(selected_formats) > 1
+    base_stem = _base_stem(extraction, filename_stem)
+    plans: list[_DownloadPlan] = []
+
+    for fmt in selected_formats:
+        stem = _stream_stem(base_stem, fmt, separate=separate)
+        extension = fmt.ext.strip().lower() if fmt.ext else ""
+        if extension:
+            expected_path = _allocate_known_path(directory, stem, extension)
+            plans.append(
+                _DownloadPlan(
+                    format=fmt,
+                    output_template=_escape_outtmpl(str(expected_path)),
+                    expected_path=expected_path,
+                    artifact_prefix=expected_path.name,
+                )
+            )
+        else:
+            output_template, prefix = _allocate_unknown_extension_template(
+                directory, stem
+            )
+            plans.append(
+                _DownloadPlan(
+                    format=fmt,
+                    output_template=output_template,
+                    expected_path=None,
+                    artifact_prefix=prefix,
+                )
+            )
+    return tuple(plans)
+
+
+def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
+    code = getattr(exc, "errno", None)
+    winerror = getattr(exc, "winerror", None)
+    message = _clean_message(str(exc)).lower()
+    if (
+        code in _DISK_ERRNOS
+        or winerror in _DISK_WINERRORS
+        or any(pattern in message for pattern in _DISK_PATTERNS)
+    ):
+        return DiskSpaceError
+    if (
+        code in _PERMISSION_ERRNOS
+        or winerror in _PERMISSION_WINERRORS
+        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
+    ):
+        return PermissionDeniedError
+    return None
+
+
+def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
+    detail = _clean_message(str(exc)) or type(exc).__name__
+    message = f"{context}: {detail}"
+    kind = _os_error_kind(exc)
+    if kind is DiskSpaceError:
+        return DiskSpaceError(message)
+    if kind is PermissionDeniedError:
+        return PermissionDeniedError(message)
+    return DownloadError(message)
+
+
+def _prepare_output_directory(directory: Path) -> None:
+    try:
+        if directory.exists():
+            if not directory.is_dir():
+                raise DownloadError(
+                    f"Output path is not a directory: {directory}"
+                )
+        else:
+            directory.mkdir(parents=True, exist_ok=True)
+    except MediaForgeError:
+        raise
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to prepare output directory {directory}"
+        ) from exc
+
+    if not os.access(directory, os.W_OK | os.X_OK):
+        raise PermissionDeniedError(
+            f"Output directory is not writable: {directory}"
+        )
+
+
+def _check_disk_space(directory: Path, selection: FormatSelection) -> None:
+    required = 0
+    for fmt in selection.formats:
+        estimated = fmt.estimated_size
+        if estimated is not None:
+            required += estimated
+    if required <= 0:
+        return
+
+    try:
+        usage = shutil.disk_usage(directory)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to check free disk space in {directory}"
+        ) from exc
+    if required > usage.free:
+        raise DiskSpaceError(
+            f"Insufficient disk space in {directory}: selected formats require "
+            f"at least {required} bytes but only {usage.free} bytes are free"
+        )
+
+
+def _validate_selection_against_extraction(
+    extraction: ExtractionResult, selection: FormatSelection
+) -> None:
+    available: dict[str, MediaFormat] = {}
+    for fmt in extraction.formats:
+        available.setdefault(fmt.format_id, fmt)
+
+    for selected in selection.formats:
+        canonical = available.get(selected.format_id)
+        if canonical is None or canonical != selected:
+            raise FormatUnavailableError(
+                f"Selected format {selected.format_id!r} is not available in "
+                "the extraction result"
+            )
+
+
+def _validate_path_arg(output_dir: object) -> Path:
+    if not isinstance(output_dir, (str, os.PathLike)):
+        raise TypeError("output_dir must be a string or path-like object")
+    try:
+        return Path(output_dir).expanduser().resolve()
+    except TypeError as exc:
+        raise TypeError(
+            "output_dir must be a string or path-like object"
+        ) from exc
+
+
+def _build_download_options(
+    plan: _DownloadPlan,
+    socket_timeout: float | None,
+    progress_hook: Callable[[Mapping[str, Any]], Any] | None,
+) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        "skip_download": False,
+        "color": "no_color",
+        "logger": _SilentLogger(),
+        "format": plan.format.format_id,
+        "outtmpl": {"default": plan.output_template},
+        "overwrites": True,
+        "ignoreerrors": False,
+        "nopart": False,
+        "continuedl": True,
+        "fixup": "never",
+        "writesubtitles": False,
+        "writeautomaticsub": False,
+        "writeinfojson": False,
+        "writethumbnail": False,
+        "writedescription": False,
+        "writelink": False,
+    }
+    if socket_timeout is not None:
+        options["socket_timeout"] = socket_timeout
+    if progress_hook is not None:
+        options["progress_hooks"] = [progress_hook]
+    return options
+
+
+def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+
+        related: list[BaseException] = []
+        exc_info = getattr(current, "exc_info", None)
+        if (
+            isinstance(exc_info, tuple)
+            and len(exc_info) >= 2
+            and isinstance(exc_info[1], BaseException)
+        ):
+            related.append(exc_info[1])
+        cause_attr = getattr(current, "cause", None)
+        if isinstance(cause_attr, BaseException):
+            related.append(cause_attr)
+        if current.__cause__ is not None:
+            related.append(current.__cause__)
+        if current.__context__ is not None:
+            related.append(current.__context__)
+        stack.extend(reversed(related))
+
+
+def _clean_message(message: str) -> str:
+    cleaned = _ANSI_ESCAPE_RE.sub("", message)
+    cleaned = " ".join(cleaned.split())
+    if cleaned.upper().startswith("ERROR:"):
+        cleaned = cleaned[len("ERROR:") :].strip()
+    return cleaned
+
+
+def _collect_messages(chain: list[BaseException]) -> list[str]:
+    messages: list[str] = []
+    for item in chain:
+        raw = str(item)
+        if not raw.strip():
+            continue
+        cleaned = _clean_message(raw)
+        if cleaned and cleaned not in messages:
+            messages.append(cleaned)
+    return messages
+
+
+def _analysis_text(message: str) -> str:
+    without_urls = _URL_IN_TEXT_RE.sub(" ", message)
+    return " ".join(without_urls.split()).lower()
+
+
+def _pattern_message(
+    messages: list[str],
+    patterns: tuple[str, ...],
+    fallback: str,
+) -> str | None:
+    for message in messages:
+        analysis = _analysis_text(message)
+        if any(pattern in analysis for pattern in patterns):
+            return message
+    return fallback or None
+
+
+def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
+    chain = list(_iter_exception_chain(exc))
+    messages = _collect_messages(chain)
+    primary = messages[0] if messages else ""
+    combined_analysis = _analysis_text(" ".join(messages))
+
+    def item_message(item: BaseException, fallback: str) -> str:
+        return _clean_message(str(item)) or fallback
+
+    for item in chain:
+        if isinstance(item, DownloadCancelled):
+            return InterruptedDownloadError(
+                item_message(item, f"Download of {url} was interrupted")
+            )
+        if isinstance(item, ContentTooShortError):
+            return InterruptedDownloadError(
+                item_message(item, f"Download of {url} was incomplete")
+            )
+        if isinstance(item, OSError):
+            kind = _os_error_kind(item)
+            if kind is DiskSpaceError:
+                return DiskSpaceError(
+                    item_message(item, f"Insufficient disk space for {url}")
+                )
+            if kind is PermissionDeniedError:
+                return PermissionDeniedError(
+                    item_message(item, f"Permission denied while downloading {url}")
+                )
+        if isinstance(item, HTTPError):
+            status = getattr(item, "status", None)
+            if status in (401, 403, 407):
+                return AuthenticationRequiredError(
+                    item_message(
+                        item,
+                        f"Authentication required to download media (HTTP {status})",
+                    )
+                )
+            if status in (404, 410):
+                return MediaUnavailableError(
+                    item_message(item, f"Media is not available (HTTP {status})")
+                )
+            return NetworkError(
+                item_message(
+                    item, f"Network error while downloading media (HTTP {status})"
+                )
+            )
+        if isinstance(item, TransportError):
+            return NetworkError(
+                item_message(item, f"Network error while downloading {url}")
+            )
+        if isinstance(item, RequestError):
+            return NetworkError(
+                item_message(item, f"Network error while downloading {url}")
+            )
+        if isinstance(
+            item,
+            (TimeoutError, ConnectionError, socket.gaierror, ssl.SSLError),
+        ):
+            return NetworkError(
+                item_message(item, f"Network error while downloading {url}")
+            )
+
+    category_checks: tuple[
+        tuple[tuple[str, ...], type[MediaForgeError], str], ...
+    ] = (
+        (
+            _INTERRUPTED_PATTERNS,
+            InterruptedDownloadError,
+            f"Download of {url} was interrupted",
+        ),
+        (_DISK_PATTERNS, DiskSpaceError, f"Insufficient disk space for {url}"),
+        (
+            _PERMISSION_PATTERNS,
+            PermissionDeniedError,
+            f"Permission denied while downloading {url}",
+        ),
+        (
+            _FORMAT_UNAVAILABLE_PATTERNS,
+            FormatUnavailableError,
+            f"Selected format is unavailable for {url}",
+        ),
+        (
+            _INVALID_URL_PATTERNS,
+            InvalidURLError,
+            f"Invalid media URL: {url}",
+        ),
+        (
+            _UNSUPPORTED_URL_PATTERNS,
+            UnsupportedURLError,
+            f"Unsupported media URL: {url}",
+        ),
+        (
+            _AUTH_PATTERNS,
+            AuthenticationRequiredError,
+            f"Authentication required to download {url}",
+        ),
+        (
+            _MEDIA_UNAVAILABLE_PATTERNS,
+            MediaUnavailableError,
+            f"Media is unavailable at {url}",
+        ),
+        (
+            _NETWORK_PATTERNS,
+            NetworkError,
+            f"Network error while downloading {url}",
+        ),
+    )
+    for patterns, error_type, default in category_checks:
+        if any(pattern in combined_analysis for pattern in patterns):
+            message = _pattern_message(messages, patterns, primary) or default
+            return error_type(message)
+
+    if primary:
+        return DownloadError(f"Media download failed: {primary}")
+    return DownloadError(f"Media download failed for {url}")
+
+
+def _execute_download(
+    url: str,
+    plan: _DownloadPlan,
+    socket_timeout: float | None,
+    progress_hook: Callable[[Mapping[str, Any]], Any] | None,
+) -> Any:
+    options = _build_download_options(plan, socket_timeout, progress_hook)
+    try:
+        with YoutubeDL(options) as ydl:
+            return ydl.extract_info(url, download=True)
+    except MediaForgeError:
+        raise
+    except Exception as exc:
+        raise _classify_download_error(exc, url) from exc
+
+
+def _validate_download_info(info: Any, plan: _DownloadPlan) -> None:
+    if info is None:
+        raise DownloadError("Media downloader returned no information")
+    if not isinstance(info, Mapping):
+        raise DownloadError(
+            "Media downloader returned an unexpected result type"
+        )
+
+    selected_id = plan.format.format_id
+    requested = info.get("requested_downloads")
+    if requested is not None:
+        if not isinstance(requested, (list, tuple)) or len(requested) != 1:
+            raise DownloadError(
+                "Media downloader returned unexpected requested downloads"
+            )
+        entry = requested[0]
+        if not isinstance(entry, Mapping):
+            raise DownloadError(
+                "Media downloader returned invalid download details"
+            )
+        actual_id = entry.get("format_id")
+    else:
+        actual_id = info.get("format_id")
+
+    if actual_id is None:
+        raise DownloadError(
+            "Media downloader did not identify the downloaded format; "
+            f"expected selected format {selected_id!r}"
+        )
+    if actual_id != selected_id:
+        raise DownloadError(
+            f"Downloader used format {actual_id!r} instead of selected "
+            f"format {selected_id!r}"
+        )
+
+
+def _candidate_path_from_value(
+    value: Any, directory: Path
+) -> Path | None:
+    if not isinstance(value, (str, os.PathLike)):
+        return None
+    text = os.fspath(value)
+    if not text:
+        return None
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        candidate = directory / candidate
+    return candidate
+
+
+def _resolve_downloaded_path(
+    info: Mapping[str, Any],
+    plan: _DownloadPlan,
+    directory: Path,
+) -> Path | None:
+    candidates: list[Path | None] = []
+    requested = info.get("requested_downloads")
+    if isinstance(requested, (list, tuple)):
+        for entry in requested:
+            if not isinstance(entry, Mapping):
+                continue
+            for key in ("filepath", "_filename"):
+                candidates.append(
+                    _candidate_path_from_value(entry.get(key), directory)
+                )
+    for key in ("filepath", "_filename"):
+        candidates.append(_candidate_path_from_value(info.get(key), directory))
+    if plan.expected_path is not None:
+        candidates.append(plan.expected_path)
+
+    for candidate in candidates:
+        if candidate is not None and candidate.exists():
+            return candidate
+
+    if plan.expected_path is None:
+        try:
+            matches = [
+                entry
+                for entry in directory.iterdir()
+                if entry.name.startswith(plan.artifact_prefix)
+                and entry.is_file()
+                and not _is_partial_artifact_name(entry.name)
+            ]
+        except OSError as exc:
+            raise _filesystem_error(
+                exc, f"Unable to inspect downloaded files in {directory}"
+            ) from exc
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise DownloadError(
+                "Downloader produced multiple ambiguous output files for "
+                f"format {plan.format.format_id!r}"
+            )
+    return None
+
+
+def _is_partial_artifact_name(name: str) -> bool:
+    return name.endswith((".part", ".ytdl", ".temp")) or ".part-" in name
+
+
+def _has_partial_sidecars(path: Path) -> bool:
+    name = path.name
+    try:
+        for entry in path.parent.iterdir():
+            if entry.name.startswith((f"{name}.part", f"{name}.ytdl")):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _verify_downloaded_file(
+    path: Path | None,
+    plan: _DownloadPlan,
+    directory: Path,
+) -> DownloadedFile:
+    if path is None:
+        raise InterruptedDownloadError(
+            f"Download did not produce an output file for format "
+            f"{plan.format.format_id!r}"
+        )
+    if _is_partial_artifact_name(path.name):
+        raise InterruptedDownloadError(
+            f"Download produced an incomplete temporary file: {path}"
+        )
+
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to resolve downloaded file {path}"
+        ) from exc
+
+    if resolved.parent != directory:
+        raise DownloadError(
+            f"Downloader wrote output outside the destination directory: {path}"
+        )
+    if path.is_symlink() or not resolved.exists() or not resolved.is_file():
+        raise InterruptedDownloadError(
+            f"Download did not produce a complete regular file: {path}"
+        )
+    if _has_partial_sidecars(resolved):
+        raise InterruptedDownloadError(
+            f"Download left partial-download files for: {path}"
+        )
+
+    try:
+        size = resolved.stat().st_size
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect downloaded file {resolved}"
+        ) from exc
+    if size <= 0:
+        raise InterruptedDownloadError(
+            f"Downloaded file is empty: {resolved}"
+        )
+
+    return DownloadedFile(
+        format=plan.format,
+        path=resolved,
+        size_bytes=size,
+    )
+
+
+def _unlink_best_effort(path: Path) -> None:
+    try:
+        if path.is_file() or path.is_symlink():
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _remove_file_with_sidecars(path: Path, directory: Path) -> None:
+    if path.parent != directory:
+        return
+    _unlink_best_effort(path)
+    prefixes = (f"{path.name}.part", f"{path.name}.ytdl")
+    try:
+        for entry in directory.iterdir():
+            if entry.name.startswith(prefixes):
+                _unlink_best_effort(entry)
+    except OSError:
+        pass
+
+
+def _remove_prefix_artifacts(directory: Path, prefix: str) -> None:
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name.startswith(prefix):
+            _unlink_best_effort(entry)
+
+
+def _cleanup_artifacts(
+    directory: Path,
+    plans: list[_DownloadPlan],
+    downloaded: list[DownloadedFile],
+) -> None:
+    for item in downloaded:
+        _remove_file_with_sidecars(item.path, directory)
+    for plan in plans:
+        if plan.expected_path is not None:
+            _remove_file_with_sidecars(plan.expected_path, directory)
+        else:
+            _remove_prefix_artifacts(directory, plan.artifact_prefix)
+
+
+def _validate_download_call(
+    extraction: object,
+    selection: object,
+    output_dir: object,
+    filename_stem: object,
+    socket_timeout: object,
+    progress_hook: object,
+) -> tuple[
+    str,
+    float | None,
+    Path,
+    str | None,
+    Callable[[Mapping[str, Any]], Any] | None,
+]:
+    if not isinstance(extraction, ExtractionResult):
+        raise TypeError("extraction must be an ExtractionResult")
+    if not isinstance(selection, FormatSelection):
+        raise TypeError("selection must be a FormatSelection")
+    if filename_stem is not None and not isinstance(filename_stem, str):
+        raise TypeError("filename_stem must be a string or None")
+    if progress_hook is not None and not callable(progress_hook):
+        raise TypeError("progress_hook must be callable or None")
+
+    directory = _validate_path_arg(output_dir)
+    timeout = validate_socket_timeout(socket_timeout)
+    url = validate_media_url(extraction.metadata.source_url)
+    _validate_selection_against_extraction(extraction, selection)
+    return url, timeout, directory, filename_stem, progress_hook
+
+
+def download_media(
+    extraction: ExtractionResult,
+    selection: FormatSelection,
+    *,
+    output_dir: str | os.PathLike[str] = ".",
+    filename_stem: str | None = None,
+    socket_timeout: float | None = DEFAULT_SOCKET_TIMEOUT,
+    progress_hook: Callable[[Mapping[str, Any]], Any] | None = None,
+) -> DownloadResult:
+    """Download the selected formats using yt-dlp and verify the outputs.
+
+    The selection must have been produced from ``extraction.formats`` (using
+    :func:`mediaforge.formats.select_format` or
+    :func:`mediaforge.formats.select_formats_by_id`). A single muxed or
+    audio-only format is downloaded to one file. A selection containing a
+    video-only format and a separate audio-only format is downloaded as two
+    independent files; merging them with FFmpeg is intentionally left to a
+    later phase.
+
+    Downloads are performed by yt-dlp with the exact selected format IDs, using
+    non-overwriting unique paths in ``output_dir``. Existing files and stale
+    partial-download sidecars are never overwritten. If any stream fails or an
+    output is missing, empty, partial, or belongs to an unexpected format, the
+    operation raises a domain error and removes artifacts created by this call.
+
+    Args:
+        extraction: Extraction result containing metadata and formats.
+        selection: Format selection whose formats are present in ``extraction``.
+        output_dir: Destination directory. It is created when necessary and
+            resolved to an absolute path.
+        filename_stem: Optional raw filename stem. It is sanitized and used
+            with the format extension(s); when omitted, metadata title, ID, or
+            ``"media"`` is used.
+        socket_timeout: Optional positive network timeout in seconds. ``None``
+            disables yt-dlp's socket timeout.
+        progress_hook: Optional callback passed through unchanged to yt-dlp's
+            ``progress_hooks``. No terminal progress display is implemented
+            here.
+
+    Returns:
+        A :class:`DownloadResult` describing verified downloaded files.
+
+    Raises:
+        TypeError: If an argument has an invalid type.
+        ValueError: If ``socket_timeout`` is not positive and finite.
+        InvalidURLError: If the extraction source URL is invalid.
+        FormatUnavailableError: If the selected formats are not part of the
+            extraction result or the downloader reports a missing format.
+        PermissionDeniedError: If the destination or output files cannot be
+            accessed or written.
+        DiskSpaceError: If the known selected size exceeds free space or the
+            filesystem reports an out-of-space error.
+        InterruptedDownloadError: If a download is cancelled, incomplete,
+            empty, or leaves partial sidecars.
+        AuthenticationRequiredError: If the source requires authentication.
+        MediaUnavailableError: If the media is unavailable or removed.
+        NetworkError: If a network or HTTP failure occurs.
+        DownloadError: For other download or filesystem failures.
+        MediaForgeError: Domain errors raised by the downloader are propagated.
+    """
+    (
+        url,
+        timeout,
+        directory,
+        validated_stem,
+        validated_hook,
+    ) = _validate_download_call(
+        extraction,
+        selection,
+        output_dir,
+        filename_stem,
+        socket_timeout,
+        progress_hook,
+    )
+
+    _prepare_output_directory(directory)
+    _check_disk_space(directory, selection)
+    plans = _build_download_plans(
+        extraction,
+        selection,
+        directory,
+        validated_stem,
+    )
+
+    downloaded: list[DownloadedFile] = []
+    attempted_plans: list[_DownloadPlan] = []
+    try:
+        for plan in plans:
+            if _entry_prefix_occupied(directory, plan.artifact_prefix.rstrip(".")):
+                raise DownloadError(
+                    "Output path became occupied before download: "
+                    f"{plan.artifact_prefix}"
+                )
+            attempted_plans.append(plan)
+            info = _execute_download(url, plan, timeout, validated_hook)
+            _validate_download_info(info, plan)
+            output_path = _resolve_downloaded_path(info, plan, directory)
+            downloaded_file = _verify_downloaded_file(
+                output_path, plan, directory
+            )
+            downloaded.append(downloaded_file)
+    except KeyboardInterrupt:
+        _cleanup_artifacts(directory, attempted_plans, downloaded)
+        raise
+    except Exception as exc:
+        _cleanup_artifacts(directory, attempted_plans, downloaded)
+        if isinstance(exc, MediaForgeError):
+            raise
+        raise _classify_download_error(exc, url) from exc
+
+    return DownloadResult(
+        metadata=extraction.metadata,
+        selection=selection,
+        output_dir=directory,
+        files=tuple(downloaded),
+        completed=True,
+    )

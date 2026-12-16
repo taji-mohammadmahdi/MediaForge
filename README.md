@@ -6,12 +6,14 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 2 extraction core implemented.**
-> The repository contains an installable package scaffold and four core
+> **Project status: Phase 3 download engine implemented.**
+> The repository contains an installable package scaffold and five core
 > library modules: domain error management, cross-platform filename handling,
-> media format parsing/selection, and yt-dlp metadata extraction. Downloading,
-> FFmpeg processing, progress reporting, output validation, and the full CLI
-> are **not yet implemented** and remain planned for later phases.
+> media format parsing/selection, yt-dlp metadata extraction, and a real
+> yt-dlp download engine. Downloading is available at the Python library
+> level. FFmpeg merging/remuxing, Rich progress reporting, FFprobe output
+> validation, and the full CLI are **not yet implemented** and remain planned
+> for later phases.
 
 ## Implemented components
 
@@ -85,10 +87,43 @@ component:
   and network/HTTP failures. Exception chains are inspected while preserving
   the original cause.
 
+### Media download engine (`mediaforge.downloader`)
+
+- `download_media(extraction, selection, ...)` downloads the exact selected
+  formats through yt-dlp. Its keyword-only options are `output_dir`,
+  `filename_stem`, `socket_timeout` (default `30.0`), and `progress_hook`. It
+  requires a selection produced from the supplied extraction result, creates
+  the destination directory when needed, checks write access, and preflights
+  known-size disk requirements before starting.
+- A single muxed or audio-only format produces one file. A separate
+  video-plus-audio selection downloads two independent files named with a
+  `.f<format_id>` stream token; FFmpeg merging is intentionally left to a later
+  phase. `needs_merge` remains `True` for that result.
+- Output names are sanitized and collision-safe. Existing files and stale
+  `.part`/`.ytdl` sidecars cause a new unique path to be allocated rather than
+  overwritten. Formats whose extension is unknown use yt-dlp's actual extension
+  instead of being given a fabricated one.
+- Every download is invoked with the exact selected format ID, with playlist
+  handling, metadata sidecars, thumbnails, and post-download fixups disabled.
+  Downloads can be resumed where yt-dlp supports it.
+- Each output is verified to be a non-empty regular file inside the destination
+  directory, with no remaining partial-download sidecars and with metadata
+  identifying the selected format. On failure or interruption, artifacts
+  created by the call are cleaned up; pre-existing files are preserved.
+- Downloader, filesystem, disk-space, permission, format, network, and
+  authentication failures are mapped to the structured domain errors described
+  above, preserving the original exception as the cause.
+- `DownloadedFile` exposes `format`, `path`, and `size_bytes`, plus `is_video`
+  and `is_audio`. `DownloadResult` exposes `metadata`, `selection`,
+  `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
+  `audio_path`, `needs_merge`, `is_audio_only`, and `total_bytes`.
+- `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
+  MediaForge does not render a terminal progress display in this phase.
+
 ## Main features
 
-The following capabilities are planned; status tags indicate what already
-exists at the library level versus what still requires implementation.
+The following capabilities summarize the project; status tags indicate what
+already exists at the library level versus what still requires implementation.
 
 - **Media extraction (library implemented; CLI wiring planned):** via the
   yt-dlp Python API, including available formats, title, duration, website
@@ -100,8 +135,11 @@ exists at the library level versus what still requires implementation.
   cross-platform output names and collision-free path generation.
 - **Error management (library implemented):** structured domain errors for use
   by the extraction, download, FFmpeg, and validation layers.
-- **Download engine (planned):** separate video/audio streams, correct merging,
-  retries, and resumable downloads where the source supports them.
+- **Download engine (library implemented; CLI wiring planned):** downloads
+  exact selected formats through yt-dlp with safe collision-free output paths,
+  known-size disk-space checks, completed-file verification, failure cleanup,
+  and structured error mapping. Separate video/audio selections produce two
+  verified files; merging and remuxing remain planned.
 - **FFmpeg integration (planned):** merging and remuxing, preferring MP4 and
   falling back to MKV when required to preserve streams. No unnecessary
   transcoding and no mislabeled containers.
@@ -183,10 +221,10 @@ python.org, then create a virtual environment and run the same
 > platform instructions follow standard tooling and should be validated before
 > being treated as supported.
 
-## Usage (planned interface)
+## Usage
 
-The CLI currently supports only `--version`. The `info` and `download`
-commands below are planned and are not yet available:
+The CLI currently supports only `--version` and a status message. Full `info`
+and `download` commands are planned and are not yet available:
 
 ```bash
 # Inspect available formats for a URL
@@ -205,18 +243,23 @@ mediaforge download "https://example.com/video" --format 137+140
 mediaforge download "https://example.com/video" --output ./downloads
 ```
 
-The implemented extraction and format-selection libraries can be used
-directly:
+The extraction, format-selection, and download libraries can be used directly:
 
 ```python
+from mediaforge.downloader import download_media
 from mediaforge.extraction import extract_media
 from mediaforge.formats import select_format
 
 result = extract_media("https://example.com/video")
 selection = select_format(result.formats, "720p")
-print(result.metadata.title)
-print(selection.format_spec)  # e.g. "137+140"
+download = download_media(result, selection, output_dir="./downloads")
+print(download.primary_path)
+print(download.total_bytes)
 ```
+
+An actual download requires a working network connection. For a separate
+video/audio selection, `download.paths` contains both verified files and
+`download.needs_merge` is `True`; merging them is planned for the FFmpeg phase.
 
 ## Quality selection
 
@@ -246,8 +289,10 @@ Behavior details:
 
 ## Output format behavior
 
-The following behavior is planned for the FFmpeg processing phase and is not
-yet implemented:
+The download engine currently writes each selected format with the extension
+reported by yt-dlp and does not merge or remux containers. The following
+behavior is planned for the FFmpeg processing phase and is not yet
+implemented:
 
 - MP4 is preferred when the selected streams are compatible with it.
 - MKV is used when MP4 cannot carry the selected streams without re-encoding.
@@ -261,7 +306,8 @@ FFmpeg and FFprobe must be discoverable on `PATH`. Detection and invocation are
 planned for a later phase; when implemented, MediaForge will report a clear
 error if they are missing or unusable. FFmpeg will be used to merge separate
 video and audio streams and to remux containers; FFprobe will be used to
-validate the final output.
+validate the final output. The current download engine does not invoke FFmpeg
+or FFprobe, so separate video and audio downloads remain two files.
 
 ## Troubleshooting
 
@@ -288,6 +334,7 @@ MediaForge/
 │       ├── __init__.py
 │       ├── __main__.py
 │       ├── cli.py
+│       ├── downloader.py
 │       ├── errors.py
 │       ├── extraction.py
 │       ├── filenames.py
@@ -295,6 +342,7 @@ MediaForge/
 └── tests/
     ├── __init__.py
     ├── test_cli.py
+    ├── test_downloader.py
     ├── test_errors.py
     ├── test_extraction.py
     ├── test_filenames.py
@@ -303,7 +351,6 @@ MediaForge/
 
 Planned modules for later phases (not yet created):
 
-- `downloader.py` — download orchestration
 - `ffmpeg.py` — FFmpeg/FFprobe detection and invocation
 - `progress.py` — Rich progress reporting
 - `validation.py` — FFprobe-based output validation

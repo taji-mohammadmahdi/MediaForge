@@ -1,7 +1,8 @@
 """Command-line interface scaffold for MediaForge.
 
 At this stage the CLI only exposes version information and a status message.
-Media extraction and downloading are added in later development phases.
+Media extraction and downloading are available through the library modules;
+full CLI commands are added in a later development phase.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     console = Console()
     console.print(
-        "[bold]MediaForge[/bold] is installed, but the download engine is "
-        "not implemented yet."
+        "[bold]MediaForge[/bold] library modules are installed, but download "
+        "commands are not implemented in the CLI yet."
     )
     return 0

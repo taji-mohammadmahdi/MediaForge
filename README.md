@@ -6,14 +6,14 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 3 download engine implemented.**
-> The repository contains an installable package scaffold and five core
+> **Project status: Phase 4 FFmpeg processing implemented.**
+> The repository contains an installable package scaffold and six core
 > library modules: domain error management, cross-platform filename handling,
-> media format parsing/selection, yt-dlp metadata extraction, and a real
-> yt-dlp download engine. Downloading is available at the Python library
-> level. FFmpeg merging/remuxing, Rich progress reporting, FFprobe output
-> validation, and the full CLI are **not yet implemented** and remain planned
-> for later phases.
+> media format parsing/selection, yt-dlp metadata extraction, a real yt-dlp
+> download engine, and lossless FFmpeg merging/remuxing. Downloading and
+> FFmpeg processing are available at the Python library level. Rich progress
+> reporting, FFprobe output validation, and the full CLI are **not yet
+> implemented** and remain planned for later phases.
 
 ## Implemented components
 
@@ -97,8 +97,9 @@ component:
   known-size disk requirements before starting.
 - A single muxed or audio-only format produces one file. A separate
   video-plus-audio selection downloads two independent files named with a
-  `.f<format_id>` stream token; FFmpeg merging is intentionally left to a later
-  phase. `needs_merge` remains `True` for that result.
+  `.f<format_id>` stream token. Pass the resulting `DownloadResult` to
+  `mediaforge.ffmpeg.process_download` to merge them; `needs_merge` remains
+  `True` for that result.
 - Output names are sanitized and collision-safe. Existing files and stale
   `.part`/`.ytdl` sidecars cause a new unique path to be allocated rather than
   overwritten. Formats whose extension is unknown use yt-dlp's actual extension
@@ -120,6 +121,57 @@ component:
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
   MediaForge does not render a terminal progress display in this phase.
 
+### FFmpeg media processing (`mediaforge.ffmpeg`)
+
+- `find_ffmpeg(executable=None)` locates `ffmpeg` on `PATH` or validates an
+  explicit name/path and returns its resolved absolute path. Missing or
+  unusable executables raise `FFmpegNotFoundError`.
+- `select_container(selection)` chooses a lossless target container for a
+  separate video/audio selection. MP4 is chosen only when both stream codecs
+  are known to be MP4-compatible (`avc1`, `avc3`, `h264`, `hev1`, `hvc1`,
+  `hevc`, `av01`, `av1`, `mp4v` for video; `aac`, `mp4a`, `mp3` for audio,
+  including versioned codec strings such as `avc1.640028` and `mp4a.40.2`).
+  Every other or unknown combination falls back conservatively to MKV.
+- `merge_video_audio(video_path, audio_path, *, selection=None, container=None,
+  output_dir=None, output_stem=None, ffmpeg_executable=None, timeout=None)`
+  combines separate streams with FFmpeg stream copy (`-map 0:v:0 -map 1:a:0
+  -c copy`). Output is never transcoded. Without an explicit `container`, the
+  supplied selection determines MP4 versus MKV; without a selection, MP4-safe
+  file extensions (`.mp4`, `.m4v`, `.mov`, `.m4a`, `.aac`, `.mp3`) are used as
+  a conservative fallback and everything else uses MKV. The default output
+  directory is the video's directory; when a selection is present, a trailing
+  `.f<format_id>` stream token is removed from the default output stem.
+- `remux_media(source_path, *, container, output_dir=None, output_stem=None,
+  ffmpeg_executable=None, timeout=None)` copies all streams (`-map 0 -c copy`)
+  into an explicit `mp4` or `mkv` container. Existing files are never
+  overwritten; collisions receive ` (1)`, ` (2)`, and so on.
+- `process_download(result, *, container=None, output_dir=None,
+  output_stem=None, remove_sources=False, ffmpeg_executable=None, timeout=None)`
+  connects processing to `DownloadResult`. Separate video/audio downloads are
+  merged, single files are remuxed only when an explicit different `container`
+  is requested, and otherwise a single file is returned unchanged without
+  requiring FFmpeg. Original downloaded files are preserved by default; setting
+  `remove_sources=True` removes them only after a new processed output has been
+  successfully published, including on merge or remux success.
+- `ProcessedMedia` is an immutable result with `path`, `container`, `size_bytes`,
+  `operation` (`"merge"`, `"remux"`, or `"none"`), and `source_paths`.
+- Processing is lossless and container labels reflect the actual target
+  container requested from FFmpeg. MP4 is never faked for incompatible streams;
+  only `mp4` and `mkv` outputs are supported, and unsupported containers raise
+  `FFmpegError`.
+- FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside the
+  destination directory. Success requires exit code zero and a non-empty,
+  regular, non-symlink output inside that directory. Publication uses an
+  exclusive placeholder and atomic `os.replace`; existing files, sidecars, case
+  variants, and Unicode-equivalent names are treated as occupied. Temporary
+  files are removed after failures, timeouts, and interruptions.
+- FFmpeg failures are mapped to structured domain errors:
+  `FFmpegNotFoundError`, `FFmpegExecutionError` (with `command`, `returncode`,
+  and `stderr`), `DiskSpaceError`, `PermissionDeniedError`, `FFmpegError`, and
+  `FilenameError`. Optional `timeout` must be positive and finite.
+- FFprobe output validation is not performed in this phase; the module verifies
+  exit status and the resulting file's filesystem properties.
+
 ## Main features
 
 The following capabilities summarize the project; status tags indicate what
@@ -139,13 +191,15 @@ already exists at the library level versus what still requires implementation.
   exact selected formats through yt-dlp with safe collision-free output paths,
   known-size disk-space checks, completed-file verification, failure cleanup,
   and structured error mapping. Separate video/audio selections produce two
-  verified files; merging and remuxing remain planned.
-- **FFmpeg integration (planned):** merging and remuxing, preferring MP4 and
-  falling back to MKV when required to preserve streams. No unnecessary
-  transcoding and no mislabeled containers.
+  verified files that can be handed to the FFmpeg processing module.
+- **FFmpeg integration (library implemented; CLI wiring planned):** lossless
+  merging and remuxing with stream copy, preferring MP4 when codecs are known
+  to be compatible and falling back to MKV otherwise. No transcoding, no
+  overwritten files, no mislabeled containers, and verified safe publication.
 - **Output validation (planned):** FFprobe verification of file existence,
   nonzero size, readable container, and expected video/audio streams before
-  success is reported.
+  success is reported. Current FFmpeg processing verifies exit status and
+  output filesystem properties but does not probe streams with FFprobe.
 - **Rich terminal UI (planned):** title, selected quality, percentage,
   downloaded and total size, speed, ETA, and completion/error states, driven by
   real download callbacks.
@@ -159,15 +213,17 @@ MediaForge does not attempt to bypass DRM or website access controls.
 | Python 3.11 | Application runtime |
 | yt-dlp | Media extraction and downloading |
 | FFmpeg | Stream merging and remuxing |
-| FFprobe | Output validation |
+| FFprobe | Output validation (planned) |
 | Rich | Terminal interface and progress display |
 | Pytest | Automated testing |
 
 ## Prerequisites
 
 - **Python 3.11 or newer** (3.11 is the reference version).
-- **FFmpeg and FFprobe** available on `PATH`. They are required for merging
-  separate video/audio streams and for output validation.
+- **FFmpeg** available on `PATH`, or supplied with `ffmpeg_executable`, for
+  merging separate video/audio streams and remuxing containers.
+- **FFprobe** is not yet invoked; it will be required when the planned output
+  validation phase is implemented.
 - A working network connection for downloads.
 
 Verify your tools:
@@ -243,23 +299,55 @@ mediaforge download "https://example.com/video" --format 137+140
 mediaforge download "https://example.com/video" --output ./downloads
 ```
 
-The extraction, format-selection, and download libraries can be used directly:
+The extraction, format-selection, download, and FFmpeg processing libraries
+can be used directly:
 
 ```python
 from mediaforge.downloader import download_media
 from mediaforge.extraction import extract_media
+from mediaforge.ffmpeg import process_download, remux_media
 from mediaforge.formats import select_format
 
-result = extract_media("https://example.com/video")
-selection = select_format(result.formats, "720p")
-download = download_media(result, selection, output_dir="./downloads")
-print(download.primary_path)
-print(download.total_bytes)
+extraction = extract_media("https://example.com/video")
+selection = select_format(extraction.formats, "720p")
+download = download_media(extraction, selection, output_dir="./downloads")
+processed = process_download(download)
+print(processed.path)
+print(processed.operation)
+print(processed.size_bytes)
 ```
 
 An actual download requires a working network connection. For a separate
 video/audio selection, `download.paths` contains both verified files and
-`download.needs_merge` is `True`; merging them is planned for the FFmpeg phase.
+`download.needs_merge` is `True`; `process_download(download)` merges them
+losslessly into one MP4 or MKV file using the selection metadata. Original
+downloads are preserved by default. Pass `remove_sources=True` to remove them
+only after a new processed file has been published successfully.
+
+For a single downloaded file, `process_download(download)` returns a `"none"`
+result containing the existing verified file without invoking FFmpeg. An
+explicit different container requests a remux, for example
+`process_download(download, container="mkv", output_dir="./processed")`.
+Direct processing is also available:
+
+```python
+from mediaforge.ffmpeg import merge_video_audio, remux_media
+
+merged = merge_video_audio(
+    "./downloads/Video.f137.mp4",
+    "./downloads/Audio.f140.m4a",
+    selection=selection,
+    output_dir="./processed",
+)
+remuxed = remux_media(
+    "./downloads/Recording.mp4",
+    container="mkv",
+    output_dir="./processed",
+)
+```
+
+All processing uses FFmpeg stream copy (`-c copy`) and never transcodes. On
+failures, no partial output is published and temporary files are removed.
 
 ## Quality selection
 
@@ -289,30 +377,49 @@ Behavior details:
 
 ## Output format behavior
 
-The download engine currently writes each selected format with the extension
-reported by yt-dlp and does not merge or remux containers. The following
-behavior is planned for the FFmpeg processing phase and is not yet
-implemented:
+FFmpeg processing is implemented and always performs stream copy without
+transcoding:
 
-- MP4 is preferred when the selected streams are compatible with it.
-- MKV is used when MP4 cannot carry the selected streams without re-encoding.
-- MediaForge never renames a file to `.mp4` when its container is not actually
-  MP4.
-- Transcoding is avoided unless it is strictly required.
+- MP4 is preferred when the selected video and audio codecs are known to be
+  MP4-compatible.
+- MKV is used automatically whenever MP4 compatibility cannot be established,
+  so streams can be copied without re-encoding.
+- An explicit `container="mp4"` or `container="mkv"` overrides automatic
+  selection; unsupported containers are rejected with `FFmpegError`.
+- MediaForge never renames a file to `.mp4` when its actual container is not
+  MP4. Output extensions are derived from the target container passed to
+  FFmpeg, and FFmpeg failure prevents publication.
+- Existing files are never overwritten. Processed output names are sanitized
+  and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
+- Temporary output lives inside the destination directory as
+  `.mediaforge-*.{mp4|mkv}` and is published only after verification. Failed,
+  timed-out, or interrupted operations clean up their temporary artifacts and
+  preserve original sources.
 
 ## FFmpeg requirements
 
-FFmpeg and FFprobe must be discoverable on `PATH`. Detection and invocation are
-planned for a later phase; when implemented, MediaForge will report a clear
-error if they are missing or unusable. FFmpeg will be used to merge separate
-video and audio streams and to remux containers; FFprobe will be used to
-validate the final output. The current download engine does not invoke FFmpeg
-or FFprobe, so separate video and audio downloads remain two files.
+FFmpeg must be discoverable on `PATH`, or an explicit executable can be passed
+with `ffmpeg_executable`. `find_ffmpeg()` validates detection and raises
+`FFmpegNotFoundError` when the binary is missing or unusable. FFmpeg is invoked
+with a command list (no shell) to merge separate video and audio streams and
+to remux containers.
+
+FFprobe is still planned for the output validation phase and is not invoked by
+the current FFmpeg processing module. Single-file no-op processing does not
+require FFmpeg at all.
 
 ## Troubleshooting
 
 - **`ffmpeg` or `ffprobe` not found** — install FFmpeg and confirm both binaries
-  are on `PATH` (`which ffmpeg`, `which ffprobe`).
+  are on `PATH` (`which ffmpeg`, `which ffprobe`), or pass
+  `ffmpeg_executable` to the processing API. FFprobe is only needed when the
+  planned output validation phase is implemented.
+- **Unsupported output container** — FFmpeg processing supports only `mp4` and
+  `mkv`; omit `container` to let MediaForge select a lossless target.
+- **FFmpeg processing failed** — inspect `FFmpegExecutionError.command`,
+  `returncode`, and `stderr`; verify the input files are valid media and supply
+  a compatible explicit container if needed. No processed output is published
+  on failure.
 - **Unsupported URL** — not every site is supported by yt-dlp; check yt-dlp's
   supported-sites list.
 - **Authentication required** — MediaForge does not bypass logins or DRM.
@@ -337,6 +444,7 @@ MediaForge/
 │       ├── downloader.py
 │       ├── errors.py
 │       ├── extraction.py
+│       ├── ffmpeg.py
 │       ├── filenames.py
 │       └── formats.py
 └── tests/
@@ -345,13 +453,14 @@ MediaForge/
     ├── test_downloader.py
     ├── test_errors.py
     ├── test_extraction.py
+    ├── test_ffmpeg.py
+    ├── test_ffmpeg_integration.py
     ├── test_filenames.py
     └── test_formats.py
 ```
 
 Planned modules for later phases (not yet created):
 
-- `ffmpeg.py` — FFmpeg/FFprobe detection and invocation
 - `progress.py` — Rich progress reporting
 - `validation.py` — FFprobe-based output validation
 
@@ -362,6 +471,12 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 pytest
 ```
+
+The test suite includes deterministic mocked FFmpeg tests and real local-media
+integration tests that generate fixtures with FFmpeg and verify results with
+FFprobe. They do not require external websites or network access; real
+integration tests skip cleanly when FFmpeg, FFprobe, or required encoders are
+unavailable.
 
 ## License
 

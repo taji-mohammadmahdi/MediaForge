@@ -1,0 +1,1009 @@
+"""FFmpeg media processing for MediaForge.
+
+This module locates and invokes FFmpeg to combine separately downloaded video
+and audio streams and to remux media into a compatible container without
+re-encoding. It performs lossless stream copies only; it does not transcode,
+render progress UI, or provide FFprobe output validation.
+"""
+
+from __future__ import annotations
+
+import errno
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from mediaforge.downloader import DownloadResult
+from mediaforge.errors import (
+    DiskSpaceError,
+    FFmpegError,
+    FFmpegExecutionError,
+    FFmpegNotFoundError,
+    FilenameError,
+    MediaForgeError,
+    PermissionDeniedError,
+)
+from mediaforge.filenames import (
+    DEFAULT_FILENAME_STEM,
+    MAX_FILENAME_BYTES,
+    sanitize_filename,
+)
+from mediaforge.formats import FormatSelection, MediaFormat
+
+__all__ = [
+    "ProcessedMedia",
+    "find_ffmpeg",
+    "merge_video_audio",
+    "process_download",
+    "remux_media",
+    "select_container",
+]
+
+ProcessingOperation = Literal["merge", "remux", "none"]
+
+_MAX_FILENAME_ATTEMPTS = 1000
+_FORMAT_TOKEN_MAX_BYTES = 40
+_TRANSIENT_OUTPUT_PREFIX = ".mediaforge-"
+_DIAGNOSTIC_LIMIT = 2000
+
+_SUPPORTED_CONTAINERS = frozenset({"mp4", "mkv"})
+_MP4_VIDEO_CODECS = frozenset(
+    {"avc1", "avc3", "h264", "hev1", "hvc1", "hevc", "av01", "av1", "mp4v"}
+)
+_MP4_AUDIO_CODECS = frozenset({"aac", "mp4a", "mp3"})
+_MP4_FILE_EXTENSIONS = frozenset({"mp4", "m4v", "mov", "m4a", "aac", "mp3"})
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+_DISK_ERRNOS = frozenset(
+    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+)
+_PERMISSION_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
+)
+_DISK_WINERRORS = frozenset({39, 112})
+_PERMISSION_WINERRORS = frozenset({5})
+
+_DISK_PATTERNS = (
+    "no space left on device",
+    "disk quota exceeded",
+    "not enough disk space",
+    "insufficient disk space",
+    "not enough space",
+    "disk full",
+    "no space available",
+)
+
+_PERMISSION_PATTERNS = (
+    "permission denied",
+    "operation not permitted",
+    "read-only file system",
+    "read only file system",
+    "access is denied",
+)
+
+_FFMPEG_BASE_ARGUMENTS = (
+    "-hide_banner",
+    "-nostats",
+    "-nostdin",
+    "-loglevel",
+    "error",
+    "-y",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessedMedia:
+    """Result of a completed FFmpeg processing operation.
+
+    Attributes:
+        path: Absolute path to the final processed media file. For a no-op
+            result, this is the existing downloaded file.
+        container: Output container extension used for the result, or the
+            source extension for a no-op result. ``None`` is used only when a
+            no-op source has no extension.
+        size_bytes: Size of the resulting media file in bytes.
+        operation: ``"merge"`` for combined separate streams, ``"remux"`` for
+            container conversion, or ``"none"`` when no processing was needed.
+        source_paths: Absolute input paths used to produce the result.
+    """
+
+    path: Path
+    container: str | None
+    size_bytes: int
+    operation: ProcessingOperation
+    source_paths: tuple[Path, ...]
+
+
+def find_ffmpeg(
+    executable: str | os.PathLike[str] | None = None,
+) -> Path:
+    """Locate a usable FFmpeg executable.
+
+    Args:
+        executable: Optional executable name or path. When omitted,
+            ``"ffmpeg"`` is searched on ``PATH``.
+
+    Returns:
+        Absolute path to the located executable.
+
+    Raises:
+        TypeError: If ``executable`` is not a string or path-like object.
+        FFmpegNotFoundError: If the executable cannot be found.
+    """
+    if executable is None:
+        requested = "ffmpeg"
+    elif isinstance(executable, (str, os.PathLike)):
+        requested = os.fspath(executable)
+    else:
+        raise TypeError(
+            "ffmpeg executable must be a string, path-like object, or None"
+        )
+
+    if not requested.strip():
+        raise FFmpegNotFoundError(
+            "FFmpeg executable not found: an empty executable name was supplied"
+        )
+
+    located = shutil.which(requested)
+    if located is None:
+        raise FFmpegNotFoundError(
+            f"FFmpeg executable not found: {requested!r}. Install FFmpeg and "
+            "ensure it is available on PATH, or supply an explicit executable "
+            "path."
+        )
+
+    path = Path(located)
+    if not path.is_file():
+        raise FFmpegNotFoundError(
+            f"FFmpeg executable not found: {located!r} is not a file"
+        )
+    return path.resolve()
+
+
+def _codec_base(codec: str | None) -> str | None:
+    if codec is None:
+        return None
+    normalized = codec.strip().lower()
+    if not normalized or normalized == "none":
+        return None
+    base = normalized.split(".", 1)[0]
+    return base or None
+
+
+def _video_is_mp4_compatible(codec: str | None) -> bool:
+    base = _codec_base(codec)
+    return base is not None and base in _MP4_VIDEO_CODECS
+
+
+def _audio_is_mp4_compatible(codec: str | None) -> bool:
+    base = _codec_base(codec)
+    return base is not None and base in _MP4_AUDIO_CODECS
+
+
+def select_container(selection: FormatSelection) -> str:
+    """Choose a lossless output container for separate video/audio formats.
+
+    MP4 is selected only when both stream codecs are known to be compatible
+    with MP4. Matroska (MKV) is selected in every other case so that FFmpeg can
+    copy the streams without re-encoding.
+
+    Args:
+        selection: A format selection containing both a video-only format and
+            a separate audio-only format.
+
+    Returns:
+        ``"mp4"`` or ``"mkv"``.
+
+    Raises:
+        TypeError: If ``selection`` is not a :class:`FormatSelection`.
+        FFmpegError: If the selection does not contain both separate streams.
+    """
+    if not isinstance(selection, FormatSelection):
+        raise TypeError("selection must be a FormatSelection")
+    if not selection.needs_merge:
+        raise FFmpegError(
+            "select_container requires a selection with separate video and "
+            "audio streams"
+        )
+    video = selection.video
+    audio = selection.audio
+    if video is None or audio is None:
+        raise FFmpegError(
+            "select_container requires both a video format and an audio format"
+        )
+    if _video_is_mp4_compatible(video.vcodec) and _audio_is_mp4_compatible(
+        audio.acodec
+    ):
+        return "mp4"
+    return "mkv"
+
+
+def _infer_container_from_paths(video_path: Path, audio_path: Path) -> str:
+    video_ext = video_path.suffix.lstrip(".").lower()
+    audio_ext = audio_path.suffix.lstrip(".").lower()
+    if (
+        video_ext in _MP4_FILE_EXTENSIONS
+        and audio_ext in _MP4_FILE_EXTENSIONS
+    ):
+        return "mp4"
+    return "mkv"
+
+
+def _validate_container(container: object) -> str:
+    if not isinstance(container, str):
+        raise TypeError("container must be a string")
+    normalized = container.strip().lower().lstrip(".")
+    if normalized not in _SUPPORTED_CONTAINERS:
+        supported = ", ".join(sorted(_SUPPORTED_CONTAINERS))
+        raise FFmpegError(
+            f"Unsupported output container {container!r}. "
+            f"Supported containers: {supported}."
+        )
+    return normalized
+
+
+def _validate_timeout(timeout: object) -> float | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise TypeError("timeout must be a positive number or None")
+    value = float(timeout)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("timeout must be positive and finite")
+    return value
+
+
+def _validate_output_stem(output_stem: object) -> str | None:
+    if output_stem is not None and not isinstance(output_stem, str):
+        raise TypeError("output_stem must be a string or None")
+    return output_stem
+
+
+def _clean_diagnostic(text: str) -> str:
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    lines = [
+        " ".join(line.split())
+        for line in cleaned.splitlines()
+        if line.strip()
+    ]
+    result = "\n".join(lines)
+    if len(result) > _DIAGNOSTIC_LIMIT:
+        result = result[: _DIAGNOSTIC_LIMIT - 3].rstrip() + "..."
+    return result
+
+
+def _coerce_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
+    code = getattr(exc, "errno", None)
+    winerror = getattr(exc, "winerror", None)
+    message = " ".join(
+        _clean_diagnostic(str(exc)).lower().split()
+    )
+    if (
+        code in _DISK_ERRNOS
+        or winerror in _DISK_WINERRORS
+        or any(pattern in message for pattern in _DISK_PATTERNS)
+    ):
+        return DiskSpaceError
+    if (
+        code in _PERMISSION_ERRNOS
+        or winerror in _PERMISSION_WINERRORS
+        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
+    ):
+        return PermissionDeniedError
+    return None
+
+
+def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
+    detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
+    message = f"{context}: {detail}"
+    kind = _os_error_kind(exc)
+    if kind is DiskSpaceError:
+        return DiskSpaceError(message)
+    if kind is PermissionDeniedError:
+        return PermissionDeniedError(message)
+    return FFmpegError(message)
+
+
+def _validate_input_file(raw_path: object, label: str) -> Path:
+    if not isinstance(raw_path, (str, os.PathLike)):
+        raise TypeError(f"{label} must be a string or path-like object")
+    try:
+        path = Path(raw_path).expanduser().resolve()
+    except (OSError, RuntimeError, TypeError) as exc:
+        if isinstance(exc, TypeError):
+            raise TypeError(
+                f"{label} must be a string or path-like object"
+            ) from exc
+        raise FFmpegError(
+            f"Unable to resolve input media path {raw_path!r}: {exc}"
+        ) from exc
+
+    if not path.exists():
+        raise FFmpegError(f"Input media file does not exist: {path}")
+    if not path.is_file():
+        raise FFmpegError(f"Input media path is not a regular file: {path}")
+    if not os.access(path, os.R_OK):
+        raise PermissionDeniedError(
+            f"Input media file is not readable: {path}"
+        )
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect input media file {path}"
+        ) from exc
+    if size <= 0:
+        raise FFmpegError(f"Input media file is empty: {path}")
+    return path
+
+
+def _resolve_output_directory(
+    output_dir: object, default_directory: Path
+) -> Path:
+    if output_dir is None:
+        return default_directory
+    if not isinstance(output_dir, (str, os.PathLike)):
+        raise TypeError("output_dir must be a string or path-like object")
+    try:
+        return Path(output_dir).expanduser().resolve()
+    except (OSError, RuntimeError, TypeError) as exc:
+        if isinstance(exc, TypeError):
+            raise TypeError(
+                "output_dir must be a string or path-like object"
+            ) from exc
+        raise FFmpegError(
+            f"Unable to resolve output directory {output_dir!r}: {exc}"
+        ) from exc
+
+
+def _prepare_output_directory(directory: Path) -> None:
+    try:
+        if directory.exists():
+            if not directory.is_dir():
+                raise FFmpegError(
+                    f"Output path is not a directory: {directory}"
+                )
+        else:
+            directory.mkdir(parents=True, exist_ok=True)
+    except MediaForgeError:
+        raise
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to prepare output directory {directory}"
+        ) from exc
+
+    if not os.access(directory, os.W_OK | os.X_OK):
+        raise PermissionDeniedError(
+            f"Output directory is not writable: {directory}"
+        )
+
+
+def _numbered_safe_stem(
+    stem: str, index: int, max_bytes: int
+) -> str | None:
+    numbering = "" if index == 0 else f" ({index})"
+    available = max_bytes - len(numbering.encode("utf-8"))
+    if available <= 0:
+        return None
+    safe_stem = sanitize_filename(
+        stem,
+        fallback=DEFAULT_FILENAME_STEM,
+        max_bytes=available,
+    )
+    return f"{safe_stem}{numbering}"
+
+
+def _entry_name_occupied(directory: Path, name: str) -> bool:
+    folded_name = unicodedata.normalize("NFC", name).casefold()
+    folded_prefix = f"{folded_name}."
+    try:
+        for entry in directory.iterdir():
+            folded_entry = unicodedata.normalize("NFC", entry.name).casefold()
+            if folded_entry == folded_name or folded_entry.startswith(
+                folded_prefix
+            ):
+                return True
+    except PermissionError as exc:
+        raise PermissionDeniedError(
+            f"Unable to inspect output directory {directory}: {exc}"
+        ) from exc
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect output directory {directory}"
+        ) from exc
+    return False
+
+
+def _unlink_best_effort(path: Path) -> None:
+    try:
+        if path.is_file() or path.is_symlink():
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _remove_sources(paths: Sequence[Path], protected: Path) -> None:
+    for path in paths:
+        if path != protected:
+            _unlink_best_effort(path)
+
+
+def _create_temp_output(directory: Path, container: str) -> Path:
+    try:
+        file_descriptor, raw_path = tempfile.mkstemp(
+            prefix=_TRANSIENT_OUTPUT_PREFIX,
+            suffix=f".{container}",
+            dir=str(directory),
+        )
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to create temporary output in {directory}"
+        ) from exc
+
+    temp_path = Path(raw_path)
+    try:
+        os.close(file_descriptor)
+    except OSError as exc:
+        _unlink_best_effort(temp_path)
+        raise _filesystem_error(
+            exc, f"Unable to prepare temporary output {temp_path}"
+        ) from exc
+    return temp_path
+
+
+def _verify_temp_output(temp_path: Path, directory: Path) -> int:
+    if temp_path.parent != directory:
+        raise FFmpegError(
+            f"FFmpeg temporary output escaped the destination directory: "
+            f"{temp_path}"
+        )
+    if temp_path.is_symlink():
+        raise FFmpegError(
+            f"FFmpeg produced a symbolic link instead of an output file: "
+            f"{temp_path}"
+        )
+    try:
+        exists = temp_path.exists()
+        is_file = temp_path.is_file() if exists else False
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect FFmpeg output {temp_path}"
+        ) from exc
+    if not exists or not is_file:
+        raise FFmpegError(
+            f"FFmpeg completed without producing a regular output file: "
+            f"{temp_path}"
+        )
+    try:
+        size = temp_path.stat().st_size
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect FFmpeg output {temp_path}"
+        ) from exc
+    if size <= 0:
+        raise FFmpegError(
+            f"FFmpeg completed without producing a non-empty output file: "
+            f"{temp_path}"
+        )
+    return size
+
+
+def _publish_output(
+    temp_path: Path,
+    directory: Path,
+    stem: str,
+    container: str,
+) -> Path:
+    suffix = f".{container}"
+    max_stem_bytes = MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
+    for index in range(_MAX_FILENAME_ATTEMPTS + 1):
+        safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
+        if safe_stem is None:
+            continue
+        filename = f"{safe_stem}{suffix}"
+        candidate = directory / filename
+        if os.path.lexists(candidate) or _entry_name_occupied(
+            directory, filename
+        ):
+            continue
+        try:
+            file_descriptor = os.open(
+                candidate,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o666,
+            )
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise _filesystem_error(
+                exc, f"Unable to create output file {candidate}"
+            ) from exc
+        try:
+            os.close(file_descriptor)
+        except OSError as exc:
+            _unlink_best_effort(candidate)
+            raise _filesystem_error(
+                exc, f"Unable to prepare output file {candidate}"
+            ) from exc
+        try:
+            os.replace(temp_path, candidate)
+        except OSError as exc:
+            _unlink_best_effort(candidate)
+            raise _filesystem_error(
+                exc, f"Unable to finalize processed output {candidate}"
+            ) from exc
+        return candidate
+
+    raise FilenameError(
+        f"Could not find a unique output filename for {stem!r} after "
+        f"{_MAX_FILENAME_ATTEMPTS} attempts."
+    )
+
+
+def _raise_classified_ffmpeg_failure(
+    diagnostic: str, error: FFmpegExecutionError
+) -> None:
+    cleaned = _ANSI_ESCAPE_RE.sub("", diagnostic)
+    analysis = " ".join(cleaned.lower().split())
+    detail = _clean_diagnostic(diagnostic)
+    if any(pattern in analysis for pattern in _DISK_PATTERNS):
+        message = (
+            "FFmpeg could not complete because disk space is insufficient"
+        )
+        if detail:
+            message = f"{message}: {detail}"
+        raise DiskSpaceError(message) from error
+    if any(pattern in analysis for pattern in _PERMISSION_PATTERNS):
+        message = "FFmpeg could not complete because of a permission error"
+        if detail:
+            message = f"{message}: {detail}"
+        raise PermissionDeniedError(message) from error
+    raise error
+
+
+def _run_ffmpeg(
+    executable: Path,
+    arguments: Sequence[str],
+    timeout: float | None,
+) -> None:
+    command = [str(executable), *arguments]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stderr = _coerce_text(exc.stderr)
+        stdout = _coerce_text(exc.stdout)
+        diagnostic = _clean_diagnostic(stderr or stdout)
+        if timeout is None:
+            message = "FFmpeg timed out"
+        else:
+            message = f"FFmpeg timed out after {timeout:g} seconds"
+        if diagnostic:
+            message = f"{message}: {diagnostic}"
+        raise FFmpegExecutionError(
+            message,
+            command=command,
+            returncode=None,
+            stderr=stderr or None,
+        ) from exc
+    except FileNotFoundError as exc:
+        raise FFmpegNotFoundError(
+            f"FFmpeg executable could not be started: {executable}"
+        ) from exc
+    except PermissionError as exc:
+        raise PermissionDeniedError(
+            f"Unable to execute FFmpeg executable: {executable}"
+        ) from exc
+    except OSError as exc:
+        mapped = _filesystem_error(
+            exc, f"Unable to execute FFmpeg executable {executable}"
+        )
+        if isinstance(mapped, (DiskSpaceError, PermissionDeniedError)):
+            raise mapped from exc
+        raise FFmpegExecutionError(
+            str(mapped), command=command
+        ) from exc
+
+    stderr = _coerce_text(getattr(completed, "stderr", None))
+    stdout = _coerce_text(getattr(completed, "stdout", None))
+    returncode = getattr(completed, "returncode", None)
+    if returncode != 0:
+        diagnostic_source = stderr or stdout
+        diagnostic = _clean_diagnostic(diagnostic_source)
+        suffix = f": {diagnostic}" if diagnostic else ""
+        error = FFmpegExecutionError(
+            f"FFmpeg failed with exit code {returncode}{suffix}",
+            command=command,
+            returncode=returncode,
+            stderr=stderr or None,
+        )
+        _raise_classified_ffmpeg_failure(diagnostic_source, error)
+
+
+def _process_to_output(
+    *,
+    ffmpeg_path: Path,
+    directory: Path,
+    stem: str,
+    container: str,
+    input_arguments: Sequence[str],
+    timeout: float | None,
+    operation: Literal["merge", "remux"],
+    source_paths: tuple[Path, ...],
+) -> ProcessedMedia:
+    temp_path = _create_temp_output(directory, container)
+    try:
+        arguments = [
+            *_FFMPEG_BASE_ARGUMENTS,
+            *input_arguments,
+            str(temp_path),
+        ]
+        _run_ffmpeg(ffmpeg_path, arguments, timeout)
+        size = _verify_temp_output(temp_path, directory)
+        final_path = _publish_output(temp_path, directory, stem, container)
+    except BaseException:
+        _unlink_best_effort(temp_path)
+        raise
+    return ProcessedMedia(
+        path=final_path,
+        container=container,
+        size_bytes=size,
+        operation=operation,
+        source_paths=source_paths,
+    )
+
+
+def _merge_output_stem(
+    video_path: Path, video_format: MediaFormat | None
+) -> str:
+    stem = video_path.stem
+    if video_format is None:
+        return stem
+    token = sanitize_filename(
+        f"f{video_format.format_id}",
+        fallback="format",
+        max_bytes=_FORMAT_TOKEN_MAX_BYTES,
+    )
+    suffix = f".{token}"
+    if stem.endswith(suffix) and len(stem) > len(suffix):
+        candidate = stem[: -len(suffix)]
+        if candidate:
+            return candidate
+    return stem
+
+
+def merge_video_audio(
+    video_path: str | os.PathLike[str],
+    audio_path: str | os.PathLike[str],
+    *,
+    selection: FormatSelection | None = None,
+    container: str | None = None,
+    output_dir: str | os.PathLike[str] | None = None,
+    output_stem: str | None = None,
+    ffmpeg_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+) -> ProcessedMedia:
+    """Combine separate video and audio files without re-encoding.
+
+    Streams are copied with FFmpeg (``-c copy``), preserving the original
+    encoded quality. When ``container`` is omitted, MP4 is chosen only when
+    the supplied selection identifies MP4-compatible codecs; otherwise MKV is
+    used. If no selection is supplied, file extensions are used as a
+    conservative fallback.
+
+    The output is written to a temporary file in the destination directory and
+    published under a new, collision-free name only after FFmpeg succeeds and
+    produces a non-empty regular file. Pre-existing files are never
+    overwritten, and temporary or failed output artifacts are removed.
+
+    Args:
+        video_path: Path to the video input file.
+        audio_path: Path to the audio input file.
+        selection: Optional separate video/audio format selection used to
+            choose the output container and derive the default output name.
+        container: Optional explicit output container (``"mp4"`` or
+            ``"mkv"``).
+        output_dir: Destination directory. Defaults to the video file's
+            directory.
+        output_stem: Optional raw output filename stem. When omitted, the stem
+            is derived from the video path, removing a MediaForge stream token
+            when a selection is available.
+        ffmpeg_executable: Optional FFmpeg name or path. Defaults to searching
+            for ``"ffmpeg"`` on ``PATH``.
+        timeout: Optional positive FFmpeg execution timeout in seconds.
+
+    Returns:
+        A :class:`ProcessedMedia` result describing the merged file.
+
+    Raises:
+        TypeError: If an argument has an invalid type.
+        ValueError: If ``timeout`` is not positive and finite.
+        FFmpegNotFoundError: If FFmpeg cannot be located or started.
+        FFmpegExecutionError: If FFmpeg exits unsuccessfully.
+        FFmpegError: If inputs, selection, containers, outputs, or FFmpeg
+            results are invalid.
+        PermissionDeniedError: If a required file or directory is not
+            accessible.
+        DiskSpaceError: If the filesystem reports insufficient space.
+        FilenameError: If no unique output filename can be allocated.
+    """
+    validated_stem = _validate_output_stem(output_stem)
+    validated_timeout = _validate_timeout(timeout)
+    if selection is not None:
+        if not isinstance(selection, FormatSelection):
+            raise TypeError("selection must be a FormatSelection or None")
+        if not selection.needs_merge:
+            raise FFmpegError(
+                "selection must contain separate video and audio streams"
+            )
+
+    video = _validate_input_file(video_path, "video_path")
+    audio = _validate_input_file(audio_path, "audio_path")
+    if video == audio:
+        raise FFmpegError(
+            "Video and audio input paths must be different files"
+        )
+
+    if container is None:
+        if selection is not None:
+            target_container = select_container(selection)
+        else:
+            target_container = _infer_container_from_paths(video, audio)
+    else:
+        target_container = _validate_container(container)
+
+    directory = _resolve_output_directory(output_dir, video.parent)
+    ffmpeg_path = find_ffmpeg(ffmpeg_executable)
+    _prepare_output_directory(directory)
+
+    if validated_stem is None:
+        stem = _merge_output_stem(
+            video, selection.video if selection is not None else None
+        )
+    else:
+        stem = validated_stem
+
+    input_arguments = [
+        "-i",
+        str(video),
+        "-i",
+        str(audio),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c",
+        "copy",
+    ]
+    return _process_to_output(
+        ffmpeg_path=ffmpeg_path,
+        directory=directory,
+        stem=stem,
+        container=target_container,
+        input_arguments=input_arguments,
+        timeout=validated_timeout,
+        operation="merge",
+        source_paths=(video, audio),
+    )
+
+
+def remux_media(
+    source_path: str | os.PathLike[str],
+    *,
+    container: str,
+    output_dir: str | os.PathLike[str] | None = None,
+    output_stem: str | None = None,
+    ffmpeg_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+) -> ProcessedMedia:
+    """Remux a media file into another container without re-encoding.
+
+    All streams from the source are copied with FFmpeg (``-c copy``). The
+    result is published under a collision-free name after successful
+    processing; existing files are never overwritten.
+
+    Args:
+        source_path: Path to the input media file.
+        container: Target output container (``"mp4"`` or ``"mkv"``).
+        output_dir: Destination directory. Defaults to the source file's
+            directory.
+        output_stem: Optional raw output filename stem. Defaults to the source
+            filename stem.
+        ffmpeg_executable: Optional FFmpeg name or path. Defaults to searching
+            for ``"ffmpeg"`` on ``PATH``.
+        timeout: Optional positive FFmpeg execution timeout in seconds.
+
+    Returns:
+        A :class:`ProcessedMedia` result describing the remuxed file.
+
+    Raises:
+        TypeError: If an argument has an invalid type.
+        ValueError: If ``timeout`` is not positive and finite.
+        FFmpegNotFoundError: If FFmpeg cannot be located or started.
+        FFmpegExecutionError: If FFmpeg exits unsuccessfully.
+        FFmpegError: If inputs, containers, outputs, or FFmpeg results are
+            invalid.
+        PermissionDeniedError: If a required file or directory is not
+            accessible.
+        DiskSpaceError: If the filesystem reports insufficient space.
+        FilenameError: If no unique output filename can be allocated.
+    """
+    validated_stem = _validate_output_stem(output_stem)
+    validated_timeout = _validate_timeout(timeout)
+    target_container = _validate_container(container)
+    source = _validate_input_file(source_path, "source_path")
+    directory = _resolve_output_directory(output_dir, source.parent)
+    ffmpeg_path = find_ffmpeg(ffmpeg_executable)
+    _prepare_output_directory(directory)
+
+    stem = validated_stem if validated_stem is not None else source.stem
+    input_arguments = [
+        "-i",
+        str(source),
+        "-map",
+        "0",
+        "-c",
+        "copy",
+    ]
+    return _process_to_output(
+        ffmpeg_path=ffmpeg_path,
+        directory=directory,
+        stem=stem,
+        container=target_container,
+        input_arguments=input_arguments,
+        timeout=validated_timeout,
+        operation="remux",
+        source_paths=(source,),
+    )
+
+
+def _source_container(path: Path) -> str | None:
+    extension = path.suffix.lstrip(".").lower()
+    return extension or None
+
+
+def _file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect media file {path}"
+        ) from exc
+
+
+def process_download(
+    result: DownloadResult,
+    *,
+    container: str | None = None,
+    output_dir: str | os.PathLike[str] | None = None,
+    output_stem: str | None = None,
+    remove_sources: bool = False,
+    ffmpeg_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+) -> ProcessedMedia:
+    """Process the media files represented by a download result.
+
+    Separate video/audio downloads are merged into one file using the
+    selection metadata to choose the output container. Single muxed or
+    audio-only downloads are returned unchanged as a ``"none"`` operation
+    unless an explicit different ``container`` requests a remux.
+
+    Original downloaded files are preserved by default, including on failure.
+    When ``remove_sources`` is true, source files are removed only after a new
+    processed output has been successfully published.
+
+    Args:
+        result: Download result returned by :func:`mediaforge.downloader.download_media`.
+        container: Optional explicit output container (``"mp4"`` or
+            ``"mkv"``). For single-file downloads, omitting it avoids any
+            processing.
+        output_dir: Optional destination directory. Defaults to the download
+            result's output directory.
+        output_stem: Optional raw output filename stem.
+        remove_sources: Whether to remove source files after successful
+            processing that produced a new output. Defaults to ``False``.
+        ffmpeg_executable: Optional FFmpeg name or path.
+        timeout: Optional positive FFmpeg execution timeout in seconds.
+
+    Returns:
+        A :class:`ProcessedMedia` result describing the final output.
+
+    Raises:
+        TypeError: If an argument has an invalid type.
+        ValueError: If ``timeout`` is not positive and finite.
+        FFmpegNotFoundError: If FFmpeg cannot be located or started.
+        FFmpegExecutionError: If FFmpeg exits unsuccessfully.
+        FFmpegError: If inputs, containers, outputs, or FFmpeg results are
+            invalid.
+        PermissionDeniedError: If a required file or directory is not
+            accessible.
+        DiskSpaceError: If the filesystem reports insufficient space.
+        FilenameError: If no unique output filename can be allocated.
+    """
+    if not isinstance(result, DownloadResult):
+        raise TypeError("result must be a DownloadResult")
+    if not isinstance(remove_sources, bool):
+        raise TypeError("remove_sources must be a boolean")
+    validated_stem = _validate_output_stem(output_stem)
+    validated_timeout = _validate_timeout(timeout)
+    if output_dir is not None and not isinstance(
+        output_dir, (str, os.PathLike)
+    ):
+        raise TypeError("output_dir must be a string or path-like object")
+    target_container = (
+        None if container is None else _validate_container(container)
+    )
+
+    if not result.files:
+        raise FFmpegError("Download result contains no downloaded files")
+
+    if result.selection.needs_merge:
+        video = result.video_path
+        audio = result.audio_path
+        if video is None or audio is None:
+            raise FFmpegError(
+                "Download result does not contain both separate video and "
+                "audio files"
+            )
+        processed = merge_video_audio(
+            video,
+            audio,
+            selection=result.selection,
+            container=target_container,
+            output_dir=(
+                output_dir if output_dir is not None else result.output_dir
+            ),
+            output_stem=validated_stem,
+            ffmpeg_executable=ffmpeg_executable,
+            timeout=validated_timeout,
+        )
+        if remove_sources:
+            _remove_sources(processed.source_paths, processed.path)
+        return processed
+
+    source = _validate_input_file(result.primary_path, "downloaded media")
+    current_container = _source_container(source)
+    if target_container is None or target_container == current_container:
+        return ProcessedMedia(
+            path=source,
+            container=current_container,
+            size_bytes=_file_size(source),
+            operation="none",
+            source_paths=(source,),
+        )
+
+    processed = remux_media(
+        source,
+        container=target_container,
+        output_dir=output_dir if output_dir is not None else result.output_dir,
+        output_stem=validated_stem,
+        ffmpeg_executable=ffmpeg_executable,
+        timeout=validated_timeout,
+    )
+    if remove_sources:
+        _remove_sources(processed.source_paths, processed.path)
+    return processed

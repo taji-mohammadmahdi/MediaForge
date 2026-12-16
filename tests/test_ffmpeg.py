@@ -1,0 +1,2183 @@
+"""Tests for FFmpeg media processing in MediaForge."""
+
+from __future__ import annotations
+
+import errno
+import os
+import subprocess
+import unicodedata
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+from mediaforge import ffmpeg as ffmpeg_module
+from mediaforge.downloader import DownloadedFile, DownloadResult
+from mediaforge.errors import (
+    DiskSpaceError,
+    FFmpegError,
+    FFmpegExecutionError,
+    FFmpegNotFoundError,
+    FilenameError,
+    PermissionDeniedError,
+)
+from mediaforge.extraction import MediaMetadata
+from mediaforge.ffmpeg import (
+    ProcessedMedia,
+    find_ffmpeg,
+    merge_video_audio,
+    process_download,
+    remux_media,
+    select_container,
+)
+from mediaforge.formats import FormatSelection, MediaFormat
+
+VALID_URL = "https://example.com/watch?v=abc123"
+BASE_ARGUMENTS = [
+    "-hide_banner",
+    "-nostats",
+    "-nostdin",
+    "-loglevel",
+    "error",
+    "-y",
+]
+FAKE_FFMPEG = Path("/fake/tools/ffmpeg")
+
+
+def write_file(path: Path, content: bytes = b"source media bytes") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path.resolve()
+
+
+def video_format(
+    format_id: str = "137",
+    *,
+    vcodec: str | None = "avc1",
+    acodec: str | None = "none",
+    ext: str = "mp4",
+    height: int = 1080,
+) -> MediaFormat:
+    return MediaFormat(
+        format_id=format_id,
+        ext=ext,
+        width=1920,
+        height=height,
+        vcodec=vcodec,
+        acodec=acodec,
+    )
+
+
+def audio_format(
+    format_id: str = "140",
+    *,
+    acodec: str | None = "mp4a",
+    ext: str = "m4a",
+) -> MediaFormat:
+    return MediaFormat(
+        format_id=format_id,
+        ext=ext,
+        vcodec="none",
+        acodec=acodec,
+        abr=128,
+    )
+
+
+def merge_selection(
+    *,
+    vcodec: str = "avc1",
+    acodec: str = "mp4a",
+    video_id: str = "137",
+    audio_id: str = "140",
+    video_ext: str = "mp4",
+    audio_ext: str = "m4a",
+) -> FormatSelection:
+    return FormatSelection(
+        video=video_format(
+            video_id,
+            vcodec=vcodec,
+            acodec="none",
+            ext=video_ext,
+        ),
+        audio=audio_format(audio_id, acodec=acodec, ext=audio_ext),
+    )
+
+
+def muxed_selection(
+    *,
+    format_id: str = "18",
+    ext: str = "mp4",
+    vcodec: str = "avc1",
+    acodec: str = "mp4a",
+) -> FormatSelection:
+    return FormatSelection(
+        video=video_format(
+            format_id,
+            vcodec=vcodec,
+            acodec=acodec,
+            ext=ext,
+        )
+    )
+
+
+def audio_selection(
+    *,
+    format_id: str = "140",
+    ext: str = "m4a",
+    acodec: str = "mp4a",
+) -> FormatSelection:
+    return FormatSelection(
+        audio=audio_format(format_id, acodec=acodec, ext=ext)
+    )
+
+
+def make_metadata() -> MediaMetadata:
+    return MediaMetadata(
+        source_url=VALID_URL,
+        title="Example Video",
+        id="abc123",
+    )
+
+
+def downloaded_file(fmt: MediaFormat, path: Path) -> DownloadedFile:
+    resolved = path.resolve()
+    return DownloadedFile(
+        format=fmt,
+        path=resolved,
+        size_bytes=resolved.stat().st_size,
+    )
+
+
+def make_result(
+    *,
+    selection: FormatSelection,
+    files: tuple[DownloadedFile, ...],
+    output_dir: Path,
+) -> DownloadResult:
+    return DownloadResult(
+        metadata=make_metadata(),
+        selection=selection,
+        output_dir=output_dir.resolve(),
+        files=files,
+    )
+
+
+class FakeFFmpeg:
+    def __init__(
+        self,
+        executable: Path,
+        content: bytes,
+        runner: Callable[[FakeFFmpeg, list[str], dict[str, Any]], Any] | None,
+    ) -> None:
+        self.executable = executable
+        self.content = content
+        self.runner = runner
+        self.find_calls: list[object] = []
+        self.commands: list[list[str]] = []
+        self.options: list[dict[str, Any]] = []
+
+    def find(self, executable: object = None) -> Path:
+        self.find_calls.append(executable)
+        return self.executable
+
+    def run(
+        self, command: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        command_list = list(command)
+        self.commands.append(command_list)
+        self.options.append(kwargs)
+        if self.runner is not None:
+            return self.runner(self, command_list, kwargs)
+        Path(command_list[-1]).write_bytes(self.content)
+        return subprocess.CompletedProcess(
+            command_list, 0, stdout="", stderr=""
+        )
+
+
+def install_fake_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    runner: Callable[[FakeFFmpeg, list[str], dict[str, Any]], Any] | None = None,
+    content: bytes = b"processed media bytes",
+    executable: Path = FAKE_FFMPEG,
+) -> FakeFFmpeg:
+    fake = FakeFFmpeg(executable, content, runner)
+    monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", fake.find)
+    monkeypatch.setattr(ffmpeg_module.subprocess, "run", fake.run)
+    return fake
+
+
+def completed_runner(
+    *,
+    returncode: int = 0,
+    stdout: str = "",
+    stderr: str = "",
+    content: bytes | None = None,
+) -> Callable[[FakeFFmpeg, list[str], dict[str, Any]], Any]:
+    def runner(
+        fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+    ) -> subprocess.CompletedProcess[str]:
+        if content is not None:
+            Path(command[-1]).write_bytes(content)
+        return subprocess.CompletedProcess(
+            command, returncode, stdout=stdout, stderr=stderr
+        )
+
+    return runner
+
+
+def merge_call(
+    video: Path,
+    audio: Path,
+    output_dir: Path,
+    **kwargs: Any,
+) -> ProcessedMedia:
+    return merge_video_audio(
+        video,
+        audio,
+        selection=merge_selection(),
+        output_dir=output_dir,
+        **kwargs,
+    )
+
+
+@pytest.fixture
+def merge_inputs(tmp_path: Path) -> tuple[Path, Path, Path]:
+    source_dir = tmp_path / "source"
+    video = write_file(
+        source_dir / "Example Video.f137.mp4",
+        b"video source bytes",
+    )
+    audio = write_file(
+        source_dir / "Example Video.f140.m4a",
+        b"audio source bytes",
+    )
+    return video, audio, tmp_path / "output"
+
+
+class TestFindFFmpeg:
+    def test_defaults_to_ffmpeg_on_path(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        executable = write_file(tmp_path / "bin" / "ffmpeg", b"binary")
+        calls: list[str] = []
+        monkeypatch.setattr(
+            ffmpeg_module.shutil,
+            "which",
+            lambda name: calls.append(name) or str(executable),
+        )
+
+        assert find_ffmpeg() == executable
+        assert calls == ["ffmpeg"]
+
+    def test_resolves_relative_explicit_result(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        executable = write_file(
+            tmp_path / "bin" / "custom-ffmpeg", b"binary"
+        )
+        calls: list[str] = []
+
+        def which(name: str) -> str:
+            calls.append(name)
+            return "bin/custom-ffmpeg"
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(ffmpeg_module.shutil, "which", which)
+
+        assert find_ffmpeg("custom-ffmpeg") == executable
+        assert calls == ["custom-ffmpeg"]
+
+    def test_accepts_pathlike_executable(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        executable = write_file(tmp_path / "custom-ffmpeg", b"binary")
+        calls: list[str] = []
+
+        class CustomPath(os.PathLike[str]):
+            def __fspath__(self) -> str:
+                return str(executable)
+
+        def which(name: str) -> str:
+            calls.append(name)
+            return str(executable)
+
+        monkeypatch.setattr(ffmpeg_module.shutil, "which", which)
+
+        assert find_ffmpeg(CustomPath()) == executable
+        assert calls == [str(executable)]
+
+    @pytest.mark.parametrize("value", [123, True, b"ffmpeg", []])
+    def test_rejects_invalid_executable_types(self, value: object) -> None:
+        with pytest.raises(TypeError, match="executable"):
+            find_ffmpeg(value)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_rejects_empty_executable_without_lookup(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        def fail(name: str) -> None:
+            raise AssertionError("shutil.which should not be called")
+
+        monkeypatch.setattr(ffmpeg_module.shutil, "which", fail)
+
+        with pytest.raises(FFmpegNotFoundError, match="empty"):
+            find_ffmpeg(value)
+
+    def test_missing_executable_raises_not_found(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ffmpeg_module.shutil, "which", lambda name: None)
+
+        with pytest.raises(FFmpegNotFoundError) as excinfo:
+            find_ffmpeg()
+
+        message = str(excinfo.value)
+        assert "ffmpeg" in message
+        assert "PATH" in message
+        assert excinfo.value.__cause__ is None
+
+    def test_custom_missing_executable_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ffmpeg_module.shutil, "which", lambda name: None)
+
+        with pytest.raises(FFmpegNotFoundError, match="custom-ffmpeg"):
+            find_ffmpeg("custom-ffmpeg")
+
+    def test_rejects_non_file_executable_result(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(
+            ffmpeg_module.shutil, "which", lambda name: str(tmp_path)
+        )
+
+        with pytest.raises(FFmpegNotFoundError, match="not a file"):
+            find_ffmpeg()
+
+
+class TestSelectContainer:
+    @pytest.mark.parametrize(
+        "vcodec",
+        [
+            "avc1",
+            "avc1.640028",
+            "avc3.640028",
+            "h264",
+            "hev1.1.6.L93.B0",
+            "hvc1.1.6.L93.B0",
+            "hevc",
+            "av01.0.05M.08",
+            "av1",
+            "mp4v.20.9",
+            " AVC1.4D401F ",
+            "MP4V",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "acodec",
+        ["aac", "mp4a", "mp4a.40.2", "mp3", " AAC ", "MP4A.40.2"],
+    )
+    def test_selects_mp4_for_compatible_codecs(
+        self, vcodec: str, acodec: str
+    ) -> None:
+        selection = merge_selection(vcodec=vcodec, acodec=acodec)
+
+        assert select_container(selection) == "mp4"
+
+    @pytest.mark.parametrize(
+        ("vcodec", "acodec"),
+        [
+            ("vp9", "opus"),
+            ("vp8", "opus"),
+            ("theora", "vorbis"),
+            ("mpeg4", "mp4a"),
+            ("unknown", "mp4a"),
+            ("avc1", "opus"),
+            ("avc1", "vorbis"),
+            ("avc1", "unknown"),
+            ("vp9", "aac"),
+            ("VP09.00.10.08", "OPUS"),
+            ("AVC1", "PCM_S16LE"),
+        ],
+    )
+    def test_selects_mkv_for_any_incompatible_codec(
+        self, vcodec: str, acodec: str
+    ) -> None:
+        selection = merge_selection(vcodec=vcodec, acodec=acodec)
+
+        assert select_container(selection) == "mkv"
+
+    @pytest.mark.parametrize(
+        "selection",
+        [muxed_selection(), audio_selection()],
+    )
+    def test_requires_separate_streams(
+        self, selection: FormatSelection
+    ) -> None:
+        with pytest.raises(FFmpegError, match="separate"):
+            select_container(selection)
+
+    @pytest.mark.parametrize("value", [None, "137+140", object()])
+    def test_rejects_non_selection_types(self, value: object) -> None:
+        with pytest.raises(TypeError, match="FormatSelection"):
+            select_container(value)  # type: ignore[arg-type]
+
+
+class TestMergeValidation:
+    def test_rejects_invalid_selection_type(self, tmp_path: Path) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(TypeError, match="selection"):
+            merge_video_audio(
+                video,
+                audio,
+                selection="137+140",  # type: ignore[arg-type]
+            )
+
+    def test_rejects_selection_without_separate_streams(
+        self, tmp_path: Path
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(FFmpegError, match="separate"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=muxed_selection(),
+            )
+
+    def test_rejects_identical_input_paths(self, tmp_path: Path) -> None:
+        video = write_file(tmp_path / "video.mp4")
+
+        with pytest.raises(FFmpegError, match="different"):
+            merge_video_audio(
+                video,
+                video,
+                selection=merge_selection(),
+            )
+
+    @pytest.mark.parametrize("missing_video", [True, False])
+    def test_rejects_missing_input_files(
+        self, tmp_path: Path, missing_video: bool
+    ) -> None:
+        missing = tmp_path / "missing.mp4"
+        video = missing if missing_video else write_file(tmp_path / "v.mp4")
+        audio = write_file(tmp_path / "a.m4a") if missing_video else missing
+
+        with pytest.raises(FFmpegError, match="does not exist"):
+            merge_video_audio(video, audio, selection=merge_selection())
+
+    @pytest.mark.parametrize("directory_video", [True, False])
+    def test_rejects_directory_inputs(
+        self, tmp_path: Path, directory_video: bool
+    ) -> None:
+        directory = tmp_path / "folder"
+        directory.mkdir()
+        video = directory if directory_video else write_file(tmp_path / "v.mp4")
+        audio = write_file(tmp_path / "a.m4a") if directory_video else directory
+
+        with pytest.raises(FFmpegError, match="regular file"):
+            merge_video_audio(video, audio, selection=merge_selection())
+
+    @pytest.mark.parametrize("empty_video", [True, False])
+    def test_rejects_empty_input_files(
+        self, tmp_path: Path, empty_video: bool
+    ) -> None:
+        empty = write_file(tmp_path / "empty.mp4", b"")
+        video = empty if empty_video else write_file(tmp_path / "v.mp4")
+        audio = write_file(tmp_path / "a.m4a") if empty_video else empty
+
+        with pytest.raises(FFmpegError, match="empty"):
+            merge_video_audio(video, audio, selection=merge_selection())
+
+    def test_rejects_unreadable_input(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+        real_access = os.access
+
+        def fake_access(
+            path: object, mode: int, *args: Any, **kwargs: Any
+        ) -> bool:
+            if Path(path) == video and mode == os.R_OK:
+                return False
+            return real_access(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(ffmpeg_module.os, "access", fake_access)
+
+        with pytest.raises(PermissionDeniedError, match="not readable"):
+            merge_video_audio(video, audio, selection=merge_selection())
+
+    @pytest.mark.parametrize(
+        "bad_video",
+        [None, 123, [], b"video.mp4"],
+    )
+    def test_rejects_invalid_input_types(self, bad_video: object) -> None:
+        with pytest.raises(TypeError, match="video_path"):
+            merge_video_audio(
+                bad_video,  # type: ignore[arg-type]
+                "audio.m4a",
+                selection=merge_selection(),
+            )
+
+    @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
+    def test_rejects_invalid_timeout_values(
+        self, tmp_path: Path, timeout: float
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(ValueError, match="positive and finite"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=merge_selection(),
+                timeout=timeout,
+            )
+
+    @pytest.mark.parametrize("timeout", [True, False, "10", []])
+    def test_rejects_non_numeric_timeout_types(
+        self, tmp_path: Path, timeout: object
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(TypeError, match="timeout"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=merge_selection(),
+                timeout=timeout,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize("container", ["avi", "webm", "", "mp4 mkv"])
+    def test_rejects_unsupported_containers(
+        self, tmp_path: Path, container: str
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(FFmpegError, match="Unsupported output container"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=merge_selection(),
+                container=container,
+            )
+
+    @pytest.mark.parametrize("container", [123, b"mp4", []])
+    def test_rejects_non_string_containers(
+        self, tmp_path: Path, container: object
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(TypeError, match="container"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=merge_selection(),
+                container=container,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize("stem", [123, Path("stem"), []])
+    def test_rejects_invalid_output_stem_types(
+        self, tmp_path: Path, stem: object
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(TypeError, match="output_stem"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=merge_selection(),
+                output_stem=stem,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize("output_dir", [123, b"out", []])
+    def test_rejects_invalid_output_dir_types(
+        self, tmp_path: Path, output_dir: object
+    ) -> None:
+        video = write_file(tmp_path / "video.mp4")
+        audio = write_file(tmp_path / "audio.m4a")
+
+        with pytest.raises(TypeError, match="output_dir"):
+            merge_video_audio(
+                video,
+                audio,
+                selection=merge_selection(),
+                output_dir=output_dir,  # type: ignore[arg-type]
+            )
+
+
+class TestMergeExecution:
+    def test_merges_mp4_compatible_selection_with_stream_copy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(video, audio, output_dir)
+
+        expected_path = output_dir.resolve() / "Example Video.mp4"
+        assert result.path == expected_path
+        assert result.container == "mp4"
+        assert result.size_bytes == len(b"processed media bytes")
+        assert result.operation == "merge"
+        assert result.source_paths == (video, audio)
+        assert expected_path.read_bytes() == b"processed media bytes"
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+        assert fake.find_calls == [None]
+        assert len(fake.commands) == 1
+        command = fake.commands[0]
+        temp_path = Path(command[-1])
+        assert command[:-1] == [
+            str(fake.executable),
+            *BASE_ARGUMENTS,
+            "-i",
+            str(video),
+            "-i",
+            str(audio),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c",
+            "copy",
+        ]
+        assert temp_path.parent == output_dir.resolve()
+        assert temp_path.name.startswith(".mediaforge-")
+        assert temp_path.suffix == ".mp4"
+        assert not temp_path.exists()
+        assert fake.options == [
+            {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": None,
+                "check": False,
+            }
+        ]
+        assert list(output_dir.iterdir()) == [expected_path]
+
+    def test_forwards_custom_executable_and_timeout(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(
+            video,
+            audio,
+            output_dir,
+            ffmpeg_executable="custom-ffmpeg",
+            timeout=2.5,
+        )
+
+        assert result.container == "mp4"
+        assert fake.find_calls == ["custom-ffmpeg"]
+        assert fake.options[0]["timeout"] == 2.5
+
+    def test_selects_mkv_for_incompatible_selection(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+        selection = merge_selection(
+            vcodec="vp9",
+            acodec="opus",
+            video_ext="webm",
+            audio_ext="webm",
+        )
+
+        result = merge_video_audio(
+            video,
+            audio,
+            selection=selection,
+            output_dir=output_dir,
+        )
+
+        assert result.container == "mkv"
+        assert result.path.name == "Example Video.mkv"
+        assert Path(fake.commands[0][-1]).suffix == ".mkv"
+
+    def test_explicit_container_overrides_selection_and_normalizes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(
+            video,
+            audio,
+            output_dir,
+            container=" MKV ",
+        )
+
+        assert result.container == "mkv"
+        assert result.path.name == "Example Video.mkv"
+        assert Path(fake.commands[0][-1]).suffix == ".mkv"
+
+    @pytest.mark.parametrize(
+        ("video_name", "audio_name", "expected"),
+        [
+            ("Video.mp4", "Audio.m4a", "mp4"),
+            ("Video.MOV", "Audio.MP3", "mp4"),
+            ("Video.mp4", "Audio.aac", "mp4"),
+            ("Video.m4v", "Audio.mp3", "mp4"),
+            ("Video.mp4", "Audio.opus", "mkv"),
+            ("Video.webm", "Audio.m4a", "mkv"),
+            ("Video.mkv", "Audio.mkv", "mkv"),
+        ],
+    )
+    def test_infers_container_from_extensions_without_selection(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        video_name: str,
+        audio_name: str,
+        expected: str,
+    ) -> None:
+        source_dir = tmp_path / "source"
+        video = write_file(source_dir / video_name)
+        audio = write_file(source_dir / audio_name)
+        output_dir = tmp_path / "output"
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        result = merge_video_audio(video, audio, output_dir=output_dir)
+
+        assert result.container == expected
+        assert result.path == (
+            output_dir.resolve() / f"{video.stem}.{expected}"
+        )
+        assert result.path.name == f"Video.{expected}"
+        assert Path(fake.commands[0][-1]).suffix == f".{expected}"
+
+    @pytest.mark.parametrize(
+        ("selection_id", "expected_stem"),
+        [
+            ("137", "Example Video"),
+            ("999", "Example Video.f137"),
+            (None, "Example Video.f137"),
+        ],
+    )
+    def test_derives_default_stem_from_matching_format_token(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        selection_id: str | None,
+        expected_stem: str,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(monkeypatch)
+        selection = (
+            None
+            if selection_id is None
+            else merge_selection(video_id=selection_id)
+        )
+
+        result = merge_video_audio(
+            video,
+            audio,
+            selection=selection,
+            output_dir=output_dir,
+        )
+
+        assert result.path == output_dir.resolve() / f"{expected_stem}.mp4"
+
+    def test_strips_sanitized_format_token_at_end_of_stem(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source_dir = tmp_path / "source"
+        video = write_file(source_dir / "Clip.fa_b.mp4")
+        audio = write_file(source_dir / "Clip.f140.m4a")
+        output_dir = tmp_path / "output"
+        install_fake_ffmpeg(monkeypatch)
+        selection = merge_selection(video_id="a/b")
+
+        result = merge_video_audio(
+            video,
+            audio,
+            selection=selection,
+            output_dir=output_dir,
+        )
+
+        assert result.path.name == "Clip.mp4"
+
+    @pytest.mark.parametrize(
+        ("raw_stem", "expected_stem"),
+        [
+            ("bad:name?", "bad_name_"),
+            ("CON", "_CON"),
+            ("   ", "media"),
+            (" . . ", "media"),
+        ],
+    )
+    def test_sanitizes_explicit_output_stem(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        raw_stem: str,
+        expected_stem: str,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(
+            video,
+            audio,
+            output_dir,
+            output_stem=raw_stem,
+        )
+
+        assert result.path.name == f"{expected_stem}.mp4"
+
+    def test_output_stem_respects_filename_byte_limit(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(
+            video,
+            audio,
+            output_dir,
+            output_stem="\u00e9" * 150,
+        )
+
+        assert len(result.path.name.encode("utf-8")) <= 200
+        assert result.path.name.endswith(".mp4")
+        assert result.path.name.startswith("\u00e9")
+
+    def test_defaults_to_video_directory(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        source_dir = tmp_path / "media"
+        video = write_file(source_dir / "Title.f137.mp4")
+        audio = write_file(source_dir / "Title.f140.m4a")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_video_audio(
+            video,
+            audio,
+            selection=merge_selection(),
+        )
+
+        assert result.path == source_dir.resolve() / "Title.mp4"
+
+    def test_default_directory_collision_avoids_overwriting_source(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        source_dir = tmp_path / "media"
+        video = write_file(source_dir / "Clip.mp4", b"source video")
+        audio = write_file(source_dir / "Clip.m4a", b"source audio")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_video_audio(
+            video,
+            audio,
+            selection=None,
+            output_stem=None,
+        )
+
+        assert result.path == source_dir.resolve() / "Clip (1).mp4"
+        assert video.read_bytes() == b"source video"
+        assert audio.read_bytes() == b"source audio"
+
+    def test_numbered_collision_uses_next_available_name(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        original = output_dir / "Example Video.mp4"
+        first = output_dir / "Example Video (1).mp4"
+        original.write_bytes(b"existing original")
+        first.write_bytes(b"existing first")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path == output_dir.resolve() / "Example Video (2).mp4"
+        assert original.read_bytes() == b"existing original"
+        assert first.read_bytes() == b"existing first"
+
+    def test_case_insensitive_existing_name_is_occupied(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        existing = output_dir / "example video.MP4"
+        existing.write_bytes(b"existing")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path.name == "Example Video (1).mp4"
+        assert existing.read_bytes() == b"existing"
+
+    def test_unicode_equivalent_name_is_occupied(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        nfd_name = unicodedata.normalize("NFD", "Caf\u00e9")
+        existing = output_dir / f"{nfd_name}.mp4"
+        existing.write_bytes(b"existing")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(
+            video,
+            audio,
+            output_dir,
+            output_stem="Caf\u00e9",
+        )
+
+        assert result.path.name == "Caf\u00e9 (1).mp4"
+
+    @pytest.mark.parametrize("sidecar", [".part", ".ytdl"])
+    def test_partial_sidecar_counts_as_occupied(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        sidecar: str,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        sidecar_path = output_dir / f"Example Video.mp4{sidecar}"
+        sidecar_path.write_bytes(b"partial")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path.name == "Example Video (1).mp4"
+        assert sidecar_path.read_bytes() == b"partial"
+
+    def test_other_container_name_does_not_block_output(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        other = output_dir / "Example Video.mkv"
+        other.write_bytes(b"other container")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path == output_dir.resolve() / "Example Video.mp4"
+        assert other.read_bytes() == b"other container"
+
+    def test_broken_symlink_counts_as_occupied(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        existing = output_dir / "Example Video.mp4"
+        try:
+            existing.symlink_to(output_dir / "missing-target")
+        except (OSError, NotImplementedError):
+            pytest.skip("Symbolic links are not supported")
+        install_fake_ffmpeg(monkeypatch)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path.name == "Example Video (1).mp4"
+        assert existing.is_symlink()
+        assert not existing.exists()
+
+    def test_filename_attempt_exhaustion_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        existing = [
+            output_dir / "Example Video.mp4",
+            output_dir / "Example Video (1).mp4",
+            output_dir / "Example Video (2).mp4",
+        ]
+        for index, path in enumerate(existing):
+            path.write_bytes(f"existing {index}".encode())
+        monkeypatch.setattr(ffmpeg_module, "_MAX_FILENAME_ATTEMPTS", 2)
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        with pytest.raises(FilenameError, match="unique output filename"):
+            merge_call(video, audio, output_dir)
+
+        assert len(fake.commands) == 1
+        assert sorted(path.name for path in output_dir.iterdir()) == sorted(
+            path.name for path in existing
+        )
+        for index, path in enumerate(existing):
+            assert path.read_bytes() == f"existing {index}".encode()
+        assert not list(output_dir.glob(".mediaforge-*"))
+
+
+class TestFFmpegExecutionErrors:
+    def test_nonzero_exit_raises_execution_error_with_context(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        raw_stderr = "\x1b[31mConversion failed badly\x1b[0m"
+        fake = install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=2,
+                stderr=raw_stderr,
+                content=b"partial output",
+            ),
+        )
+
+        with pytest.raises(FFmpegExecutionError) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        error = excinfo.value
+        assert error.returncode == 2
+        assert error.command == tuple(fake.commands[0])
+        assert error.stderr == raw_stderr
+        assert "exit code 2" in str(error)
+        assert "Conversion failed badly" in str(error)
+        assert "\x1b" not in str(error)
+        assert list(output_dir.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_nonzero_exit_uses_stdout_when_stderr_is_empty(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stdout="\x1b[33mstdout diagnostic\x1b[0m",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(FFmpegExecutionError) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        error = excinfo.value
+        assert error.stderr is None
+        assert "stdout diagnostic" in str(error)
+        assert "\x1b" not in str(error)
+        assert list(output_dir.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "diagnostic",
+        [
+            "No space left on device",
+            "Disk quota exceeded",
+            "Not enough disk space",
+            "disk full",
+            "No space available",
+        ],
+    )
+    def test_classifies_disk_space_failures(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        diagnostic: str,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr=f"prefix {diagnostic} suffix",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(DiskSpaceError) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        error = excinfo.value
+        assert isinstance(error.__cause__, FFmpegExecutionError)
+        assert error.__cause__.returncode == 1
+        assert diagnostic.lower() in str(error).lower()
+        assert list(output_dir.iterdir()) == []
+
+    def test_classifies_disk_space_failure_with_embedded_ansi(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr="\x1b[31mNo space\x1b[0m left on device",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(DiskSpaceError, match="disk space"):
+            merge_call(video, audio, output_dir)
+
+        assert list(output_dir.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "diagnostic",
+        [
+            "Permission denied",
+            "Operation not permitted",
+            "Read-only file system",
+            "Access is denied",
+        ],
+    )
+    def test_classifies_permission_failures(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        diagnostic: str,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr=f"prefix {diagnostic} suffix",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(PermissionDeniedError) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        error = excinfo.value
+        assert isinstance(error.__cause__, FFmpegExecutionError)
+        assert error.__cause__.returncode == 1
+        assert diagnostic.lower() in str(error).lower()
+        assert list(output_dir.iterdir()) == []
+
+    def test_timeout_raises_execution_error_and_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        observed_timeouts: list[float | None] = []
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            observed_timeouts.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(
+                command,
+                1.5,
+                output="partial stdout",
+                stderr="\x1b[31mtimed out hard\x1b[0m",
+            )
+
+        fake = install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(FFmpegExecutionError) as excinfo:
+            merge_call(video, audio, output_dir, timeout=1.5)
+
+        error = excinfo.value
+        assert error.returncode is None
+        assert error.command == tuple(fake.commands[0])
+        assert error.stderr == "\x1b[31mtimed out hard\x1b[0m"
+        assert "timed out after 1.5 seconds" in str(error)
+        assert "timed out hard" in str(error)
+        assert "\x1b" not in str(error)
+        assert observed_timeouts == [1.5]
+        assert list(output_dir.iterdir()) == []
+
+    def test_timeout_uses_stdout_bytes_when_stderr_missing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            raise subprocess.TimeoutExpired(
+                command,
+                0.5,
+                output=b"byte timeout detail",
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(FFmpegExecutionError) as excinfo:
+            merge_call(video, audio, output_dir, timeout=0.5)
+
+        error = excinfo.value
+        assert error.returncode is None
+        assert error.stderr is None
+        assert "byte timeout detail" in str(error)
+        assert list(output_dir.iterdir()) == []
+
+    def test_launch_file_not_found_maps_to_not_found(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            raise FileNotFoundError(
+                errno.ENOENT, "No such file or directory", "ffmpeg"
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(
+            FFmpegNotFoundError, match="could not be started"
+        ) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        assert isinstance(excinfo.value.__cause__, FileNotFoundError)
+        assert list(output_dir.iterdir()) == []
+
+    def test_launch_permission_error_maps_to_permission_denied(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            raise PermissionError(errno.EACCES, "Permission denied", "ffmpeg")
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(PermissionDeniedError) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        assert isinstance(excinfo.value.__cause__, PermissionError)
+        assert "Unable to execute FFmpeg" in str(excinfo.value)
+        assert list(output_dir.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("os_error", "expected_type"),
+        [
+            (
+                OSError(errno.ENOSPC, "No space left on device"),
+                DiskSpaceError,
+            ),
+            (OSError(errno.EACCES, "Permission denied"), PermissionDeniedError),
+            (OSError(errno.EINVAL, "Exec format error"), FFmpegExecutionError),
+        ],
+    )
+    def test_launch_os_errors_are_classified(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        os_error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            raise os_error
+
+        fake = install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(expected_type) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        error = excinfo.value
+        assert isinstance(error.__cause__, OSError)
+        assert "Unable to execute FFmpeg" in str(error)
+        if expected_type is FFmpegExecutionError:
+            assert error.command == tuple(fake.commands[0])
+        assert list(output_dir.iterdir()) == []
+
+    def test_keyboard_interrupt_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            Path(command[-1]).write_bytes(b"partial")
+            raise KeyboardInterrupt()
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(KeyboardInterrupt):
+            merge_call(video, audio, output_dir)
+
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+
+    def test_zero_byte_output_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(returncode=0),
+        )
+
+        with pytest.raises(FFmpegError, match="non-empty"):
+            merge_call(video, audio, output_dir)
+
+        assert list(output_dir.iterdir()) == []
+
+    def test_missing_output_file_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            Path(command[-1]).unlink()
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(FFmpegError, match="regular output file"):
+            merge_call(video, audio, output_dir)
+
+        assert list(output_dir.iterdir()) == []
+
+    def test_symlink_output_is_rejected_and_external_target_preserved(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        outside = write_file(tmp_path / "outside.bin", b"outside content")
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> Any:
+            temp_path = Path(command[-1])
+            temp_path.unlink()
+            temp_path.symlink_to(outside)
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(FFmpegError, match="symbolic link"):
+            merge_call(video, audio, output_dir)
+
+        assert outside.read_bytes() == b"outside content"
+        assert list(output_dir.iterdir()) == []
+
+
+class TestPublishAndFilesystemErrors:
+    @pytest.mark.parametrize(
+        ("error", "expected_type"),
+        [
+            (
+                OSError(errno.ENOSPC, "No space left on device"),
+                DiskSpaceError,
+            ),
+            (PermissionError(errno.EACCES, "Permission denied"), PermissionDeniedError),
+            (OSError(errno.EINVAL, "invalid temp"), FFmpegError),
+        ],
+    )
+    def test_temp_creation_failures_are_classified(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        def fail_mkstemp(*args: Any, **kwargs: Any) -> Any:
+            raise error
+
+        monkeypatch.setattr(ffmpeg_module.tempfile, "mkstemp", fail_mkstemp)
+
+        with pytest.raises(expected_type, match="Unable to create temporary"):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+        assert list(output_dir.iterdir()) == []
+
+    def test_output_path_that_is_a_file_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        write_file(output_dir, b"not a directory")
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        with pytest.raises(FFmpegError, match="not a directory"):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+
+    @pytest.mark.parametrize(
+        ("error", "expected_type"),
+        [
+            (PermissionError(errno.EACCES, "Permission denied"), PermissionDeniedError),
+            (OSError(errno.ENOSPC, "No space left on device"), DiskSpaceError),
+        ],
+    )
+    def test_output_directory_creation_failures_are_classified(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        def fail_mkdir(
+            self: Path, *args: Any, **kwargs: Any
+        ) -> None:
+            if self == output_dir.resolve():
+                raise error
+            raise AssertionError(f"Unexpected mkdir: {self}")
+
+        monkeypatch.setattr(ffmpeg_module.Path, "mkdir", fail_mkdir)
+
+        with pytest.raises(expected_type, match="Unable to prepare output"):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+        assert not output_dir.exists()
+
+    def test_unwritable_output_directory_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        fake = install_fake_ffmpeg(monkeypatch)
+        real_access = os.access
+
+        def fake_access(
+            path: object, mode: int, *args: Any, **kwargs: Any
+        ) -> bool:
+            if (
+                Path(path) == output_dir.resolve()
+                and mode & os.W_OK
+            ):
+                return False
+            return real_access(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(ffmpeg_module.os, "access", fake_access)
+
+        with pytest.raises(PermissionDeniedError, match="not writable"):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+        assert list(output_dir.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("error", "expected_type"),
+        [
+            (
+                OSError(errno.ENOSPC, "No space left on device"),
+                DiskSpaceError,
+            ),
+            (PermissionError(errno.EACCES, "Permission denied"), PermissionDeniedError),
+            (OSError(errno.EIO, "I/O error"), FFmpegError),
+        ],
+    )
+    def test_publish_replace_failure_cleans_placeholder_and_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        install_fake_ffmpeg(monkeypatch)
+
+        def fail_replace(source: object, destination: object) -> None:
+            raise error
+
+        monkeypatch.setattr(ffmpeg_module.os, "replace", fail_replace)
+
+        with pytest.raises(expected_type, match="Unable to finalize"):
+            merge_call(video, audio, output_dir)
+
+        assert list(output_dir.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_directory_inspection_permission_error_is_classified(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir.mkdir()
+        install_fake_ffmpeg(monkeypatch)
+        real_iterdir = Path.iterdir
+
+        def deny_iterdir(self: Path) -> Any:
+            if self == output_dir.resolve():
+                raise PermissionError(
+                    errno.EACCES, "Permission denied", str(self)
+                )
+            return real_iterdir(self)
+
+        monkeypatch.setattr(ffmpeg_module.Path, "iterdir", deny_iterdir)
+
+        with pytest.raises(
+            PermissionDeniedError, match="Unable to inspect output directory"
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert os.listdir(output_dir) == []
+
+
+class TestRemuxMedia:
+    def test_remuxes_to_requested_container_with_stream_copy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source = write_file(
+            tmp_path / "source" / "Original Movie.mkv",
+            b"matroska source",
+        )
+        output_dir = tmp_path / "output"
+        fake = install_fake_ffmpeg(
+            monkeypatch, content=b"remuxed media bytes"
+        )
+
+        result = remux_media(
+            source,
+            container="MP4",
+            output_dir=output_dir,
+        )
+
+        expected_path = output_dir.resolve() / "Original Movie.mp4"
+        assert result.path == expected_path
+        assert result.container == "mp4"
+        assert result.size_bytes == len(b"remuxed media bytes")
+        assert result.operation == "remux"
+        assert result.source_paths == (source,)
+        assert expected_path.read_bytes() == b"remuxed media bytes"
+        assert source.read_bytes() == b"matroska source"
+        assert fake.find_calls == [None]
+        command = fake.commands[0]
+        temp_path = Path(command[-1])
+        assert command[:-1] == [
+            str(fake.executable),
+            *BASE_ARGUMENTS,
+            "-i",
+            str(source),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+        ]
+        assert temp_path.parent == output_dir.resolve()
+        assert temp_path.name.startswith(".mediaforge-")
+        assert temp_path.suffix == ".mp4"
+        assert not temp_path.exists()
+        assert fake.options[0]["timeout"] is None
+        assert fake.options[0]["capture_output"] is True
+        assert fake.options[0]["text"] is True
+        assert fake.options[0]["encoding"] == "utf-8"
+        assert fake.options[0]["errors"] == "replace"
+        assert fake.options[0]["check"] is False
+        assert list(output_dir.iterdir()) == [expected_path]
+
+    def test_forwards_custom_executable_and_timeout(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source = write_file(tmp_path / "source" / "Movie.mp4")
+        output_dir = tmp_path / "output"
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        result = remux_media(
+            source,
+            container="mkv",
+            output_dir=output_dir,
+            ffmpeg_executable="/custom/ffmpeg",
+            timeout=4.5,
+        )
+
+        assert result.container == "mkv"
+        assert fake.find_calls == ["/custom/ffmpeg"]
+        assert fake.options[0]["timeout"] == 4.5
+
+    def test_same_container_uses_default_directory_and_avoids_overwrite(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source = write_file(tmp_path / "Clip.mp4", b"source mp4")
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        result = remux_media(source, container="mp4")
+
+        assert result.path == tmp_path.resolve() / "Clip (1).mp4"
+        assert result.operation == "remux"
+        assert result.container == "mp4"
+        assert source.read_bytes() == b"source mp4"
+        assert fake.commands[0][-1].startswith(
+            str(tmp_path.resolve() / ".mediaforge-")
+        )
+
+    def test_sanitizes_explicit_output_stem(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source = write_file(tmp_path / "source" / "Original.mkv")
+        output_dir = tmp_path / "output"
+        install_fake_ffmpeg(monkeypatch)
+
+        result = remux_media(
+            source,
+            container="mp4",
+            output_dir=output_dir,
+            output_stem="bad:name?",
+        )
+
+        assert result.path.name == "bad_name_.mp4"
+
+    @pytest.mark.parametrize("container", ["avi", "webm", "", "mp4 mkv"])
+    def test_rejects_unsupported_containers(
+        self, tmp_path: Path, container: str
+    ) -> None:
+        source = write_file(tmp_path / "source.mp4")
+
+        with pytest.raises(FFmpegError, match="Unsupported output container"):
+            remux_media(source, container=container)
+
+    @pytest.mark.parametrize("container", [None, 123, b"mp4", []])
+    def test_rejects_invalid_container_types(
+        self, tmp_path: Path, container: object
+    ) -> None:
+        source = write_file(tmp_path / "source.mp4")
+
+        with pytest.raises(TypeError, match="container"):
+            remux_media(
+                source,
+                container=container,  # type: ignore[arg-type]
+            )
+
+    def test_rejects_missing_or_empty_source(self, tmp_path: Path) -> None:
+        with pytest.raises(FFmpegError, match="does not exist"):
+            remux_media(tmp_path / "missing.mp4", container="mp4")
+
+        empty = write_file(tmp_path / "empty.mp4", b"")
+        with pytest.raises(FFmpegError, match="empty"):
+            remux_media(empty, container="mp4")
+
+        directory = tmp_path / "folder"
+        directory.mkdir()
+        with pytest.raises(FFmpegError, match="regular file"):
+            remux_media(directory, container="mp4")
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_type"),
+        [
+            ({"output_stem": 123}, TypeError),
+            ({"output_dir": 123}, TypeError),
+            ({"timeout": True}, TypeError),
+            ({"timeout": 0}, ValueError),
+            ({"timeout": float("nan")}, ValueError),
+        ],
+    )
+    def test_rejects_invalid_options(
+        self,
+        tmp_path: Path,
+        kwargs: dict[str, Any],
+        expected_type: type[Exception],
+    ) -> None:
+        source = write_file(tmp_path / "source.mp4")
+
+        with pytest.raises(expected_type):
+            remux_media(source, container="mp4", **kwargs)
+
+    def test_remux_failure_preserves_source_and_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source = write_file(tmp_path / "source" / "Original.mkv")
+        output_dir = tmp_path / "output"
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr="remux failed",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(FFmpegExecutionError, match="remux failed"):
+            remux_media(source, container="mp4", output_dir=output_dir)
+
+        assert source.read_bytes() == b"source media bytes"
+        assert list(output_dir.iterdir()) == []
+
+
+class TestProcessedMedia:
+    def test_is_frozen_slots_dataclass(self) -> None:
+        processed = ProcessedMedia(
+            path=Path("/tmp/out.mp4"),
+            container="mp4",
+            size_bytes=12,
+            operation="merge",
+            source_paths=(Path("/tmp/video.mp4"),),
+        )
+
+        assert processed.path == Path("/tmp/out.mp4")
+        assert not hasattr(processed, "__dict__")
+        with pytest.raises(FrozenInstanceError):
+            processed.size_bytes = 13  # type: ignore[misc]
+
+
+def single_download_result(
+    directory: Path,
+    filename: str,
+    *,
+    selection: FormatSelection | None = None,
+    content: bytes = b"downloaded bytes",
+) -> tuple[DownloadResult, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    source = write_file(directory / filename, content)
+    if selection is None:
+        extension = Path(filename).suffix.lstrip(".") or "mp4"
+        selection = muxed_selection(ext=extension)
+    fmt = selection.formats[0]
+    result = make_result(
+        selection=selection,
+        files=(downloaded_file(fmt, source),),
+        output_dir=directory,
+    )
+    return result, source
+
+
+def merge_download_result(
+    directory: Path,
+    *,
+    stem: str = "Episode",
+) -> tuple[DownloadResult, Path, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    video = write_file(
+        directory / f"{stem}.f137.mp4",
+        b"video bytes",
+    )
+    audio = write_file(
+        directory / f"{stem}.f140.m4a",
+        b"audio bytes",
+    )
+    selection = merge_selection()
+    video_format_value = selection.video
+    audio_format_value = selection.audio
+    assert video_format_value is not None
+    assert audio_format_value is not None
+    result = make_result(
+        selection=selection,
+        files=(
+            downloaded_file(video_format_value, video),
+            downloaded_file(audio_format_value, audio),
+        ),
+        output_dir=directory,
+    )
+    return result, video, audio
+
+
+def forbid_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("FFmpeg must not be invoked")
+
+    monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", fail)
+    monkeypatch.setattr(ffmpeg_module.subprocess, "run", fail)
+
+
+class TestProcessDownload:
+    def test_single_file_without_container_is_noop_without_ffmpeg(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        result, source = single_download_result(
+            tmp_path / "downloads", "Downloaded.mp4"
+        )
+        forbid_ffmpeg(monkeypatch)
+
+        processed = process_download(result, remove_sources=True)
+
+        assert processed == ProcessedMedia(
+            path=source,
+            container="mp4",
+            size_bytes=len(b"downloaded bytes"),
+            operation="none",
+            source_paths=(source,),
+        )
+        assert source.read_bytes() == b"downloaded bytes"
+
+    @pytest.mark.parametrize(
+        ("filename", "container", "expected_container"),
+        [
+            ("Downloaded.MP4", "mp4", "mp4"),
+            ("Downloaded.MP4", " MP4 ", "mp4"),
+            ("Downloaded.mp4", ".mp4", "mp4"),
+            ("Downloaded.m4a", None, "m4a"),
+            ("Downloaded", None, None),
+        ],
+    )
+    def test_matching_single_container_is_noop(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        filename: str,
+        container: str | None,
+        expected_container: str | None,
+    ) -> None:
+        selection = (
+            audio_selection(ext="m4a")
+            if filename.endswith(".m4a")
+            else muxed_selection()
+        )
+        result, source = single_download_result(
+            tmp_path / "downloads",
+            filename,
+            selection=selection,
+        )
+        forbid_ffmpeg(monkeypatch)
+
+        processed = process_download(
+            result,
+            container=container,
+            remove_sources=True,
+        )
+
+        assert processed.path == source
+        assert processed.container == expected_container
+        assert processed.operation == "none"
+        assert processed.source_paths == (source,)
+        assert processed.size_bytes == len(b"downloaded bytes")
+        assert source.exists()
+
+    @pytest.mark.parametrize("remove_sources", [False, True])
+    def test_explicit_different_container_remuxes_single_file(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        remove_sources: bool,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        result, source = single_download_result(downloads, "Movie.mp4")
+        output_dir = tmp_path / "processed"
+        fake = install_fake_ffmpeg(
+            monkeypatch, content=b"remuxed bytes"
+        )
+
+        processed = process_download(
+            result,
+            container="MKV",
+            output_dir=output_dir,
+            remove_sources=remove_sources,
+        )
+
+        expected_path = output_dir.resolve() / "Movie.mkv"
+        assert processed.path == expected_path
+        assert processed.container == "mkv"
+        assert processed.size_bytes == len(b"remuxed bytes")
+        assert processed.operation == "remux"
+        assert processed.source_paths == (source,)
+        assert expected_path.read_bytes() == b"remuxed bytes"
+        assert source.exists() is (not remove_sources)
+        assert fake.find_calls == [None]
+        command = fake.commands[0]
+        assert command[:-1] == [
+            str(fake.executable),
+            *BASE_ARGUMENTS,
+            "-i",
+            str(source),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+        ]
+        assert list(output_dir.iterdir()) == [expected_path]
+
+    def test_remux_failure_with_remove_sources_preserves_source(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        result, source = single_download_result(
+            tmp_path / "downloads", "Movie.mp4", content=b"original"
+        )
+        output_dir = tmp_path / "processed"
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr="remux failed",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(FFmpegExecutionError, match="remux failed"):
+            process_download(
+                result,
+                container="mkv",
+                output_dir=output_dir,
+                remove_sources=True,
+            )
+
+        assert source.read_bytes() == b"original"
+        assert list(output_dir.iterdir()) == []
+
+    def test_merge_uses_result_output_dir_and_preserves_sources(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        result, video, audio = merge_download_result(downloads)
+        fake = install_fake_ffmpeg(monkeypatch, content=b"merged bytes")
+
+        processed = process_download(result)
+
+        expected_path = downloads.resolve() / "Episode.mp4"
+        assert processed.path == expected_path
+        assert processed.container == "mp4"
+        assert processed.size_bytes == len(b"merged bytes")
+        assert processed.operation == "merge"
+        assert processed.source_paths == (video, audio)
+        assert expected_path.read_bytes() == b"merged bytes"
+        assert video.read_bytes() == b"video bytes"
+        assert audio.read_bytes() == b"audio bytes"
+        command = fake.commands[0]
+        assert command[:-1] == [
+            str(fake.executable),
+            *BASE_ARGUMENTS,
+            "-i",
+            str(video),
+            "-i",
+            str(audio),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c",
+            "copy",
+        ]
+        assert sorted(path.name for path in downloads.iterdir()) == [
+            "Episode.f137.mp4",
+            "Episode.f140.m4a",
+            "Episode.mp4",
+        ]
+
+    def test_merge_with_remove_sources_removes_both_after_success(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        result, video, audio = merge_download_result(downloads)
+        install_fake_ffmpeg(monkeypatch, content=b"merged bytes")
+
+        processed = process_download(result, remove_sources=True)
+
+        assert processed.path == downloads.resolve() / "Episode.mp4"
+        assert processed.operation == "merge"
+        assert not video.exists()
+        assert not audio.exists()
+        assert processed.path.read_bytes() == b"merged bytes"
+        assert [path.name for path in downloads.iterdir()] == ["Episode.mp4"]
+        assert processed.source_paths == (video, audio)
+
+    def test_merge_failure_with_remove_sources_preserves_sources(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        result, video, audio = merge_download_result(downloads)
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr="merge failed",
+                content=b"partial",
+            ),
+        )
+
+        with pytest.raises(FFmpegExecutionError, match="merge failed"):
+            process_download(result, remove_sources=True)
+
+        assert video.read_bytes() == b"video bytes"
+        assert audio.read_bytes() == b"audio bytes"
+        assert sorted(path.name for path in downloads.iterdir()) == [
+            "Episode.f137.mp4",
+            "Episode.f140.m4a",
+        ]
+
+    def test_merge_honors_container_directory_and_stem_overrides(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        result, video, audio = merge_download_result(downloads)
+        output_dir = tmp_path / "exports"
+        install_fake_ffmpeg(monkeypatch)
+
+        processed = process_download(
+            result,
+            container="mkv",
+            output_dir=output_dir,
+            output_stem="Custom:Name",
+        )
+
+        assert processed.path == output_dir.resolve() / "Custom_Name.mkv"
+        assert processed.container == "mkv"
+        assert processed.operation == "merge"
+        assert video.exists()
+        assert audio.exists()
+
+    @pytest.mark.parametrize("value", [None, "result", object()])
+    def test_rejects_invalid_result_types(
+        self, tmp_path: Path, value: object
+    ) -> None:
+        with pytest.raises(TypeError, match="DownloadResult"):
+            process_download(value)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("value", [1, 0, "true", None])
+    def test_rejects_non_boolean_remove_sources(
+        self,
+        tmp_path: Path,
+        value: object,
+    ) -> None:
+        result, source = single_download_result(
+            tmp_path / "downloads", "Downloaded.mp4"
+        )
+
+        with pytest.raises(TypeError, match="remove_sources"):
+            process_download(
+                result,
+                remove_sources=value,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_type"),
+        [
+            ({"output_stem": 123}, TypeError),
+            ({"timeout": True}, TypeError),
+            ({"timeout": "5"}, TypeError),
+            ({"output_dir": 123}, TypeError),
+            ({"container": 123}, TypeError),
+            ({"timeout": 0}, ValueError),
+            ({"timeout": float("inf")}, ValueError),
+            ({"container": "avi"}, FFmpegError),
+        ],
+    )
+    def test_rejects_invalid_options(
+        self,
+        tmp_path: Path,
+        kwargs: dict[str, Any],
+        expected_type: type[Exception],
+    ) -> None:
+        result, source = single_download_result(
+            tmp_path / "downloads", "Downloaded.mp4"
+        )
+
+        with pytest.raises(expected_type):
+            process_download(result, **kwargs)
+
+    def test_rejects_result_without_files(self, tmp_path: Path) -> None:
+        selection = muxed_selection()
+        result = make_result(
+            selection=selection,
+            files=(),
+            output_dir=tmp_path,
+        )
+
+        with pytest.raises(FFmpegError, match="no downloaded files"):
+            process_download(result)
+
+    def test_rejects_merge_result_missing_audio_path(
+        self, tmp_path: Path
+    ) -> None:
+        selection = merge_selection()
+        video_format_value = selection.video
+        assert video_format_value is not None
+        video = write_file(tmp_path / "video.mp4")
+        result = make_result(
+            selection=selection,
+            files=(downloaded_file(video_format_value, video),),
+            output_dir=tmp_path,
+        )
+
+        with pytest.raises(FFmpegError, match="both separate video"):
+            process_download(result)
+
+    def test_rejects_missing_single_source(
+        self, tmp_path: Path
+    ) -> None:
+        result, source = single_download_result(
+            tmp_path / "downloads", "Downloaded.mp4"
+        )
+        source.unlink()
+
+        with pytest.raises(FFmpegError, match="does not exist"):
+            process_download(result)
+
+    def test_rejects_missing_merge_source(
+        self, tmp_path: Path
+    ) -> None:
+        result, video, audio = merge_download_result(tmp_path / "downloads")
+        audio.unlink()
+
+        with pytest.raises(FFmpegError, match="does not exist"):
+            process_download(result)

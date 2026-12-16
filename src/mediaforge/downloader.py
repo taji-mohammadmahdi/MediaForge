@@ -3,9 +3,9 @@
 The download engine connects the normalized extraction and format-selection
 representations to yt-dlp's actual download machinery. Selected formats are
 downloaded individually: muxed or audio-only selections produce one file, while
-a separate video/audio selection produces two independent files for a future
-FFmpeg merge step. No FFmpeg processing or terminal progress UI is implemented
-in this module.
+a separate video/audio selection produces two independent files that can be
+combined losslessly with :func:`mediaforge.ffmpeg.process_download`. This
+module itself does not invoke FFmpeg or provide a terminal progress UI.
 """
 
 from __future__ import annotations
@@ -1100,8 +1100,9 @@ def download_media(
     :func:`mediaforge.formats.select_formats_by_id`). A single muxed or
     audio-only format is downloaded to one file. A selection containing a
     video-only format and a separate audio-only format is downloaded as two
-    independent files; merging them with FFmpeg is intentionally left to a
-    later phase.
+    independent files; pass the returned :class:`DownloadResult` to
+    :func:`mediaforge.ffmpeg.process_download` or use
+    :func:`mediaforge.ffmpeg.merge_video_audio` to combine them losslessly.
 
     Downloads are performed by yt-dlp with the exact selected format IDs, using
     non-overwriting unique paths in ``output_dir``. Existing files and stale

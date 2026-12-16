@@ -1,0 +1,742 @@
+"""Tests for media format parsing and quality selection."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from mediaforge import formats as formats_module
+from mediaforge.errors import (
+    FormatUnavailableError,
+    InvalidFormatError,
+    InvalidQualityError,
+)
+from mediaforge.formats import (
+    FormatSelection,
+    MediaFormat,
+    Quality,
+    parse_formats,
+    parse_quality,
+    select_format,
+    select_formats_by_id,
+)
+
+
+def video_only(
+    format_id: str,
+    *,
+    height: int | None,
+    width: int | None = None,
+    **kwargs: Any,
+) -> MediaFormat:
+    return MediaFormat(
+        format_id=format_id,
+        height=height,
+        width=width,
+        vcodec="avc1",
+        acodec="none",
+        **kwargs,
+    )
+
+
+def audio_only(
+    format_id: str,
+    *,
+    abr: float | None = None,
+    **kwargs: Any,
+) -> MediaFormat:
+    return MediaFormat(
+        format_id=format_id,
+        vcodec="none",
+        acodec="mp4a",
+        abr=abr,
+        **kwargs,
+    )
+
+
+def muxed(
+    format_id: str,
+    *,
+    height: int | None,
+    width: int | None = None,
+    **kwargs: Any,
+) -> MediaFormat:
+    return MediaFormat(
+        format_id=format_id,
+        height=height,
+        width=width,
+        vcodec="avc1",
+        acodec="mp4a",
+        **kwargs,
+    )
+
+
+class TestQuality:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("best", Quality.BEST),
+            ("BEST", Quality.BEST),
+            (" 1080P ", Quality.P1080),
+            ("720p", Quality.P720),
+            ("480p", Quality.P480),
+            ("360p", Quality.P360),
+            (Quality.P720, Quality.P720),
+        ],
+    )
+    def test_parse_quality_accepts_supported_values(
+        self, raw: Quality | str, expected: Quality
+    ) -> None:
+        assert parse_quality(raw) is expected
+
+    @pytest.mark.parametrize(
+        ("quality", "expected"),
+        [
+            (Quality.BEST, None),
+            (Quality.P1080, 1080),
+            (Quality.P720, 720),
+            (Quality.P480, 480),
+            (Quality.P360, 360),
+        ],
+    )
+    def test_max_height(self, quality: Quality, expected: int | None) -> None:
+        assert quality.max_height == expected
+
+    @pytest.mark.parametrize(
+        "raw", ["", "  ", "4k", "2160p", "720", "720i", "high", None, 720]
+    )
+    def test_parse_quality_rejects_unsupported_values(self, raw: object) -> None:
+        with pytest.raises(InvalidQualityError) as excinfo:
+            parse_quality(raw)  # type: ignore[arg-type]
+
+        message = str(excinfo.value)
+        assert "Supported qualities" in message
+        assert "best" in message
+
+
+class TestMediaFormat:
+    def test_from_ytdlp_parses_full_dictionary(self) -> None:
+        raw = {
+            "format_id": " 137 ",
+            "ext": " MP4 ",
+            "width": "1920",
+            "height": 1080.0,
+            "fps": 30,
+            "vcodec": "avc1.640028",
+            "acodec": "none",
+            "tbr": 5000,
+            "vbr": 4500.5,
+            "abr": None,
+            "audio_channels": None,
+            "filesize": 123456,
+            "filesize_approx": 999999,
+            "protocol": "https",
+            "format_note": "1080p",
+        }
+
+        fmt = MediaFormat.from_ytdlp(raw)
+
+        assert fmt.format_id == "137"
+        assert fmt.ext == "mp4"
+        assert fmt.width == 1920
+        assert fmt.height == 1080
+        assert fmt.fps == 30.0
+        assert fmt.vcodec == "avc1.640028"
+        assert fmt.acodec == "none"
+        assert fmt.tbr == 5000.0
+        assert fmt.vbr == 4500.5
+        assert fmt.abr is None
+        assert fmt.audio_channels is None
+        assert fmt.filesize == 123456
+        assert fmt.filesize_approx == 999999
+        assert fmt.protocol == "https"
+        assert fmt.format_note == "1080p"
+        assert fmt.has_video is True
+        assert fmt.has_audio is False
+        assert fmt.estimated_size == 123456
+        assert fmt.resolution_label == "1920x1080"
+
+    def test_from_ytdlp_tolerates_invalid_optional_fields(self) -> None:
+        raw = {
+            "format_id": "x",
+            "width": "bad",
+            "height": -5,
+            "fps": float("nan"),
+            "tbr": 0,
+            "filesize": "not-a-number",
+            "filesize_approx": float("inf"),
+            "vcodec": "",
+            "acodec": None,
+        }
+
+        fmt = MediaFormat.from_ytdlp(raw)
+
+        assert fmt.width is None
+        assert fmt.height is None
+        assert fmt.fps is None
+        assert fmt.tbr is None
+        assert fmt.filesize is None
+        assert fmt.filesize_approx is None
+        assert fmt.vcodec is None
+        assert fmt.acodec is None
+        assert fmt.has_video is False
+        assert fmt.has_audio is False
+        assert fmt.estimated_size is None
+        assert fmt.resolution_label == "unknown"
+
+    def test_estimated_size_falls_back_to_approximation(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {"format_id": "x", "filesize": None, "filesize_approx": 500}
+        )
+
+        assert fmt.estimated_size == 500
+
+    def test_estimated_size_is_none_when_unknown(self) -> None:
+        fmt = MediaFormat.from_ytdlp({"format_id": "x"})
+
+        assert fmt.estimated_size is None
+
+    @pytest.mark.parametrize(
+        ("vcodec", "acodec", "has_video", "has_audio"),
+        [
+            ("avc1", "mp4a", True, True),
+            ("avc1", "none", True, False),
+            ("none", "mp4a", False, True),
+            ("NONE", "NONE", False, False),
+            ("unknown", "unknown", True, True),
+            (None, None, False, False),
+            ("", "", False, False),
+        ],
+    )
+    def test_stream_detection(
+        self,
+        vcodec: str | None,
+        acodec: str | None,
+        has_video: bool,
+        has_audio: bool,
+    ) -> None:
+        fmt = MediaFormat(format_id="x", vcodec=vcodec, acodec=acodec)
+
+        assert fmt.has_video is has_video
+        assert fmt.has_audio is has_audio
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"width": 1920, "height": 1080}, "1920x1080"),
+            ({"height": 720}, "720p"),
+            ({"vcodec": "none", "acodec": "mp4a"}, "audio only"),
+            ({"vcodec": "avc1", "acodec": "none"}, "unknown"),
+            ({"vcodec": "none", "acodec": "none"}, "unknown"),
+        ],
+    )
+    def test_resolution_label(self, kwargs: dict[str, Any], expected: str) -> None:
+        fmt = MediaFormat(format_id="x", **kwargs)
+
+        assert fmt.resolution_label == expected
+
+    def test_direct_construction_strips_format_id(self) -> None:
+        fmt = MediaFormat(format_id=" 137 ")
+
+        assert fmt.format_id == "137"
+
+    @pytest.mark.parametrize("bad_id", ["", "   ", 137, None])
+    def test_rejects_invalid_format_id_when_constructed(self, bad_id: object) -> None:
+        with pytest.raises(InvalidFormatError):
+            MediaFormat(format_id=bad_id)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        ("field_name", "value"),
+        [
+            ("width", 0),
+            ("height", -1),
+            ("fps", 0),
+            ("tbr", -5),
+            ("vbr", 0),
+            ("abr", -1),
+            ("audio_channels", 0),
+            ("filesize", 0),
+            ("filesize_approx", -10),
+        ],
+    )
+    def test_rejects_non_positive_numeric_fields(
+        self, field_name: str, value: int
+    ) -> None:
+        with pytest.raises(InvalidFormatError):
+            MediaFormat(format_id="x", **{field_name: value})
+
+    @pytest.mark.parametrize("value", ["1080", True, float("nan"), float("inf")])
+    def test_rejects_non_numeric_or_non_finite_fields_when_constructed(
+        self, value: object
+    ) -> None:
+        with pytest.raises(InvalidFormatError):
+            MediaFormat(
+                format_id="x",
+                height=value,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            {},
+            {"format_id": ""},
+            {"format_id": "   "},
+            {"format_id": 137},
+            {"format_id": None},
+        ],
+    )
+    def test_from_ytdlp_rejects_missing_or_invalid_format_id(
+        self, raw: dict[str, Any]
+    ) -> None:
+        with pytest.raises(InvalidFormatError):
+            MediaFormat.from_ytdlp(raw)
+
+    @pytest.mark.parametrize("raw", [None, [], "format", 123])
+    def test_from_ytdlp_rejects_non_mapping(self, raw: object) -> None:
+        with pytest.raises(InvalidFormatError):
+            MediaFormat.from_ytdlp(raw)  # type: ignore[arg-type]
+
+
+class TestParseFormats:
+    def test_parses_in_order_into_tuple(self) -> None:
+        raw = [
+            {"format_id": "18", "height": 360, "vcodec": "avc1", "acodec": "mp4a"},
+            {"format_id": "137", "height": 1080, "vcodec": "avc1", "acodec": "none"},
+        ]
+
+        parsed = parse_formats(raw)
+
+        assert isinstance(parsed, tuple)
+        assert [fmt.format_id for fmt in parsed] == ["18", "137"]
+
+    def test_empty_input_returns_empty_tuple(self) -> None:
+        assert parse_formats([]) == ()
+
+    def test_propagates_invalid_format_errors(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            parse_formats([{"ext": "mp4"}])
+
+
+class TestFormatSelectionObject:
+    def test_muxed_selection(self) -> None:
+        fmt = muxed("22", height=720, width=1280)
+
+        selection = FormatSelection(video=fmt)
+
+        assert selection.formats == (fmt,)
+        assert selection.format_ids == ("22",)
+        assert selection.format_spec == "22"
+        assert selection.needs_merge is False
+        assert selection.is_audio_only is False
+        assert selection.selected_height == 720
+
+    def test_video_audio_selection(self) -> None:
+        video = video_only("137", height=1080, width=1920)
+        audio = audio_only("140", abr=128)
+
+        selection = FormatSelection(video=video, audio=audio)
+
+        assert selection.formats == (video, audio)
+        assert selection.format_ids == ("137", "140")
+        assert selection.format_spec == "137+140"
+        assert selection.needs_merge is True
+        assert selection.is_audio_only is False
+        assert selection.selected_height == 1080
+
+    def test_audio_only_selection(self) -> None:
+        audio = audio_only("140", abr=128)
+
+        selection = FormatSelection(audio=audio)
+
+        assert selection.formats == (audio,)
+        assert selection.format_ids == ("140",)
+        assert selection.format_spec == "140"
+        assert selection.needs_merge is False
+        assert selection.is_audio_only is True
+        assert selection.selected_height is None
+
+    def test_rejects_empty_selection(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            FormatSelection(video=None, audio=None)
+
+    def test_rejects_audio_in_video_slot(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            FormatSelection(video=audio_only("140"))
+
+    def test_rejects_video_in_audio_slot(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            FormatSelection(audio=video_only("137", height=1080))
+
+    def test_rejects_muxed_format_in_audio_slot(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            FormatSelection(audio=muxed("22", height=720))
+
+    def test_rejects_muxed_video_with_separate_audio(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            FormatSelection(
+                video=muxed("22", height=720),
+                audio=audio_only("140", abr=128),
+            )
+
+
+class TestSelectFormat:
+    @pytest.mark.parametrize(
+        ("quality", "expected_id", "expected_height"),
+        [
+            ("best", "2160", 2160),
+            ("1080p", "1080", 1080),
+            ("720p", "720", 720),
+            ("480p", "480", 480),
+            ("360p", "360", 360),
+        ],
+    )
+    def test_respects_maximum_height(
+        self, quality: str, expected_id: str, expected_height: int
+    ) -> None:
+        formats = [
+            muxed(str(height), height=height, width=height * 16 // 9)
+            for height in (2160, 1440, 1080, 720, 480, 360)
+        ]
+
+        selection = select_format(formats, quality)
+
+        assert selection.format_ids == (expected_id,)
+        assert selection.selected_height == expected_height
+        max_height = parse_quality(quality).max_height
+        if max_height is not None:
+            assert selection.selected_height is not None
+            assert selection.selected_height <= max_height
+
+    def test_selects_best_muxed_format(self) -> None:
+        formats = [
+            muxed("18", height=360, width=640),
+            muxed("22", height=720, width=1280),
+        ]
+
+        selection = select_format(formats, "best")
+
+        assert selection.format_ids == ("22",)
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+    def test_selects_best_video_and_audio_for_merge(self) -> None:
+        formats = [
+            video_only("137", height=1080, width=1920, tbr=4000),
+            video_only("136", height=720, width=1280, tbr=2500),
+            audio_only("140", abr=128, audio_channels=2),
+            audio_only("251", abr=160, audio_channels=2),
+            muxed("18", height=360, width=640, tbr=800),
+        ]
+
+        selection = select_format(formats, "1080p")
+
+        assert selection.format_ids == ("137", "251")
+        assert selection.format_spec == "137+251"
+        assert selection.video is formats[0]
+        assert selection.audio is formats[3]
+        assert selection.needs_merge is True
+        assert selection.selected_height == 1080
+
+    def test_capped_selection_picks_video_under_cap(self) -> None:
+        formats = [
+            video_only("137", height=1080, width=1920),
+            video_only("136", height=720, width=1280),
+            audio_only("140", abr=128),
+        ]
+
+        selection = select_format(formats, "720p")
+
+        assert selection.format_ids == ("136", "140")
+        assert selection.selected_height == 720
+
+    def test_never_exceeds_cap_when_only_higher_formats_exist(self) -> None:
+        formats = [
+            video_only("137", height=1080, width=1920),
+            video_only("136", height=720, width=1280),
+            audio_only("140", abr=128),
+        ]
+
+        with pytest.raises(FormatUnavailableError) as excinfo:
+            select_format(formats, "480p")
+
+        message = str(excinfo.value)
+        assert "480p" in message
+        assert "1080p, 720p" in message
+
+    def test_height_at_cap_boundary_is_allowed(self) -> None:
+        formats = [video_only("720", height=720), audio_only("140", abr=128)]
+
+        assert select_format(formats, "720p").format_ids == ("720", "140")
+
+    def test_height_above_cap_is_excluded(self) -> None:
+        formats = [video_only("721", height=721), audio_only("140", abr=128)]
+
+        with pytest.raises(FormatUnavailableError):
+            select_format(formats, "720p")
+
+    def test_unknown_height_excluded_when_cap_is_active(self) -> None:
+        formats = [
+            video_only("unknown", height=None, tbr=9000),
+            video_only("known", height=480, tbr=1000),
+            audio_only("140", abr=128),
+        ]
+
+        selection = select_format(formats, "480p")
+
+        assert selection.format_ids == ("known", "140")
+
+    def test_unknown_height_is_allowed_for_best_quality(self) -> None:
+        formats = [
+            video_only("unknown", height=None, tbr=3000),
+            audio_only("140", abr=128),
+        ]
+
+        selection = select_format(formats, "best")
+
+        assert selection.format_ids == ("unknown", "140")
+
+    def test_cap_raises_when_all_video_heights_are_unknown(self) -> None:
+        formats = [
+            video_only("unknown", height=None, tbr=3000),
+            audio_only("140", abr=128),
+        ]
+
+        with pytest.raises(FormatUnavailableError, match="available heights: unknown"):
+            select_format(formats, "720p")
+
+    def test_prefers_muxed_when_no_audio_only_stream_exists(self) -> None:
+        formats = [
+            video_only("137", height=1080, width=1920),
+            muxed("22", height=720, width=1280),
+        ]
+
+        selection = select_format(formats, "1080p")
+
+        assert selection.format_ids == ("22",)
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+    def test_returns_video_only_when_no_audio_is_available(self) -> None:
+        formats = [video_only("137", height=1080, width=1920)]
+
+        selection = select_format(formats, "best")
+
+        assert selection.format_ids == ("137",)
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+    def test_selects_audio_only_when_source_has_no_video(self) -> None:
+        formats = [
+            audio_only("140", abr=128),
+            audio_only("251", abr=160, audio_channels=2),
+        ]
+
+        selection = select_format(formats, "720p")
+
+        assert selection.format_ids == ("251",)
+        assert selection.video is None
+        assert selection.is_audio_only is True
+        assert selection.needs_merge is False
+        assert selection.selected_height is None
+
+    def test_audio_tie_breakers(self) -> None:
+        stereo = audio_only("a", abr=128, audio_channels=2, filesize=1000)
+        surround = audio_only("b", abr=128, audio_channels=6, filesize=1000)
+        larger = audio_only("c", abr=128, audio_channels=6, filesize=2000)
+
+        assert select_format([stereo, surround]).format_ids == ("b",)
+        assert select_format([surround, larger]).format_ids == ("c",)
+
+    def test_audio_uses_tbr_when_abr_is_missing(self) -> None:
+        low = audio_only("low", abr=None, tbr=100)
+        high = audio_only("high", abr=None, tbr=200)
+
+        assert select_format([low, high]).format_ids == ("high",)
+
+    def test_video_tie_breaker_uses_fps(self) -> None:
+        low = video_only("low", height=1080, width=1920, fps=30.0)
+        high = video_only("high", height=1080, width=1920, fps=60.0)
+
+        assert select_format([low, high]).format_ids == ("high",)
+
+    def test_raises_for_empty_format_list(self) -> None:
+        with pytest.raises(FormatUnavailableError):
+            select_format([], "best")
+
+    def test_raises_when_no_format_has_streams(self) -> None:
+        unusable = MediaFormat(format_id="x", vcodec="none", acodec="none")
+
+        with pytest.raises(FormatUnavailableError):
+            select_format([unusable], "best")
+
+    def test_validates_quality_before_formats(self) -> None:
+        with pytest.raises(InvalidQualityError):
+            select_format([], "4k")
+
+    def test_rejects_non_media_format_items(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_format([{"format_id": "137"}], "best")  # type: ignore[list-item]
+
+
+class TestSelectFormatsById:
+    @staticmethod
+    def make_formats() -> list[MediaFormat]:
+        return [
+            muxed("22", height=720, width=1280),
+            video_only("137", height=1080, width=1920),
+            audio_only("140", abr=128),
+            audio_only("251", abr=160),
+        ]
+
+    def test_selects_single_muxed_format(self) -> None:
+        formats = self.make_formats()
+
+        selection = select_formats_by_id(formats, "22")
+
+        assert selection.format_ids == ("22",)
+        assert selection.video is formats[0]
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+    def test_selects_single_video_only_format(self) -> None:
+        formats = self.make_formats()
+
+        selection = select_formats_by_id(formats, "137")
+
+        assert selection.format_ids == ("137",)
+        assert selection.video is formats[1]
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+    def test_selects_single_audio_only_format(self) -> None:
+        formats = self.make_formats()
+
+        selection = select_formats_by_id(formats, "140")
+
+        assert selection.format_ids == ("140",)
+        assert selection.video is None
+        assert selection.audio is formats[2]
+        assert selection.is_audio_only is True
+
+    @pytest.mark.parametrize("spec", ["137+140", "140+137", " 137 + 140 "])
+    def test_selects_video_audio_pair_and_normalizes_order(self, spec: str) -> None:
+        formats = self.make_formats()
+
+        selection = select_formats_by_id(formats, spec)
+
+        assert selection.format_ids == ("137", "140")
+        assert selection.video is formats[1]
+        assert selection.audio is formats[2]
+        assert selection.needs_merge is True
+
+    def test_missing_single_id_raises(self) -> None:
+        with pytest.raises(FormatUnavailableError) as excinfo:
+            select_formats_by_id(self.make_formats(), "999")
+
+        assert "999" in str(excinfo.value)
+
+    def test_missing_pair_member_raises(self) -> None:
+        with pytest.raises(FormatUnavailableError) as excinfo:
+            select_formats_by_id(self.make_formats(), "137+999")
+
+        assert "999" in str(excinfo.value)
+
+    def test_duplicate_ids_are_rejected(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(self.make_formats(), "137+137")
+
+    @pytest.mark.parametrize(
+        "spec", ["", "   ", "+", "137+", "+140", "137++140", None, 137]
+    )
+    def test_malformed_specifications_are_rejected(self, spec: object) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(
+                self.make_formats(), spec  # type: ignore[arg-type]
+            )
+
+    def test_rejects_more_than_two_formats(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(self.make_formats(), "137+140+22")
+
+    def test_rejects_two_video_formats(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(self.make_formats(), "137+22")
+
+    def test_rejects_two_audio_formats(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(self.make_formats(), "140+251")
+
+    def test_rejects_muxed_video_plus_audio(self) -> None:
+        with pytest.raises(InvalidFormatError, match="already includes audio"):
+            select_formats_by_id(self.make_formats(), "22+140")
+
+    def test_rejects_format_without_recognized_streams(self) -> None:
+        formats = [
+            *self.make_formats(),
+            MediaFormat(format_id="empty", vcodec="none", acodec="none"),
+        ]
+
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(formats, "empty")
+
+    def test_rejects_missing_id_when_no_formats_exist(self) -> None:
+        with pytest.raises(FormatUnavailableError):
+            select_formats_by_id([], "137")
+
+    def test_rejects_non_media_format_items(self) -> None:
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(
+                [{"format_id": "137"}],  # type: ignore[list-item]
+                "137",
+            )
+
+
+class TestFormatIntegration:
+    def test_parse_formats_selection_pipeline(self) -> None:
+        raw_formats = [
+            {
+                "format_id": "18",
+                "ext": "mp4",
+                "width": 640,
+                "height": 360,
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "filesize": 100000,
+            },
+            {
+                "format_id": "137",
+                "ext": "mp4",
+                "width": 1920,
+                "height": 1080,
+                "vcodec": "avc1",
+                "acodec": "none",
+                "filesize_approx": 500000,
+            },
+            {
+                "format_id": "140",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a",
+                "abr": 128,
+                "filesize": 20000,
+            },
+        ]
+
+        parsed = parse_formats(raw_formats)
+
+        capped = select_format(parsed, "720p")
+        assert capped.format_ids == ("18",)
+
+        best = select_format(parsed, "1080p")
+        assert best.format_ids == ("137", "140")
+        assert best.needs_merge is True
+
+        explicit = select_formats_by_id(parsed, "137+140")
+        assert explicit.format_ids == ("137", "140")
+        assert explicit.needs_merge is True
+
+
+def test_public_api_is_exposed() -> None:
+    for name in formats_module.__all__:
+        assert hasattr(formats_module, name)

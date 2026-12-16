@@ -6,34 +6,92 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: early scaffolding (pre-alpha).**
-> The repository currently contains project configuration, documentation, and a
-> minimal installable package. The extraction and download engine is **not yet
-> implemented**. Sections below describe the intended behavior and are updated
-> as each phase is completed.
+> **Project status: Phase 1 core foundation implemented.**
+> The repository contains an installable package scaffold and three core
+> library modules: domain error management, cross-platform filename handling,
+> and media format parsing/selection. Media extraction, downloading, FFmpeg
+> processing, progress reporting, output validation, and the full CLI are
+> **not yet implemented** and remain planned for later phases.
+
+## Implemented components
+
+### Error management (`mediaforge.errors`)
+
+A domain exception hierarchy rooted at `MediaForgeError` covers configuration,
+extraction, format selection, downloading, FFmpeg, output validation, disk
+space, permissions, and filename failures. Callers can catch the base class
+for user-facing handling or catch specific subclasses:
+
+- `ExtractionError` → `InvalidURLError`, `UnsupportedURLError`,
+  `AuthenticationRequiredError`
+- `FormatSelectionError` → `InvalidQualityError`, `FormatUnavailableError`,
+  `InvalidFormatError`
+- `DownloadError` → `NetworkError`, `InterruptedDownloadError`
+- `FFmpegError` → `FFmpegNotFoundError`, `FFmpegExecutionError`
+  (with optional `command`, `returncode`, and `stderr` context)
+- `FilenameError`, `ConfigurationError`, `OutputValidationError`,
+  `DiskSpaceError`, `PermissionDeniedError`
+
+### Filename management (`mediaforge.filenames`)
+
+Cross-platform helpers that keep generated names to a single safe path
+component:
+
+- `sanitize_filename` — Unicode NFC normalization, replacement of illegal
+  characters (`< > : " / \ | ? *`) and control characters, whitespace
+  collapsing, stripping of trailing dots/spaces, prefixing of Windows reserved
+  device names (`CON`, `NUL`, `COM1`, `LPT1`, etc.), UTF-8 byte-length limiting
+  without splitting characters, and optional fallback for empty results.
+- `normalize_extension` — validates extensions and normalizes them to lowercase
+  without a leading dot.
+- `build_filename` — combines a sanitized stem and normalized extension while
+  accounting for extension length in the overall byte limit.
+- `unique_path` — returns a non-existing path, appending ` (1)`, ` (2)`, etc.
+  when needed; existing directories and broken symlinks are treated as taken.
+
+### Media format management and selection (`mediaforge.formats`)
+
+- `MediaFormat` / `MediaFormat.from_ytdlp` / `parse_formats` — immutable
+  normalized view of format metadata (codecs, resolution, fps, bitrates, sizes,
+  protocol). Optional numeric fields that are missing or invalid are treated as
+  unknown; stream presence is derived from codecs.
+- `Quality` / `parse_quality` — supported presets: `best`, `1080p`, `720p`,
+  `480p`, `360p` (case-insensitive).
+- `select_format` — selects the best format(s) for a quality constraint. A
+  requested resolution is treated as a maximum height and is never silently
+  exceeded.
+- `select_formats_by_id` — selects explicit format IDs, supporting a single
+  format ID or `video_id+audio_id`.
+- `FormatSelection` — exposes selected `video`/`audio` formats, `format_ids`,
+  `format_spec` (for example `137+140`), `needs_merge`, `is_audio_only`, and
+  `selected_height`.
 
 ## Main features
 
-The following capabilities are planned. None of them should be considered
-available until the corresponding implementation phase is complete.
+The following capabilities are planned; status tags indicate what already
+exists at the library level versus what still requires implementation.
 
-- **Media extraction** via the yt-dlp Python API, including available formats,
-  title, duration, website, codecs, resolutions, and estimated sizes.
-- **Quality selection** — best available, 1080p, 720p, 480p, 360p, or a specific
-  available format. A requested maximum resolution is never silently exceeded.
-- **Download engine** with separate video/audio streams, correct merging,
+- **Media extraction (planned):** via the yt-dlp Python API, including
+  available formats, title, duration, website, codecs, resolutions, and
+  estimated sizes.
+- **Quality selection (library implemented; CLI/download wiring planned):**
+  best available, 1080p, 720p, 480p, 360p, or a specific available format. A
+  requested maximum resolution is never silently exceeded.
+- **Filename handling (library implemented; CLI wiring planned):** safe
+  cross-platform output names and collision-free path generation.
+- **Error management (library implemented):** structured domain errors for use
+  by the extraction, download, FFmpeg, and validation layers.
+- **Download engine (planned):** separate video/audio streams, correct merging,
   retries, and resumable downloads where the source supports them.
-- **FFmpeg integration** for merging and remuxing, preferring MP4 and falling
-  back to MKV when required to preserve streams. No unnecessary transcoding and
-  no mislabeled containers.
-- **Output validation** with FFprobe (file existence, nonzero size, readable
-  container, expected video/audio streams) before success is reported.
-- **Rich terminal UI** showing title, selected quality, percentage, downloaded
-  and total size, speed, ETA, and completion/error states, driven by real
-  download callbacks.
-- **Robust error handling** for invalid URLs, unsupported sites, missing
-  formats, network failures, authentication requirements, missing FFmpeg,
-  FFmpeg failures, disk space, permissions, and interrupted downloads.
+- **FFmpeg integration (planned):** merging and remuxing, preferring MP4 and
+  falling back to MKV when required to preserve streams. No unnecessary
+  transcoding and no mislabeled containers.
+- **Output validation (planned):** FFprobe verification of file existence,
+  nonzero size, readable container, and expected video/audio streams before
+  success is reported.
+- **Rich terminal UI (planned):** title, selected quality, percentage,
+  downloaded and total size, speed, ETA, and completion/error states, driven by
+  real download callbacks.
 
 MediaForge does not attempt to bypass DRM or website access controls.
 
@@ -108,7 +166,8 @@ python.org, then create a virtual environment and run the same
 
 ## Usage (planned interface)
 
-The command-line interface is not implemented yet. The intended usage is:
+The CLI currently supports only `--version`. The `info` and `download`
+commands below are planned and are not yet available:
 
 ```bash
 # Inspect available formats for a URL
@@ -127,19 +186,46 @@ mediaforge download "https://example.com/video" --format 137+140
 mediaforge download "https://example.com/video" --output ./downloads
 ```
 
+The implemented format-selection library can be used directly:
+
+```python
+from mediaforge.formats import MediaFormat, select_format
+
+formats = [MediaFormat.from_ytdlp(item) for item in raw_ytdlp_formats]
+selection = select_format(formats, "720p")
+print(selection.format_spec)  # e.g. "137+140"
+```
+
 ## Quality selection
 
-Quality selection is defined as a **maximum resolution constraint**:
+Quality selection is implemented in `mediaforge.formats` as a **maximum
+resolution constraint**:
 
 - `best` — highest quality available for the source.
 - `1080p`, `720p`, `480p`, `360p` — select the best stream whose height does not
   exceed the requested value.
-- A specific format ID may be supplied for advanced use.
+- A specific format ID may be selected with `select_formats_by_id`; two IDs can
+  be combined as `video_id+audio_id`.
 
-If no format satisfies the requested maximum, MediaForge reports the closest
-available options instead of silently exceeding the requested resolution.
+Behavior details:
+
+- Formats with an unknown video height are excluded while a height cap is
+  active, so the cap cannot be exceeded by an unverified resolution.
+- If the best eligible video format already includes audio, it is selected
+  directly. If it is video-only and audio-only formats exist, the best audio
+  stream is selected for merging.
+- If no audio-only format exists but a muxed format satisfies the cap, the best
+  muxed format is preferred so the output retains audio.
+- If a source has no video formats at all, the best audio-only format is
+  selected.
+- If video formats exist but none satisfy the requested maximum height,
+  `FormatUnavailableError` is raised with the available heights instead of
+  silently exceeding the request. CLI integration is still planned.
 
 ## Output format behavior
+
+The following behavior is planned for the FFmpeg processing phase and is not
+yet implemented:
 
 - MP4 is preferred when the selected streams are compatible with it.
 - MKV is used when MP4 cannot carry the selected streams without re-encoding.
@@ -149,10 +235,11 @@ available options instead of silently exceeding the requested resolution.
 
 ## FFmpeg requirements
 
-FFmpeg and FFprobe must be discoverable on `PATH`. MediaForge will detect them
-at startup and report a clear error if they are missing or unusable. FFmpeg is
-used to merge separate video and audio streams and to remux containers; FFprobe
-is used to validate the final output.
+FFmpeg and FFprobe must be discoverable on `PATH`. Detection and invocation are
+planned for a later phase; when implemented, MediaForge will report a clear
+error if they are missing or unusable. FFmpeg will be used to merge separate
+video and audio streams and to remux containers; FFprobe will be used to
+validate the final output.
 
 ## Troubleshooting
 
@@ -178,22 +265,25 @@ MediaForge/
 │   └── mediaforge/
 │       ├── __init__.py
 │       ├── __main__.py
-│       └── cli.py
+│       ├── cli.py
+│       ├── errors.py
+│       ├── filenames.py
+│       └── formats.py
 └── tests/
     ├── __init__.py
-    └── test_cli.py
+    ├── test_cli.py
+    ├── test_errors.py
+    ├── test_filenames.py
+    └── test_formats.py
 ```
 
 Planned modules for later phases (not yet created):
 
 - `extraction.py` — yt-dlp metadata and format extraction
-- `formats.py` — quality and format selection
 - `downloader.py` — download orchestration
 - `ffmpeg.py` — FFmpeg/FFprobe detection and invocation
 - `progress.py` — Rich progress reporting
-- `filenames.py` — safe filename handling
 - `validation.py` — FFprobe-based output validation
-- `errors.py` — domain-specific error types
 
 ## Development
 

@@ -1,0 +1,537 @@
+"""Media format representation and selection for MediaForge.
+
+This module is intentionally independent of yt-dlp's download machinery. It
+parses yt-dlp format dictionaries into immutable :class:`MediaFormat` objects
+and provides deterministic quality selection that never exceeds a requested
+maximum video height.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from mediaforge.errors import (
+    FormatUnavailableError,
+    InvalidFormatError,
+    InvalidQualityError,
+)
+
+__all__ = [
+    "FormatSelection",
+    "MediaFormat",
+    "Quality",
+    "parse_formats",
+    "parse_quality",
+    "select_format",
+    "select_formats_by_id",
+]
+
+
+def _coerce_positive_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _coerce_positive_int(value: Any) -> int | None:
+    number = _coerce_positive_float(value)
+    if number is None:
+        return None
+    result = int(number)
+    return result if result > 0 else None
+
+
+def _coerce_text(value: Any) -> str | None:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return None
+
+
+def _codec_present(codec: str | None) -> bool:
+    if codec is None:
+        return False
+    return codec.strip().lower() not in ("", "none")
+
+
+@dataclass(frozen=True, slots=True)
+class MediaFormat:
+    """Normalized representation of a single media format.
+
+    Instances are usually created from raw yt-dlp format dictionaries with
+    :meth:`from_ytdlp`, but can also be constructed directly with normalized
+    field values. Numeric fields, when provided, must be positive.
+    """
+
+    format_id: str
+    ext: str | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    vcodec: str | None = None
+    acodec: str | None = None
+    tbr: float | None = None
+    vbr: float | None = None
+    abr: float | None = None
+    audio_channels: int | None = None
+    filesize: int | None = None
+    filesize_approx: int | None = None
+    protocol: str | None = None
+    format_note: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.format_id, str):
+            raise InvalidFormatError("format_id must be a string")
+        cleaned_id = self.format_id.strip()
+        if not cleaned_id:
+            raise InvalidFormatError("format_id must be a non-empty string")
+        if cleaned_id != self.format_id:
+            object.__setattr__(self, "format_id", cleaned_id)
+
+        positive_fields = (
+            "width",
+            "height",
+            "fps",
+            "tbr",
+            "vbr",
+            "abr",
+            "audio_channels",
+            "filesize",
+            "filesize_approx",
+        )
+        for field_name in positive_fields:
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise InvalidFormatError(
+                    f"{field_name} must be a positive number when provided"
+                )
+
+    @classmethod
+    def from_ytdlp(cls, data: Mapping[str, Any]) -> MediaFormat:
+        """Create a format from a raw yt-dlp format dictionary.
+
+        Optional numeric fields that are missing, non-numeric, non-finite, or
+        non-positive are treated as unknown (``None``) rather than causing
+        extraction to fail. A missing or empty ``format_id`` is an error.
+
+        Args:
+            data: Mapping returned by yt-dlp in an ``info_dict`` formats list.
+
+        Returns:
+            A normalized :class:`MediaFormat`.
+
+        Raises:
+            InvalidFormatError: If ``data`` is not a mapping or does not
+                contain a non-empty string ``format_id``.
+        """
+        if not isinstance(data, Mapping):
+            raise InvalidFormatError("Format data must be a mapping")
+
+        raw_id = data.get("format_id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise InvalidFormatError(
+                "Format data must include a non-empty string 'format_id'"
+            )
+
+        ext = _coerce_text(data.get("ext"))
+        if ext is not None:
+            ext = ext.lower()
+
+        return cls(
+            format_id=raw_id.strip(),
+            ext=ext,
+            width=_coerce_positive_int(data.get("width")),
+            height=_coerce_positive_int(data.get("height")),
+            fps=_coerce_positive_float(data.get("fps")),
+            vcodec=_coerce_text(data.get("vcodec")),
+            acodec=_coerce_text(data.get("acodec")),
+            tbr=_coerce_positive_float(data.get("tbr")),
+            vbr=_coerce_positive_float(data.get("vbr")),
+            abr=_coerce_positive_float(data.get("abr")),
+            audio_channels=_coerce_positive_int(data.get("audio_channels")),
+            filesize=_coerce_positive_int(data.get("filesize")),
+            filesize_approx=_coerce_positive_int(data.get("filesize_approx")),
+            protocol=_coerce_text(data.get("protocol")),
+            format_note=_coerce_text(data.get("format_note")),
+        )
+
+    @property
+    def has_video(self) -> bool:
+        """Whether the format contains a video stream."""
+        return _codec_present(self.vcodec)
+
+    @property
+    def has_audio(self) -> bool:
+        """Whether the format contains an audio stream."""
+        return _codec_present(self.acodec)
+
+    @property
+    def estimated_size(self) -> int | None:
+        """Best available size estimate in bytes, or ``None`` if unknown."""
+        if self.filesize is not None:
+            return self.filesize
+        return self.filesize_approx
+
+    @property
+    def resolution_label(self) -> str:
+        """Human-readable resolution or stream-type label."""
+        if self.width is not None and self.height is not None:
+            return f"{self.width}x{self.height}"
+        if self.height is not None:
+            return f"{self.height}p"
+        if self.has_video:
+            return "unknown"
+        if self.has_audio:
+            return "audio only"
+        return "unknown"
+
+
+class Quality(StrEnum):
+    """Supported quality presets for automatic format selection."""
+
+    BEST = "best"
+    P1080 = "1080p"
+    P720 = "720p"
+    P480 = "480p"
+    P360 = "360p"
+
+    @property
+    def max_height(self) -> int | None:
+        """Maximum allowed video height in pixels, or ``None`` for no cap."""
+        if self is Quality.BEST:
+            return None
+        return int(self.value.removesuffix("p"))
+
+
+def _supported_qualities_text() -> str:
+    return ", ".join(quality.value for quality in Quality)
+
+
+def parse_quality(value: Quality | str) -> Quality:
+    """Parse a quality preset from a case-insensitive string or enum value.
+
+    Args:
+        value: A :class:`Quality` member or a string such as ``"best"``,
+            ``"1080p"``, ``"720p"``, ``"480p"``, or ``"360p"``.
+
+    Returns:
+        The corresponding :class:`Quality` member.
+
+    Raises:
+        InvalidQualityError: If ``value`` is not a supported quality.
+    """
+    if isinstance(value, Quality):
+        return value
+    if not isinstance(value, str):
+        raise InvalidQualityError(
+            f"Unsupported quality {value!r}. "
+            f"Supported qualities: {_supported_qualities_text()}."
+        )
+    normalized = value.strip().lower()
+    try:
+        return Quality(normalized)
+    except ValueError as exc:
+        raise InvalidQualityError(
+            f"Unsupported quality {value!r}. "
+            f"Supported qualities: {_supported_qualities_text()}."
+        ) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class FormatSelection:
+    """A selected video stream, audio stream, or video/audio pair.
+
+    A selection with ``audio=None`` and a video format that already contains
+    audio represents a directly downloadable muxed format. A selection with
+    both ``video`` and ``audio`` represents separate streams that must be
+    merged, and ``video`` is guaranteed to be video-only.
+    """
+
+    video: MediaFormat | None = None
+    audio: MediaFormat | None = None
+
+    def __post_init__(self) -> None:
+        if self.video is None and self.audio is None:
+            raise InvalidFormatError(
+                "FormatSelection requires at least one selected format"
+            )
+        if self.video is not None and not self.video.has_video:
+            raise InvalidFormatError(
+                "Selected video format must contain a video stream"
+            )
+        if self.audio is not None:
+            if not self.audio.has_audio or self.audio.has_video:
+                raise InvalidFormatError(
+                    "Selected audio format must be an audio-only format"
+                )
+            if self.video is not None and self.video.has_audio:
+                raise InvalidFormatError(
+                    "A video format containing audio cannot be combined with "
+                    "a separate audio format"
+                )
+
+    @property
+    def formats(self) -> tuple[MediaFormat, ...]:
+        """Selected formats in download order (video first, then audio)."""
+        selected: list[MediaFormat] = []
+        if self.video is not None:
+            selected.append(self.video)
+        if self.audio is not None:
+            selected.append(self.audio)
+        return tuple(selected)
+
+    @property
+    def format_ids(self) -> tuple[str, ...]:
+        """Format IDs of the selected formats in download order."""
+        return tuple(fmt.format_id for fmt in self.formats)
+
+    @property
+    def format_spec(self) -> str:
+        """yt-dlp style format specification such as ``"137+140"``."""
+        return "+".join(self.format_ids)
+
+    @property
+    def needs_merge(self) -> bool:
+        """Whether separate video and audio streams must be merged."""
+        return self.video is not None and self.audio is not None
+
+    @property
+    def is_audio_only(self) -> bool:
+        """Whether the selection contains only an audio stream."""
+        return self.video is None and self.audio is not None
+
+    @property
+    def selected_height(self) -> int | None:
+        """Height of the selected video stream, if known."""
+        return self.video.height if self.video is not None else None
+
+
+def parse_formats(
+    raw_formats: Iterable[Mapping[str, Any]],
+) -> tuple[MediaFormat, ...]:
+    """Parse raw yt-dlp format dictionaries into :class:`MediaFormat` objects.
+
+    Args:
+        raw_formats: Iterable of yt-dlp format dictionaries.
+
+    Returns:
+        Tuple of normalized formats in the same order.
+
+    Raises:
+        InvalidFormatError: If any entry is not a valid format mapping.
+    """
+    return tuple(MediaFormat.from_ytdlp(data) for data in raw_formats)
+
+
+def _normalize_formats(formats: Iterable[MediaFormat]) -> list[MediaFormat]:
+    normalized = list(formats)
+    for fmt in normalized:
+        if not isinstance(fmt, MediaFormat):
+            raise InvalidFormatError(
+                "formats must contain MediaFormat instances"
+            )
+    return normalized
+
+
+def _video_score(fmt: MediaFormat) -> tuple[int, int, float, float, int]:
+    bitrate = fmt.vbr if fmt.vbr is not None else (fmt.tbr or 0.0)
+    return (
+        fmt.height or 0,
+        fmt.width or 0,
+        fmt.fps or 0.0,
+        bitrate,
+        fmt.estimated_size or 0,
+    )
+
+
+def _audio_score(fmt: MediaFormat) -> tuple[float, int, int]:
+    bitrate = fmt.abr if fmt.abr is not None else (fmt.tbr or 0.0)
+    return (
+        bitrate,
+        fmt.audio_channels or 0,
+        fmt.estimated_size or 0,
+    )
+
+
+def _available_heights_text(video_formats: Sequence[MediaFormat]) -> str:
+    heights = sorted(
+        {fmt.height for fmt in video_formats if fmt.height is not None},
+        reverse=True,
+    )
+    if not heights:
+        return "unknown"
+    return ", ".join(f"{height}p" for height in heights)
+
+
+def select_format(
+    formats: Sequence[MediaFormat],
+    quality: Quality | str = Quality.BEST,
+) -> FormatSelection:
+    """Select the best format or video/audio pair for a quality constraint.
+
+    The requested quality is treated as a maximum video height. Formats with an
+    unknown height are excluded when a height cap is active so that the cap is
+    never silently exceeded. When a video-only stream is chosen and audio-only
+    streams exist, the best audio-only stream is selected for merging. If no
+    audio-only stream exists but a muxed stream satisfies the constraint, the
+    best muxed stream is preferred so that the output retains audio. Audio-only
+    sources are selected when the source has no video formats at all.
+
+    Args:
+        formats: Available normalized media formats.
+        quality: Quality preset or string to select.
+
+    Returns:
+        A :class:`FormatSelection` describing the chosen stream or streams.
+
+    Raises:
+        InvalidQualityError: If ``quality`` is not a supported preset.
+        InvalidFormatError: If ``formats`` contains non-``MediaFormat`` items.
+        FormatUnavailableError: If no format satisfies the request.
+    """
+    parsed_quality = parse_quality(quality)
+    available = _normalize_formats(formats)
+    if not available:
+        raise FormatUnavailableError(
+            "No media formats are available for selection"
+        )
+
+    max_height = parsed_quality.max_height
+    video_formats = [fmt for fmt in available if fmt.has_video]
+    audio_only_formats = [
+        fmt for fmt in available if fmt.has_audio and not fmt.has_video
+    ]
+    eligible_video = [
+        fmt
+        for fmt in video_formats
+        if max_height is None
+        or (fmt.height is not None and fmt.height <= max_height)
+    ]
+
+    if eligible_video:
+        best_video = max(eligible_video, key=_video_score)
+        if best_video.has_audio:
+            return FormatSelection(video=best_video)
+
+        if audio_only_formats:
+            best_audio = max(audio_only_formats, key=_audio_score)
+            return FormatSelection(video=best_video, audio=best_audio)
+
+        muxed_video = [fmt for fmt in eligible_video if fmt.has_audio]
+        if muxed_video:
+            return FormatSelection(video=max(muxed_video, key=_video_score))
+        return FormatSelection(video=best_video)
+
+    if max_height is not None and video_formats:
+        raise FormatUnavailableError(
+            f"No video format at or below {max_height}p is available "
+            f"(available heights: {_available_heights_text(video_formats)})"
+        )
+
+    if audio_only_formats:
+        return FormatSelection(audio=max(audio_only_formats, key=_audio_score))
+
+    raise FormatUnavailableError(
+        "No usable video or audio format is available"
+    )
+
+
+def select_formats_by_id(
+    formats: Sequence[MediaFormat],
+    format_spec: str,
+) -> FormatSelection:
+    """Select explicitly requested format IDs.
+
+    ``format_spec`` is one format ID or two IDs joined by ``"+"`` in the form
+    ``video_id+audio_id``. A single ID may refer to a muxed, video-only, or
+    audio-only format. A pair must consist of one video-only format and one
+    audio-only format.
+
+    Args:
+        formats: Available normalized media formats.
+        format_spec: Format ID or ``video_id+audio_id`` specification.
+
+    Returns:
+        A :class:`FormatSelection` for the requested formats.
+
+    Raises:
+        InvalidFormatError: If the specification is malformed, contains
+            duplicate IDs, or requests an invalid combination of streams.
+        FormatUnavailableError: If a requested format ID is not available.
+    """
+    if not isinstance(format_spec, str):
+        raise InvalidFormatError("Format specification must be a string")
+
+    parts = [part.strip() for part in format_spec.split("+")]
+    if not parts or any(not part for part in parts):
+        raise InvalidFormatError(
+            "Format specification must contain one or two non-empty format IDs"
+        )
+    if len(set(parts)) != len(parts):
+        raise InvalidFormatError(
+            f"Format specification contains duplicate IDs: {format_spec!r}"
+        )
+
+    available = _normalize_formats(formats)
+    formats_by_id: dict[str, MediaFormat] = {}
+    for fmt in available:
+        formats_by_id.setdefault(fmt.format_id, fmt)
+
+    missing = [part for part in parts if part not in formats_by_id]
+    if missing:
+        missing_text = ", ".join(repr(item) for item in missing)
+        raise FormatUnavailableError(
+            f"Requested format ID(s) not available: {missing_text}"
+        )
+
+    selected = [formats_by_id[part] for part in parts]
+    if len(selected) == 1:
+        fmt = selected[0]
+        if fmt.has_video:
+            return FormatSelection(video=fmt)
+        if fmt.has_audio:
+            return FormatSelection(audio=fmt)
+        raise InvalidFormatError(
+            f"Format {fmt.format_id!r} has no recognized video or audio stream"
+        )
+
+    if len(selected) != 2:
+        raise InvalidFormatError(
+            "Format specification may combine at most one video and one audio format"
+        )
+
+    video_formats = [fmt for fmt in selected if fmt.has_video]
+    audio_formats = [
+        fmt for fmt in selected if fmt.has_audio and not fmt.has_video
+    ]
+    if len(video_formats) != 1 or len(audio_formats) != 1:
+        raise InvalidFormatError(
+            "A two-part format specification must contain one video format "
+            "and one audio-only format"
+        )
+
+    video = video_formats[0]
+    audio = audio_formats[0]
+    if video.has_audio:
+        raise InvalidFormatError(
+            f"Video format {video.format_id!r} already includes audio and "
+            "cannot be combined with another audio format"
+        )
+    return FormatSelection(video=video, audio=audio)

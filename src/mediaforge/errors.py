@@ -1,0 +1,135 @@
+"""Domain-specific exception hierarchy for MediaForge.
+
+All errors raised deliberately by MediaForge application code derive from
+:class:`MediaForgeError`, so callers such as the CLI can catch one base type
+when only a user-facing error message is needed, while still allowing more
+specific handling where appropriate.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+__all__ = [
+    "AuthenticationRequiredError",
+    "ConfigurationError",
+    "DiskSpaceError",
+    "DownloadError",
+    "ExtractionError",
+    "FFmpegError",
+    "FFmpegExecutionError",
+    "FFmpegNotFoundError",
+    "FilenameError",
+    "FormatSelectionError",
+    "FormatUnavailableError",
+    "InterruptedDownloadError",
+    "InvalidFormatError",
+    "InvalidQualityError",
+    "InvalidURLError",
+    "MediaForgeError",
+    "NetworkError",
+    "OutputValidationError",
+    "PermissionDeniedError",
+    "UnsupportedURLError",
+]
+
+
+class MediaForgeError(Exception):
+    """Base class for all MediaForge domain errors."""
+
+
+class ConfigurationError(MediaForgeError):
+    """Raised when application configuration is missing or invalid."""
+
+
+class ExtractionError(MediaForgeError):
+    """Base class for errors raised while extracting media metadata."""
+
+
+class InvalidURLError(ExtractionError):
+    """Raised when a supplied URL is invalid or unusable."""
+
+
+class UnsupportedURLError(ExtractionError):
+    """Raised when no yt-dlp extractor supports a URL."""
+
+
+class AuthenticationRequiredError(ExtractionError):
+    """Raised when a source requires authentication or access permission."""
+
+
+class FormatSelectionError(MediaForgeError):
+    """Base class for errors raised while parsing or selecting media formats."""
+
+
+class InvalidQualityError(FormatSelectionError):
+    """Raised when a requested quality value is not recognized."""
+
+
+class FormatUnavailableError(FormatSelectionError):
+    """Raised when no available format satisfies a selection request."""
+
+
+class InvalidFormatError(FormatSelectionError):
+    """Raised when format data or an explicit format specification is invalid."""
+
+
+class FilenameError(MediaForgeError):
+    """Raised when a filename cannot be sanitized or generated safely."""
+
+
+class DownloadError(MediaForgeError):
+    """Base class for errors raised while downloading media."""
+
+
+class NetworkError(DownloadError):
+    """Raised for transient or unrecoverable network failures."""
+
+
+class InterruptedDownloadError(DownloadError):
+    """Raised when a download is interrupted before completion."""
+
+
+class FFmpegError(MediaForgeError):
+    """Base class for FFmpeg and FFprobe related failures."""
+
+
+class FFmpegNotFoundError(FFmpegError):
+    """Raised when a required FFmpeg or FFprobe binary cannot be located."""
+
+
+class FFmpegExecutionError(FFmpegError):
+    """Raised when FFmpeg or FFprobe exits with an error.
+
+    Attributes:
+        command: The command that failed, if available.
+        returncode: The process exit code, if available.
+        stderr: Captured standard error output, if available.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        command: Sequence[str] | None = None,
+        returncode: int | None = None,
+        stderr: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.command: tuple[str, ...] | None = (
+            tuple(command) if command is not None else None
+        )
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+class OutputValidationError(MediaForgeError):
+    """Raised when a downloaded or processed output fails validation."""
+
+
+class DiskSpaceError(MediaForgeError):
+    """Raised when there is insufficient disk space for an operation."""
+
+
+class PermissionDeniedError(MediaForgeError):
+    """Raised when filesystem or network permissions prevent an operation."""

@@ -77,8 +77,11 @@ component:
   without a leading dot.
 - `build_filename` — combines a sanitized stem and normalized extension while
   accounting for extension length in the overall byte limit.
-- `unique_path` — returns a non-existing path, appending ` (1)`, ` (2)`, etc.
-  when needed; existing directories and broken symlinks are treated as taken.
+- `unique_path` — returns a path that does not currently exist, appending
+  ` (1)`, ` (2)`, etc. when needed; existing directories and broken symlinks
+  are treated as taken. It is a non-atomic check-then-return helper and does
+  not create or reserve the path; callers needing atomic collision protection
+  must create the path exclusively themselves.
 
 ### Media format management and selection (`mediaforge.formats`)
 

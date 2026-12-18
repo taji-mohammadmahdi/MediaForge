@@ -238,6 +238,18 @@ def normalize_extension(extension: str) -> str:
     return cleaned.lower()
 
 
+def _filename_suffix(extension: str | None) -> tuple[str, str]:
+    """Return a normalized extension and its dot-prefixed suffix."""
+    normalized = normalize_extension(extension) if extension is not None else ""
+    suffix = f".{normalized}" if normalized else ""
+    return normalized, suffix
+
+
+def _stem_byte_budget(suffix: str, max_bytes: int) -> int:
+    """Return bytes available for a stem after reserving the suffix."""
+    return max_bytes - len(suffix.encode("utf-8"))
+
+
 def build_filename(
     stem: str,
     extension: str | None = None,
@@ -277,12 +289,8 @@ def build_filename(
     _validate_max_bytes(max_bytes)
     _validate_replacement(replacement)
 
-    normalized_extension = (
-        normalize_extension(extension) if extension is not None else ""
-    )
-    suffix = f".{normalized_extension}" if normalized_extension else ""
-    suffix_bytes = len(suffix.encode("utf-8"))
-    available_stem_bytes = max_bytes - suffix_bytes
+    normalized_extension, suffix = _filename_suffix(extension)
+    available_stem_bytes = _stem_byte_budget(suffix, max_bytes)
     if available_stem_bytes <= 0:
         raise FilenameError(
             f"Extension {suffix!r} leaves no room for a filename within {max_bytes} bytes."
@@ -312,12 +320,17 @@ def unique_path(
     `` (2)``, and so on are inserted before the file extension until a free
     name is found. Broken symbolic links are treated as occupied paths.
 
+    This is a non-atomic check-then-return helper: it does not create or
+    reserve the returned path. Another process or thread may create the path
+    between this call and the caller's subsequent write. Callers requiring
+    atomic collision protection must create/reserve the path exclusively.
+
     Args:
         path: Desired output path.
         max_attempts: Maximum number of numbered alternatives to try.
 
     Returns:
-        A non-existing path in the same directory.
+        A non-existing path in the same directory at the time of the call.
 
     Raises:
         TypeError: If ``path`` is not path-like or ``max_attempts`` is not an

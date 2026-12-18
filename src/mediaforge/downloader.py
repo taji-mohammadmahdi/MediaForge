@@ -75,6 +75,8 @@ from mediaforge.extraction import (
 from mediaforge.filenames import (
     DEFAULT_FILENAME_STEM,
     MAX_FILENAME_BYTES,
+    _filename_suffix,
+    _stem_byte_budget,
     normalize_extension,
     sanitize_filename,
 )
@@ -479,11 +481,9 @@ def _build_download_plans(
     for index, fmt in enumerate(selected_formats):
         plan_workspace = _create_plan_workspace(workspace, index)
         stem = _stream_stem(base_stem, fmt, separate=separate)
-        extension = fmt.ext.strip().lower() if fmt.ext else ""
-        if extension:
-            normalized_extension = normalize_extension(extension)
-            suffix = f".{normalized_extension}" if normalized_extension else ""
-            max_stem_bytes = MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
+        normalized_extension, suffix = _filename_suffix(fmt.ext)
+        if normalized_extension:
+            max_stem_bytes = _stem_byte_budget(suffix, MAX_FILENAME_BYTES)
             if max_stem_bytes <= 0:
                 raise FilenameError(
                     f"Extension {suffix!r} leaves no room for a filename "

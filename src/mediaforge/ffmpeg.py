@@ -61,7 +61,11 @@ from mediaforge.errors import (
     OutputValidationError,
     PermissionDeniedError,
 )
-from mediaforge.filenames import MAX_FILENAME_BYTES, sanitize_filename
+from mediaforge.filenames import (
+    MAX_FILENAME_BYTES,
+    _stem_byte_budget,
+    sanitize_filename,
+)
 from mediaforge.formats import FormatSelection, MediaFormat
 from mediaforge.progress import (
     FFmpegProgressParser,
@@ -795,7 +799,7 @@ def _publish_output(
     expected_identity: tuple[int, int, int] | None = None,
 ) -> Path:
     suffix = f".{container}"
-    max_stem_bytes = MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
+    max_stem_bytes = _stem_byte_budget(suffix, MAX_FILENAME_BYTES)
     for index in range(_MAX_FILENAME_ATTEMPTS + 1):
         safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
         if safe_stem is None:

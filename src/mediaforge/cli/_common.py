@@ -28,7 +28,7 @@ def positive_timeout(value: str) -> float:
     """Validate an argparse timeout value as a positive finite number."""
     try:
         number = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise argparse.ArgumentTypeError(
             f"invalid timeout {value!r}: expected a positive finite number"
         ) from exc

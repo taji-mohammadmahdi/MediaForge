@@ -265,6 +265,28 @@ class DownloadedFile:
     path: Path
     size_bytes: int
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.format, MediaFormat):
+            raise DownloadError(
+                "Downloaded file format must be a MediaFormat instance"
+            )
+        if not isinstance(self.path, Path):
+            raise DownloadError(
+                "Downloaded file path must be a pathlib.Path instance"
+            )
+        if not self.path.is_absolute():
+            raise DownloadError(
+                f"Downloaded file path must be absolute: {self.path}"
+            )
+        if (
+            isinstance(self.size_bytes, bool)
+            or not isinstance(self.size_bytes, int)
+            or self.size_bytes <= 0
+        ):
+            raise DownloadError(
+                "Downloaded file size_bytes must be a positive integer"
+            )
+
     @property
     def is_video(self) -> bool:
         """Whether the downloaded format contains video."""
@@ -297,6 +319,45 @@ class DownloadResult:
     output_dir: Path
     files: tuple[DownloadedFile, ...]
     completed: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.metadata, MediaMetadata):
+            raise DownloadError(
+                "Download result metadata must be a MediaMetadata instance"
+            )
+        if not isinstance(self.selection, FormatSelection):
+            raise DownloadError(
+                "Download result selection must be a FormatSelection instance"
+            )
+        if not isinstance(self.output_dir, Path):
+            raise DownloadError(
+                "Download result output_dir must be a pathlib.Path instance"
+            )
+        if not self.output_dir.is_absolute():
+            raise DownloadError(
+                "Download result output_dir must be absolute: "
+                f"{self.output_dir}"
+            )
+        if not isinstance(self.files, tuple):
+            raise DownloadError(
+                "Download result files must be a tuple of DownloadedFile "
+                "instances"
+            )
+        for item in self.files:
+            if not isinstance(item, DownloadedFile):
+                raise DownloadError(
+                    "Download result files must contain DownloadedFile "
+                    "instances"
+                )
+            if item.path.parent != self.output_dir:
+                raise DownloadError(
+                    "Downloaded file is outside the result output directory: "
+                    f"{item.path}"
+                )
+        if not isinstance(self.completed, bool):
+            raise DownloadError(
+                "Download result completed must be a boolean"
+            )
 
     @property
     def paths(self) -> tuple[Path, ...]:
@@ -625,15 +686,33 @@ def _validate_selection_against_extraction(
             )
 
 
+def _resolve_path(path: Path, context: str) -> Path:
+    try:
+        return path.resolve()
+    except OSError as exc:
+        if getattr(exc, "errno", None) == getattr(errno, "ELOOP", -1):
+            detail = _clean_message(str(exc)) or "symbolic link loop"
+            raise DownloadError(
+                f"{context}: symbolic link loop: {detail}"
+            ) from exc
+        raise _filesystem_error(exc, context) from exc
+    except RuntimeError as exc:
+        detail = _clean_message(str(exc)) or "symbolic link loop"
+        raise DownloadError(
+            f"{context}: symbolic link loop: {detail}"
+        ) from exc
+
+
 def _validate_path_arg(output_dir: object) -> Path:
     if not isinstance(output_dir, (str, os.PathLike)):
         raise TypeError("output_dir must be a string or path-like object")
     try:
-        return Path(output_dir).expanduser().resolve()
+        path = Path(output_dir).expanduser()
     except TypeError as exc:
         raise TypeError(
             "output_dir must be a string or path-like object"
         ) from exc
+    return _resolve_path(path, f"Unable to resolve output directory {path}")
 
 
 def _make_progress_callback_hook(
@@ -963,8 +1042,15 @@ def _resolve_downloaded_path(
         candidates.append(plan.expected_path)
 
     for candidate in candidates:
-        if candidate is not None and candidate.exists():
+        if candidate is None:
+            continue
+        if candidate.exists():
             return candidate
+        if candidate.is_symlink():
+            _resolve_path(
+                candidate,
+                f"Unable to resolve downloaded file {candidate}",
+            )
 
     if plan.expected_path is None:
         try:
@@ -1019,12 +1105,9 @@ def _verify_downloaded_file(
             f"Download produced an incomplete temporary file: {path}"
         )
 
-    try:
-        resolved = path.resolve()
-    except OSError as exc:
-        raise _filesystem_error(
-            exc, f"Unable to resolve downloaded file {path}"
-        ) from exc
+    resolved = _resolve_path(
+        path, f"Unable to resolve downloaded file {path}"
+    )
 
     if resolved.parent != workspace:
         raise DownloadError(

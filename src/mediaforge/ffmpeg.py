@@ -136,6 +136,44 @@ class ProcessedMedia:
     operation: ProcessingOperation
     source_paths: tuple[Path, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, Path) or not self.path.is_absolute():
+            raise FFmpegError(
+                "Processed media path must be an absolute pathlib.Path"
+            )
+        if self.container is not None:
+            if (
+                not isinstance(self.container, str)
+                or not self.container.strip()
+            ):
+                raise FFmpegError(
+                    "Processed media container must be a non-empty string "
+                    "or None"
+                )
+        if (
+            isinstance(self.size_bytes, bool)
+            or not isinstance(self.size_bytes, int)
+            or self.size_bytes <= 0
+        ):
+            raise FFmpegError(
+                "Processed media size_bytes must be a positive integer"
+            )
+        if self.operation not in ("merge", "remux", "none"):
+            raise FFmpegError(
+                "Processed media operation must be 'merge', 'remux', or "
+                "'none'"
+            )
+        if not isinstance(self.source_paths, tuple) or not self.source_paths:
+            raise FFmpegError(
+                "Processed media source_paths must be a non-empty tuple"
+            )
+        for source in self.source_paths:
+            if not isinstance(source, Path) or not source.is_absolute():
+                raise FFmpegError(
+                    "Processed media source paths must be absolute "
+                    "pathlib.Path instances"
+                )
+
 
 def find_ffmpeg(
     executable: str | os.PathLike[str] | None = None,
@@ -270,7 +308,10 @@ def _validate_timeout(timeout: object) -> float | None:
         return None
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise TypeError("timeout must be a positive number or None")
-    value = float(timeout)
+    try:
+        value = float(timeout)
+    except OverflowError as exc:
+        raise ValueError("timeout must be positive and finite") from exc
     if not math.isfinite(value) or value <= 0:
         raise ValueError("timeout must be positive and finite")
     return value
@@ -982,7 +1023,10 @@ def _probe_processing_duration(
             duration, (int, float)
         ):
             continue
-        value = float(duration)
+        try:
+            value = float(duration)
+        except OverflowError:
+            continue
         if math.isfinite(value) and value > 0:
             return value
     return None

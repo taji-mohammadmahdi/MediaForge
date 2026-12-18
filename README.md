@@ -62,6 +62,9 @@ component:
   collapsing, stripping of trailing dots/spaces, prefixing of Windows reserved
   device names (`CON`, `NUL`, `COM1`, `LPT1`, etc.), UTF-8 byte-length limiting
   without splitting characters, and optional fallback for empty results.
+  Unpaired Unicode surrogates are replaced with U+FFFD and valid surrogate
+  pairs are combined into their supplementary code point rather than causing
+  UTF-8 encoding failures.
 - `normalize_extension` — validates extensions and normalizes them to lowercase
   without a leading dot.
 - `build_filename` — combines a sanitized stem and normalized extension while

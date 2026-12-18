@@ -46,13 +46,20 @@ _OUT_TIME_RE = re.compile(
 def _finite_number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     if not math.isfinite(number):
         return None
     return number
 
 
 def _non_negative_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
     number = _finite_number(value)
     if number is None or number < 0:
         return None
@@ -78,6 +85,25 @@ def _non_negative_float(value: object) -> float | None:
     if number is None or number < 0:
         return None
     return number
+
+
+def _clamped_fraction(
+    numerator: int | float | None,
+    denominator: int | float | None,
+) -> float | None:
+    if numerator is None or denominator is None or denominator <= 0:
+        return None
+    if numerator <= 0:
+        return 0.0
+    if numerator >= denominator:
+        return 1.0
+    try:
+        value = numerator / denominator
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
+        return None
+    return min(max(value, 0.0), 1.0)
 
 
 def _non_empty_string(value: object) -> str | None:
@@ -120,6 +146,41 @@ class DownloadProgress:
     fragment_count: int | None = None
     message: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.status not in ("downloading", "finished", "error"):
+            raise ValueError(
+                "DownloadProgress status must be 'downloading', 'finished', "
+                "or 'error'"
+            )
+        for field_name in (
+            "downloaded_bytes",
+            "total_bytes",
+            "total_bytes_estimate",
+            "fragment_index",
+            "fragment_count",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int)
+            ):
+                raise TypeError(
+                    f"DownloadProgress {field_name} must be an integer or None"
+                )
+        for field_name in ("speed", "eta", "elapsed"):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+            ):
+                raise TypeError(
+                    f"DownloadProgress {field_name} must be a number or None"
+                )
+        for field_name in ("filename", "format_id", "title", "message"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"DownloadProgress {field_name} must be a string or None"
+                )
+
     @property
     def expected_total_bytes(self) -> int | None:
         """Return the exact total size, falling back to a reported estimate."""
@@ -148,7 +209,7 @@ class DownloadProgress:
         downloaded = self.downloaded_bytes
         if total is None or downloaded is None or total <= 0:
             return None
-        return min(max(downloaded / total, 0.0), 1.0)
+        return _clamped_fraction(downloaded, total)
 
     @property
     def percentage(self) -> float | None:
@@ -181,6 +242,36 @@ class ProcessingProgress:
     speed: float | None = None
     total_size_bytes: int | None = None
 
+    def __post_init__(self) -> None:
+        if self.status not in ("started", "progress", "finished"):
+            raise ValueError(
+                "ProcessingProgress status must be 'started', 'progress', "
+                "or 'finished'"
+            )
+        if self.operation is not None and not isinstance(self.operation, str):
+            raise TypeError(
+                "ProcessingProgress operation must be a string or None"
+            )
+        for field_name in (
+            "out_time_seconds",
+            "duration_seconds",
+            "speed",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+            ):
+                raise TypeError(
+                    f"ProcessingProgress {field_name} must be a number or None"
+                )
+        if self.total_size_bytes is not None and (
+            isinstance(self.total_size_bytes, bool)
+            or not isinstance(self.total_size_bytes, int)
+        ):
+            raise TypeError(
+                "ProcessingProgress total_size_bytes must be an integer or None"
+            )
+
     @property
     def fraction(self) -> float | None:
         """Return processed media progress in ``[0, 1]``, or ``None``.
@@ -201,7 +292,9 @@ class ProcessingProgress:
             or self.duration_seconds <= 0
         ):
             return None
-        return min(max(self.out_time_seconds / self.duration_seconds, 0.0), 1.0)
+        return _clamped_fraction(
+            self.out_time_seconds, self.duration_seconds
+        )
 
     @property
     def percentage(self) -> float | None:
@@ -224,7 +317,13 @@ class ProcessingProgress:
             return None
         if self.duration_seconds is None:
             return None
-        return max(self.duration_seconds - self.out_time_seconds, 0.0)
+        try:
+            remaining = self.duration_seconds - self.out_time_seconds
+        except OverflowError:
+            if self.out_time_seconds >= self.duration_seconds:
+                return 0.0
+            return self.duration_seconds
+        return max(remaining, 0.0)
 
     @property
     def eta_seconds(self) -> float | None:
@@ -234,7 +333,13 @@ class ProcessingProgress:
             return None
         if not math.isfinite(self.speed):
             return None
-        return remaining / self.speed
+        try:
+            eta = remaining / self.speed
+        except OverflowError:
+            return None
+        if not math.isfinite(eta):
+            return None
+        return eta
 
 
 DownloadProgressCallback = Callable[[DownloadProgress], Any]
@@ -311,7 +416,7 @@ def parse_ytdlp_progress(data: object) -> DownloadProgress | None:
 def _parse_microseconds(value: str) -> float | None:
     try:
         number = float(value.strip())
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     if not math.isfinite(number) or number < 0:
         return None
@@ -322,12 +427,18 @@ def _parse_out_time(value: str) -> float | None:
     match = _OUT_TIME_RE.match(value.strip())
     if match is None or match.group("sign"):
         return None
-    hours = int(match.group("hours") or 0)
-    minutes = int(match.group("minutes"))
-    seconds = float(match.group("seconds"))
+    try:
+        hours = int(match.group("hours") or 0)
+        minutes = int(match.group("minutes"))
+        seconds = float(match.group("seconds"))
+    except (ValueError, OverflowError):
+        return None
     if not math.isfinite(seconds):
         return None
-    total = hours * 3600 + minutes * 60 + seconds
+    try:
+        total = hours * 3600 + minutes * 60 + seconds
+    except OverflowError:
+        return None
     if not math.isfinite(total) or total < 0:
         return None
     return total
@@ -339,7 +450,7 @@ def _parse_ffmpeg_speed(value: str) -> float | None:
         text = text[:-1].strip()
     try:
         number = float(text)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     if not math.isfinite(number) or number <= 0:
         return None
@@ -350,7 +461,7 @@ def _parse_ffmpeg_total_size(value: str) -> int | None:
     text = value.strip()
     try:
         number = float(text)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     if not math.isfinite(number) or number < 0:
         return None
@@ -455,11 +566,14 @@ class FFmpegProgressParser:
 
 def format_bytes(size_bytes: int | None) -> str:
     """Return a human-readable binary size label."""
-    if size_bytes is None:
+    if size_bytes is None or isinstance(size_bytes, bool):
         return "unknown"
     if size_bytes < 1024:
         return f"{size_bytes} B"
-    value = float(size_bytes)
+    try:
+        value = float(size_bytes)
+    except OverflowError:
+        return _format_large_bytes(size_bytes)
     for unit in ("KiB", "MiB", "GiB", "TiB", "PiB"):
         value /= 1024.0
         if value < 1024.0 or unit == "PiB":
@@ -467,14 +581,31 @@ def format_bytes(size_bytes: int | None) -> str:
     return f"{value:.1f} PiB"
 
 
+def _format_large_bytes(size_bytes: int) -> str:
+    divisor = 1024**5
+    whole, remainder = divmod(size_bytes, divisor)
+    tenths = (remainder * 10 + divisor // 2) // divisor
+    if tenths >= 10:
+        whole += 1
+        tenths = 0
+    return f"{whole}.{tenths} PiB"
+
+
 def format_duration(seconds: float | None) -> str | None:
     """Return an ``H:MM:SS`` or ``M:SS`` label, or ``None`` when unknown."""
     if seconds is None:
         return None
-    number = _finite_number(seconds)
-    if number is None or number < 0:
+    if isinstance(seconds, bool):
         return None
-    total_seconds = int(number)
+    if isinstance(seconds, int):
+        if seconds < 0:
+            return None
+        total_seconds = seconds
+    else:
+        number = _finite_number(seconds)
+        if number is None or number < 0:
+            return None
+        total_seconds = int(number)
     hours, remainder = divmod(total_seconds, 3600)
     minutes, secs = divmod(remainder, 60)
     if hours:
@@ -489,15 +620,33 @@ def format_eta(seconds: float | None) -> str | None:
 
 def format_percentage(fraction: float | None) -> str | None:
     """Return a percentage label for a ``[0, 1]`` progress fraction."""
-    number = _finite_number(fraction)
-    if number is None:
+    if fraction is None or isinstance(fraction, bool):
         return None
-    clamped = min(max(number, 0.0), 1.0)
+    if isinstance(fraction, int):
+        if fraction <= 0:
+            clamped = 0.0
+        elif fraction >= 1:
+            clamped = 1.0
+        else:
+            clamped = float(fraction)
+    else:
+        number = _finite_number(fraction)
+        if number is None:
+            return None
+        clamped = min(max(number, 0.0), 1.0)
     return f"{clamped * 100.0:.1f}%"
 
 
 def format_rate(bytes_per_second: float | None) -> str | None:
     """Return a transfer-rate label in bytes or binary units per second."""
+    if bytes_per_second is None or isinstance(bytes_per_second, bool):
+        return None
+    if isinstance(bytes_per_second, int):
+        if bytes_per_second <= 0:
+            return None
+        if bytes_per_second < 1024:
+            return f"{bytes_per_second} B/s"
+        return f"{format_bytes(bytes_per_second)}/s"
     number = _positive_float(bytes_per_second)
     if number is None:
         return None
@@ -508,6 +657,12 @@ def format_rate(bytes_per_second: float | None) -> str | None:
 
 def format_speed_multiplier(speed: float | None) -> str | None:
     """Return an FFmpeg speed-multiplier label such as ``1.5x``."""
+    if speed is None or isinstance(speed, bool):
+        return None
+    if isinstance(speed, int):
+        if speed <= 0:
+            return None
+        return f"{speed}x"
     number = _positive_float(speed)
     if number is None:
         return None

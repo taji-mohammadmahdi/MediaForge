@@ -233,6 +233,68 @@ class MediaStream:
     attached_pic: bool = False
     bit_rate: int | None = None
 
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.index, bool)
+            or not isinstance(self.index, int)
+            or self.index < 0
+        ):
+            raise ValueError(
+                "MediaStream index must be a non-negative integer"
+            )
+        if not isinstance(self.codec_type, str) or not self.codec_type.strip():
+            raise ValueError(
+                "MediaStream codec_type must be a non-empty string"
+            )
+        normalized_type = self.codec_type.strip().lower()
+        if normalized_type != self.codec_type:
+            object.__setattr__(self, "codec_type", normalized_type)
+        for field_name in ("codec_name", "codec_long_name", "pix_fmt"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"MediaStream {field_name} must be a string or None"
+                )
+        for field_name in (
+            "width",
+            "height",
+            "sample_rate",
+            "channels",
+            "bit_rate",
+        ):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"MediaStream {field_name} must be an integer or None"
+                )
+            if value <= 0:
+                raise ValueError(
+                    f"MediaStream {field_name} must be positive"
+                )
+        if self.duration is not None:
+            if isinstance(self.duration, bool) or not isinstance(
+                self.duration, (int, float)
+            ):
+                raise TypeError(
+                    "MediaStream duration must be a number or None"
+                )
+            try:
+                duration = float(self.duration)
+            except OverflowError:
+                raise ValueError(
+                    "MediaStream duration must be a positive finite number"
+                ) from None
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError(
+                    "MediaStream duration must be a positive finite number"
+                )
+            if isinstance(self.duration, int):
+                object.__setattr__(self, "duration", duration)
+        if not isinstance(self.attached_pic, bool):
+            raise TypeError("MediaStream attached_pic must be a boolean")
+
     @property
     def is_video(self) -> bool:
         """Whether the stream is a playable video stream."""
@@ -286,6 +348,64 @@ class MediaMetadata:
     bitrate: int | None = None
 
     def __post_init__(self) -> None:
+        if self.path is not None:
+            if not isinstance(self.path, Path):
+                raise TypeError(
+                    "MediaMetadata path must be a pathlib.Path or None"
+                )
+            if not self.path.is_absolute():
+                raise ValueError(
+                    f"MediaMetadata path must be absolute: {self.path}"
+                )
+        for field_name in (
+            "format_name",
+            "format_long_name",
+            "container",
+            "video_codec",
+            "audio_codec",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"MediaMetadata {field_name} must be a string or None"
+                )
+        if self.duration is not None:
+            if isinstance(self.duration, bool) or not isinstance(
+                self.duration, (int, float)
+            ):
+                raise TypeError(
+                    "MediaMetadata duration must be a number or None"
+                )
+            if isinstance(self.duration, float) and not math.isfinite(
+                self.duration
+            ):
+                raise ValueError(
+                    "MediaMetadata duration must be finite"
+                )
+        for field_name in ("size_bytes", "width", "height", "bitrate"):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"MediaMetadata {field_name} must be an integer or None"
+                )
+            if value <= 0:
+                raise ValueError(
+                    f"MediaMetadata {field_name} must be positive"
+                )
+        if not isinstance(self.streams, tuple):
+            raise TypeError(
+                "MediaMetadata streams must be a tuple of MediaStream "
+                "instances"
+            )
+        for stream in self.streams:
+            if not isinstance(stream, MediaStream):
+                raise TypeError(
+                    "MediaMetadata streams must contain MediaStream "
+                    "instances"
+                )
+
         video = self.primary_video_stream
         if video is not None:
             if self.width is None and video.width is not None:
@@ -294,13 +414,53 @@ class MediaMetadata:
                 object.__setattr__(self, "height", video.height)
             if self.video_codec is None and video.codec_name is not None:
                 object.__setattr__(self, "video_codec", video.codec_name)
+            if (
+                video.width is not None
+                and self.width is not None
+                and self.width != video.width
+            ):
+                raise ValueError(
+                    "MediaMetadata width does not match the primary video "
+                    "stream"
+                )
+            if (
+                video.height is not None
+                and self.height is not None
+                and self.height != video.height
+            ):
+                raise ValueError(
+                    "MediaMetadata height does not match the primary video "
+                    "stream"
+                )
+            if (
+                video.codec_name is not None
+                and self.video_codec is not None
+                and self.video_codec.strip().lower()
+                != _canonical_codec(video.codec_name)
+                and _canonical_codec(self.video_codec)
+                != _canonical_codec(video.codec_name)
+            ):
+                raise ValueError(
+                    "MediaMetadata video_codec does not match the primary "
+                    "video stream"
+                )
         audio = self.primary_audio_stream
-        if (
-            audio is not None
-            and self.audio_codec is None
-            and audio.codec_name is not None
-        ):
-            object.__setattr__(self, "audio_codec", audio.codec_name)
+        if audio is not None:
+            if (
+                audio.codec_name is not None
+                and self.audio_codec is None
+            ):
+                object.__setattr__(self, "audio_codec", audio.codec_name)
+            if (
+                audio.codec_name is not None
+                and self.audio_codec is not None
+                and _canonical_codec(self.audio_codec)
+                != _canonical_codec(audio.codec_name)
+            ):
+                raise ValueError(
+                    "MediaMetadata audio_codec does not match the primary "
+                    "audio stream"
+                )
 
     @property
     def format_names(self) -> tuple[str, ...]:
@@ -363,6 +523,20 @@ class ValidatedMedia:
     """Result of successfully validating a media output file."""
 
     inspection: MediaInspection
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.inspection, MediaMetadata):
+            raise TypeError(
+                "ValidatedMedia inspection must be a MediaMetadata instance"
+            )
+        if self.inspection.path is None:
+            raise ValueError(
+                "ValidatedMedia inspection must include a path"
+            )
+        if self.inspection.size_bytes is None:
+            raise ValueError(
+                "ValidatedMedia inspection must include size_bytes"
+            )
 
     @property
     def metadata(self) -> MediaMetadata:
@@ -921,7 +1095,10 @@ def _parse_optional_positive_int(value: Any) -> int | None:
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.isdigit():
-            parsed = int(stripped)
+            try:
+                parsed = int(stripped)
+            except (ValueError, OverflowError):
+                return None
             return parsed if parsed > 0 else None
     return None
 

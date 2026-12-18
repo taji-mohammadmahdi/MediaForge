@@ -43,6 +43,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     }
 )
 _EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9]+$")
+_SURROGATE_REPLACEMENT = "\ufffd"
 
 
 def _validate_max_bytes(max_bytes: int) -> None:
@@ -69,6 +70,32 @@ def _validate_replacement(replacement: str) -> None:
             )
 
 
+def _sanitize_surrogates(text: str) -> str:
+    """Replace unpaired surrogates and combine valid surrogate pairs."""
+    characters: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        code_point = ord(text[index])
+        if 0xD800 <= code_point <= 0xDBFF:
+            if index + 1 < length:
+                low = ord(text[index + 1])
+                if 0xDC00 <= low <= 0xDFFF:
+                    combined = 0x10000 + (
+                        (code_point - 0xD800) << 10
+                    ) + (low - 0xDC00)
+                    characters.append(chr(combined))
+                    index += 2
+                    continue
+            characters.append(_SURROGATE_REPLACEMENT)
+        elif 0xDC00 <= code_point <= 0xDFFF:
+            characters.append(_SURROGATE_REPLACEMENT)
+        else:
+            characters.append(text[index])
+        index += 1
+    return "".join(characters)
+
+
 def _truncate_utf8(text: str, max_bytes: int) -> str:
     """Truncate text to at most ``max_bytes`` UTF-8 bytes without splitting characters."""
     if max_bytes <= 0 or not text:
@@ -86,6 +113,8 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
 
 
 def _sanitize_candidate(text: str, replacement: str) -> str:
+    text = _sanitize_surrogates(text)
+    replacement = _sanitize_surrogates(replacement)
     normalized = unicodedata.normalize("NFC", text)
     characters: list[str] = []
     previous_was_space = False

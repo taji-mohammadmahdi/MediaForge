@@ -231,6 +231,66 @@ class MediaMetadata:
     view_count: int | None = None
     upload_date: date | None = None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_url, str):
+            raise InvalidURLError(
+                "Media URL must be a string"
+            )
+
+        for field_name in (
+            "webpage_url",
+            "id",
+            "title",
+            "description",
+            "uploader",
+            "extractor",
+        ):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ExtractionError(
+                    f"{field_name} must be a string or None"
+                )
+            cleaned = value.strip()
+            normalized = cleaned or None
+            if normalized != value:
+                object.__setattr__(self, field_name, normalized)
+
+        duration = _validate_optional_field_float(
+            self.duration, "duration"
+        )
+        if duration != self.duration:
+            object.__setattr__(self, "duration", duration)
+
+        for field_name in ("width", "height"):
+            normalized_int = _validate_optional_field_int(
+                getattr(self, field_name), field_name
+            )
+            if normalized_int != getattr(self, field_name):
+                object.__setattr__(self, field_name, normalized_int)
+
+        fps = _validate_optional_field_float(self.fps, "fps")
+        if fps != self.fps:
+            object.__setattr__(self, "fps", fps)
+
+        view_count = _validate_optional_field_nonnegative_int(
+            self.view_count, "view_count"
+        )
+        if view_count != self.view_count:
+            object.__setattr__(self, "view_count", view_count)
+
+        upload_date = self.upload_date
+        if upload_date is not None:
+            if not isinstance(upload_date, date):
+                raise ExtractionError(
+                    "upload_date must be a date or None"
+                )
+            if isinstance(upload_date, datetime):
+                object.__setattr__(
+                    self, "upload_date", upload_date.date()
+                )
+
 
 @dataclass(frozen=True, slots=True)
 class ExtractionResult:
@@ -244,6 +304,21 @@ class ExtractionResult:
 
     metadata: MediaMetadata
     formats: tuple[MediaFormat, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.metadata, MediaMetadata):
+            raise ExtractionError(
+                "metadata must be a MediaMetadata instance"
+            )
+        if not isinstance(self.formats, tuple):
+            raise ExtractionError(
+                "formats must be a tuple of MediaFormat instances"
+            )
+        for fmt in self.formats:
+            if not isinstance(fmt, MediaFormat):
+                raise ExtractionError(
+                    "formats must contain MediaFormat instances"
+                )
 
     @property
     def has_formats(self) -> bool:
@@ -345,7 +420,85 @@ def _optional_positive_float(value: Any) -> float | None:
     return number
 
 
+def _validate_optional_field_float(
+    value: object, name: str
+) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractionError(
+            f"{name} must be a positive finite number or None"
+        )
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ExtractionError(
+            f"{name} must be a positive finite number or None"
+        ) from None
+    if not math.isfinite(number) or number <= 0:
+        raise ExtractionError(
+            f"{name} must be a positive finite number or None"
+        )
+    return number
+
+
+def _validate_optional_field_int(
+    value: object, name: str
+) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractionError(
+            f"{name} must be a positive integer or None"
+        )
+    if isinstance(value, float):
+        if (
+            not math.isfinite(value)
+            or value <= 0
+            or not value.is_integer()
+        ):
+            raise ExtractionError(
+                f"{name} must be a positive integer or None"
+            )
+        return int(value)
+    if value <= 0:
+        raise ExtractionError(
+            f"{name} must be a positive integer or None"
+        )
+    return value
+
+
+def _validate_optional_field_nonnegative_int(
+    value: object, name: str
+) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractionError(
+            f"{name} must be a non-negative integer or None"
+        )
+    if isinstance(value, float):
+        if (
+            not math.isfinite(value)
+            or value < 0
+            or not value.is_integer()
+        ):
+            raise ExtractionError(
+                f"{name} must be a non-negative integer or None"
+            )
+        return int(value)
+    if value < 0:
+        raise ExtractionError(
+            f"{name} must be a non-negative integer or None"
+        )
+    return value
+
+
 def _optional_positive_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
     number = _optional_positive_float(value)
     if number is None:
         return None
@@ -356,6 +509,8 @@ def _optional_positive_int(value: Any) -> int | None:
 def _optional_nonnegative_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):

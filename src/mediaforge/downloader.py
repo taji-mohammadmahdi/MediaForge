@@ -79,8 +79,10 @@ _DISK_ERRNOS = frozenset(
 _PERMISSION_ERRNOS = frozenset(
     {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
 )
-_DISK_WINERRORS = frozenset({39, 112})
-_PERMISSION_WINERRORS = frozenset({5})
+# Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
+_DISK_WINERRORS = frozenset({39, 112, 1295})
+# Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+_PERMISSION_WINERRORS = frozenset({5, 32, 33})
 
 _INTERRUPTED_PATTERNS = (
     "interrupted by user",

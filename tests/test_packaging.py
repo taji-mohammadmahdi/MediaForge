@@ -319,6 +319,7 @@ class TestPackagingConfiguration:
             "brew install ffmpeg",
             "choco install ffmpeg",
             'python -m pip install -e ".[dev]"',
+            "python -m pip check",
             "python -m pytest -q",
             "python -m build",
             "python -m twine check dist/*",
@@ -326,7 +327,9 @@ class TestPackagingConfiguration:
             "MEDIAFORGE_NETWORK_TESTS",
             "tests/test_packaging.py",
             "tests/test_network_optional.py",
-            "actions/upload-artifact@v4",
+            "actions/checkout@v7",
+            "actions/setup-python@v7",
+            "actions/upload-artifact@v7",
             "fail-fast: false",
         ):
             assert required in text, required

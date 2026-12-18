@@ -2,13 +2,14 @@
 
 These tests run on every supported operating system. Windows error-code
 mapping is simulated with OSError subclasses carrying ``winerror`` so it can be
-verified on any platform. Real filesystem/process tests exercise paths with
-spaces and Unicode characters and are skipped only when FFmpeg/FFprobe or the
-required encoders are unavailable.
+verified on any platform. Real executable-discovery and filesystem/process
+tests exercise paths with spaces and Unicode characters; media tests are
+skipped only when FFmpeg/FFprobe or the required encoders are unavailable.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,11 +22,12 @@ from mediaforge import ffmpeg as ffmpeg_module
 from mediaforge import validation as validation_module
 from mediaforge.errors import (
     DiskSpaceError,
+    FFmpegNotFoundError,
     PermissionDeniedError,
 )
-from mediaforge.ffmpeg import merge_video_audio
+from mediaforge.ffmpeg import find_ffmpeg, merge_video_audio
 from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.validation import inspect_media
+from mediaforge.validation import find_ffprobe, inspect_media
 
 FFMPEG_PATH = shutil.which("ffmpeg")
 FFPROBE_PATH = shutil.which("ffprobe")
@@ -38,7 +40,7 @@ class WindowsStyleOSError(OSError):
 
 
 class TestWindowsErrorMapping:
-    @pytest.mark.parametrize("winerror", [39, 112])
+    @pytest.mark.parametrize("winerror", [39, 112, 1295])
     def test_disk_space_winerrors_map_to_disk_space_error(
         self,
         winerror: int,
@@ -49,8 +51,12 @@ class TestWindowsErrorMapping:
         assert ffmpeg_module._os_error_kind(error) is DiskSpaceError
         assert validation_module._os_error_kind(error) is DiskSpaceError
 
-    def test_permission_winerror_maps_to_permission_denied_error(self) -> None:
-        error = WindowsStyleOSError(5)
+    @pytest.mark.parametrize("winerror", [5, 32, 33])
+    def test_permission_winerrors_map_to_permission_denied_error(
+        self,
+        winerror: int,
+    ) -> None:
+        error = WindowsStyleOSError(winerror)
 
         assert (
             downloader_module._os_error_kind(error)
@@ -68,6 +74,58 @@ class TestWindowsErrorMapping:
         assert downloader_module._os_error_kind(error) is None
         assert ffmpeg_module._os_error_kind(error) is None
         assert validation_module._os_error_kind(error) is None
+
+
+def create_fake_executable(directory: Path, name: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        path = directory / f"{name}.cmd"
+        path.write_text("@echo off\r\nexit /b 0\r\n", encoding="ascii")
+    else:
+        path = directory / name
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        path.chmod(0o755)
+    return path
+
+
+class TestExecutableDiscovery:
+    def test_finds_tools_on_path_and_by_explicit_path(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        bin_dir = tmp_path / "bin dir é"
+        ffmpeg = create_fake_executable(bin_dir, "ffmpeg")
+        ffprobe = create_fake_executable(bin_dir, "ffprobe")
+        monkeypatch.setenv("PATH", str(bin_dir))
+        if os.name == "nt":
+            pathext = os.environ.get("PATHEXT", "")
+            entries = [item for item in pathext.split(os.pathsep) if item]
+            if ".CMD" not in {item.upper() for item in entries}:
+                entries.append(".CMD")
+                monkeypatch.setenv("PATHEXT", os.pathsep.join(entries))
+
+        assert find_ffmpeg() == ffmpeg.resolve()
+        assert find_ffprobe() == ffprobe.resolve()
+        assert find_ffmpeg(str(ffmpeg)) == ffmpeg.resolve()
+        assert find_ffprobe(str(ffprobe)) == ffprobe.resolve()
+
+    def test_missing_tools_raise_not_found(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        empty_bin = tmp_path / "empty bin"
+        empty_bin.mkdir()
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.chdir(work_dir)
+
+        with pytest.raises(FFmpegNotFoundError):
+            find_ffmpeg()
+        with pytest.raises(FFmpegNotFoundError):
+            find_ffprobe()
 
 
 def require_real_tools() -> None:

@@ -483,13 +483,13 @@ MediaForge does not attempt to bypass DRM or website access controls.
 ## Supported platforms and Python versions
 
 - **Python:** 3.11 or newer (`requires-python = ">=3.11"`). Python 3.11 is the
-  reference and locally verified version. The CI matrix targets Python 3.11,
+  reference version. The CI matrix executes the full suite on Python 3.11,
   3.12, 3.13, and 3.14.
 - **Operating systems:** macOS, Linux, and Windows are supported targets. The
-  CI workflow is configured for Ubuntu, macOS, and Windows runners. Local
-  development and verification in this repository were performed on macOS;
-  Linux and Windows coverage depends on the configured CI matrix and was not
-  executed locally here.
+  GitHub Actions matrix executes the full suite on Ubuntu, macOS, and Windows,
+  and a separate job builds and clean-installs the distributions on Ubuntu.
+  Local development and verification in this repository were performed on
+  macOS; Linux and Windows runtime coverage comes from CI.
 - **Package format:** MediaForge is a pure-Python package that builds a
   platform-independent `py3-none-any` wheel and a source distribution.
 - **External media tools:** FFmpeg and FFprobe are required as separate system
@@ -550,7 +550,7 @@ python -m pip install --upgrade pip
 python -m pip install .
 ```
 
-Verify the installation:
+Verify the installation and dependency consistency:
 
 ```bash
 mediaforge --version
@@ -559,9 +559,11 @@ python -m mediaforge --version
 python -c "import mediaforge; print(mediaforge.__version__)"
 ffmpeg -version
 ffprobe -version
+python -m pip check
 ```
 
-The installed `mediaforge` command must resolve to the virtual environment's
+`python -m pip check` should print `No broken requirements found.` The
+installed `mediaforge` command must resolve to the virtual environment's
 console script; `python -m mediaforge` provides the same interface.
 
 ### Development installation
@@ -600,14 +602,31 @@ sudo apt install ffmpeg python3.11 python3.11-venv
 ### Windows
 
 Install FFmpeg (for example with `winget install Gyan.FFmpeg` or Chocolatey) and
-ensure `ffmpeg.exe`/`ffprobe.exe` are on `PATH`. Install Python 3.11+ from
-python.org, then create a virtual environment (activate it with
-`.venv\Scripts\Activate.ps1` in PowerShell) and run the same
-`pip install .` or `pip install -e ".[dev]"` command from PowerShell.
+ensure `ffmpeg.exe` and `ffprobe.exe` are on `PATH`. Open a new terminal after
+installation so the updated `PATH` is visible. Install Python 3.11+ from
+python.org (the `py` launcher is installed with it), then create and activate a
+virtual environment from PowerShell:
 
-> Local verification was performed on macOS. Linux and Windows are configured
-> in CI with FFmpeg/FFprobe installation, the full test suite, and distribution
-> checks; see [Supported platforms and Python versions](#supported-platforms-and-python-versions).
+```powershell
+py -3.11 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install .
+```
+
+If the media tools are not on `PATH`, pass their full paths:
+
+```powershell
+mediaforge process remux .\recording.mkv --container mp4 `
+  --ffmpeg "C:\ffmpeg\bin\ffmpeg.exe" `
+  --ffprobe "C:\ffmpeg\bin\ffprobe.exe"
+```
+
+> Local verification was performed on macOS. CI installs FFmpeg/FFprobe and
+> runs the full test suite on Linux, macOS, and Windows plus distribution
+> build/install checks on Ubuntu; see
+> [Continuous integration](#continuous-integration) and
+> [Supported platforms and Python versions](#supported-platforms-and-python-versions).
 
 ## Building distributions
 
@@ -632,6 +651,11 @@ With a fixed `SOURCE_DATE_EPOCH`, the wheel contents are reproducible in the
 tested environment. Build and distribution artifacts live under `dist/` and
 `build/` and are excluded from Git.
 
+Builds run in an isolated environment, so `python -m build` downloads
+`setuptools` and `wheel` unless they are cached. To build without network
+access, install the build dependencies into the active environment and use
+`python -m build --no-isolation`.
+
 Run the packaging installation verification (requires network access to
 install runtime dependencies into clean virtual environments):
 
@@ -652,10 +676,12 @@ The GitHub Actions workflow is [`.github/workflows/ci.yml`](.github/workflows/ci
 
 - **Tests matrix:** Ubuntu, macOS, and Windows runners across Python 3.11,
   3.12, 3.13, and 3.14. Each job installs FFmpeg and FFprobe, installs the
-  package in editable mode with `.[dev]`, and runs the complete deterministic
-  test suite. Windows jobs enable long-path support for filename tests.
-- **Build job:** Ubuntu with Python 3.11 builds the source and wheel
-  distributions with `python -m build`, validates them with
+  package in editable mode with `.[dev]`, checks dependency consistency with
+  `python -m pip check`, and runs the complete deterministic test suite.
+  Windows jobs enable long-path support for filename tests.
+- **Build job:** Ubuntu with Python 3.11 installs the release tooling, checks
+  dependency consistency with `python -m pip check`, builds the source and
+  wheel distributions with `python -m build`, validates them with
   `python -m twine check dist/*`, runs the packaging installation tests with
   `MEDIAFORGE_PACKAGING_TESTS=1`, and uploads `dist/` as a workflow artifact.
 - **Optional network job:** Available on manual `workflow_dispatch` runs with
@@ -1146,10 +1172,20 @@ no duration, processing continues and progress is shown without a percentage.
 ## Troubleshooting
 
 - **`ffmpeg` or `ffprobe` not found** — install FFmpeg and confirm both binaries
-  are on `PATH` (`which ffmpeg`, `which ffprobe`), or pass
+  are on `PATH` (`which ffmpeg`, `which ffprobe`; PowerShell:
+  `where.exe ffmpeg`, `where.exe ffprobe`), or pass
   `ffmpeg_executable`/`ffprobe_executable` to the download, processing, or
   validation API as appropriate. The CLI equivalents are `--ffmpeg` and
-  `--ffprobe`.
+  `--ffprobe`. On Windows, open a new terminal after installing FFmpeg and
+  quote full paths, for example `"C:\ffmpeg\bin\ffmpeg.exe"`.
+- **Installation reports no compatible Python version** — MediaForge requires
+  Python 3.11 or newer. Check `python --version` (or `py -3.11 --version` on
+  Windows) and recreate the virtual environment with a supported interpreter.
+- **`pip install .` or `python -m build` cannot download build dependencies** —
+  isolated builds fetch `setuptools` and `wheel` from the package index. Allow
+  access to the index, or install those build dependencies first and use
+  `python -m pip install --no-build-isolation .` or
+  `python -m build --no-isolation`.
 - **`mediaforge` command not found** — activate the virtual environment
   (`source .venv/bin/activate`) or reinstall with `pip install -e ".[dev]"`.
   `python -m mediaforge` provides the same CLI when the console script is not
@@ -1313,11 +1349,12 @@ MEDIAFORGE_NETWORK_TESTS=1 pytest tests/test_network_optional.py
 
 Known verification limits:
 
-- Real FFmpeg/FFprobe and CLI process verification has been exercised on macOS;
-  Linux and Windows are configured in CI and rely on portable
-  Python/Rich/FFmpeg behavior. They were not executed locally in this
-  environment. Windows long-path and symbolic-link behavior in particular is
-  handled by the CI setup and has not been reproduced locally.
+- Real FFmpeg/FFprobe and CLI process verification has been exercised
+  locally on macOS. The configured GitHub Actions matrix executes the full
+  suite on Ubuntu, macOS, and Windows and builds/installs distributions on
+  Ubuntu; Linux and Windows were not executed locally in this environment.
+  Windows long-path setup and symbolic-link behavior in particular are
+  handled by the CI setup and have not been reproduced locally.
 - Disk-space, filesystem-permission, HTTP/network-classification, and
   progress-rendering failure cases are covered deterministically with
   simulated errors or fake subprocesses; they were not all induced on real
@@ -1363,9 +1400,11 @@ to PyPI:
    (the packaging tests do this automatically), inspect `dist/` contents, and
    confirm no local environments, caches, media, secrets, or build artifacts
    are staged for release.
-6. Only after approval, create a version tag, publish a GitHub Release, and
-   upload distributions to the intended package registry. No tag, release, or
-   PyPI publication is created by the current repository or CI workflow.
+6. Confirm the GitHub Actions run for the release commit is green on every
+   matrix job and the build job. Only after approval and that green run,
+   create a version tag, publish a GitHub Release, and upload distributions
+   to the intended package registry. No tag, release, or PyPI publication is
+   created by the current repository or CI workflow.
 
 Unresolved release prerequisites:
 
@@ -1406,12 +1445,15 @@ callbacks through the library and CLI handlers. The deterministic end-to-end
 suite adds real local-media CLI/library lifecycles, failure/cleanup paths,
 collision handling, stream preservation, and timeout verification with a
 deterministic fake yt-dlp transport. Platform compatibility tests cover
-Windows error-code mapping and paths containing spaces/Unicode. Packaging
-tests verify `pyproject.toml`, dependency declarations, entry-point and
-version consistency, `.gitignore` hygiene, CI workflow structure, distribution
-builds/contents, clean-environment wheel/sdist installation, and installed CLI
-execution. These routine tests do not require external websites or network
-access; real-media integration tests skip cleanly when FFmpeg, FFprobe, or
+simulated Windows error-code mapping (disk full/quota and access/sharing/lock
+errors), real FFmpeg/FFprobe discovery from `PATH` and explicit paths
+(including paths with spaces and Unicode), and real local processing with
+paths containing spaces and Unicode. Packaging tests verify `pyproject.toml`,
+dependency declarations, entry-point and version consistency, `.gitignore`
+hygiene, CI workflow structure, distribution builds/contents,
+clean-environment wheel/sdist installation, and installed CLI execution.
+These routine tests do not require external websites or network access;
+real-media integration tests skip cleanly when FFmpeg, FFprobe, or
 required encoders are unavailable. Optional live-network tests are skipped
 unless `MEDIAFORGE_NETWORK_TESTS=1` is set, and packaging installation tests
 are skipped unless `MEDIAFORGE_PACKAGING_TESTS=1` is set and the build/twine

@@ -107,6 +107,11 @@ def plain(stream: io.StringIO) -> str:
     return text.replace("\r", "\n")
 
 
+def normalized_output(text: str) -> str:
+    """Collapse terminal soft wrapping and styling for output assertions."""
+    return " ".join(_ANSI_RE.sub("", text).split())
+
+
 def terminal_console() -> tuple[Console, io.StringIO]:
     stream = io.StringIO()
     console = Console(
@@ -799,7 +804,7 @@ class TestFullCliDownloadLifecycle:
 
         captured = capsys.readouterr()
         assert "Merged:" in captured.out
-        assert "Clash (1).mp4" in captured.out
+        assert "Clash (1).mp4" in normalized_output(captured.out)
         assert captured.err == ""
         assert existing_merged.read_bytes() == b"existing merged bytes"
         assert existing_video.read_bytes() == b"existing video bytes"
@@ -1107,7 +1112,7 @@ class TestRealProcessingReliability:
 
         captured = capsys.readouterr()
         assert "Remuxed:" in captured.out
-        assert "recording (1).mp4" in captured.out
+        assert "recording (1).mp4" in normalized_output(captured.out)
         assert captured.err == ""
         output = tmp_path / "recording (1).mp4"
         assert output.is_file()

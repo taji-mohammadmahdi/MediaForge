@@ -36,6 +36,20 @@ development state is recorded under `Unreleased`.
   for source distributions, cross-platform CI workflow, packaging installation
   tests, installation documentation, and release preparation guidance.
 
+### Fixed
+
+- Classified Windows sharing/lock violations as permission errors and disk
+  quota exhaustion as a disk-space error consistently across download, FFmpeg,
+  and validation paths.
+- Made collision-safe CLI output assertions independent of terminal line
+  wrapping so the deterministic suite passes on narrow CI terminals.
+
+### Changed
+
+- Updated the GitHub Actions workflow to current Node 24-based action releases
+  and added `python -m pip check` dependency verification to the test matrix
+  and distribution build job.
+
 ### Packaging and release notes
 
 - The package version is defined once in `src/mediaforge/__init__.py` and

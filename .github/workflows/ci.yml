@@ -32,10 +32,10 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -76,6 +76,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      - name: Check installed dependencies
+        run: python -m pip check
+
       - name: Run test suite
         run: python -m pytest -q
 
@@ -85,10 +88,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -111,6 +114,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,release]"
 
+      - name: Check installed dependencies
+        run: python -m pip check
+
       - name: Build source and wheel distributions
         run: python -m build
 
@@ -123,7 +129,7 @@ jobs:
         run: python -m pytest -q tests/test_packaging.py
 
       - name: Upload distribution artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mediaforge-dist
           path: dist/
@@ -137,10 +143,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 

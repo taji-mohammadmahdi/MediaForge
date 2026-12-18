@@ -14,6 +14,7 @@ from mediaforge.cli._common import (
     format_size,
     positive_timeout,
 )
+from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
@@ -161,7 +162,7 @@ def run(
     progress_console: Console | None = None,
 ) -> int:
     """Execute the ``info`` command."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     with reporter:
         reporter.stage("Fetching media information")
         result = extract_media(args.url, socket_timeout=args.socket_timeout)

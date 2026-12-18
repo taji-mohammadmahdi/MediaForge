@@ -390,6 +390,15 @@ parsers, and formatting helpers without writing output or depending on Rich.
   on standard error and return exit code `130`. Successful commands return
   `0`; running the CLI without a command prints top-level help and returns
   `0`.
+- CLI output is encoding-safe for strict terminal encodings. Standard output
+  and standard error are wrapped independently at the CLI boundary; if a
+  stream cannot encode a character (for example Persian or other non-CP1252
+  text on a CP1252 stream), that character is replaced for that stream instead
+  of raising `UnicodeEncodeError`. Representable text, UTF-8 output, Rich
+  markup, colors, terminal-width detection, and progress rendering are
+  preserved, and library imports do not reconfigure or replace process-wide
+  streams. Help, version, usage errors, expected error messages, and live
+  progress use the same handling.
 - `info` renders metadata fields and a table of available formats using Rich.
   `download` reports verified downloaded files and any merge/remux/validation
   result, and integrates the existing `process_download` workflow by default

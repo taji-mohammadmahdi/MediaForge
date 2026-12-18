@@ -14,6 +14,7 @@ from mediaforge.cli._common import (
     positive_timeout,
     processing_container,
 )
+from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.ffmpeg import (
     ProcessedMedia,
@@ -140,7 +141,7 @@ def run_merge(
     progress_console: Console | None = None,
 ) -> int:
     """Execute ``mediaforge process merge``."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     merge_kwargs: dict[str, object] = {
         "container": args.container,
         "output_dir": args.output,
@@ -165,7 +166,7 @@ def run_remux(
     progress_console: Console | None = None,
 ) -> int:
     """Execute ``mediaforge process remux``."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     remux_kwargs: dict[str, object] = {
         "container": args.container,
         "output_dir": args.output,

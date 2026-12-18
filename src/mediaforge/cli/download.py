@@ -14,6 +14,7 @@ from mediaforge.cli._common import (
     positive_timeout,
     processing_container,
 )
+from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.downloader import DownloadResult, download_media
 from mediaforge.errors import InvalidQualityError
@@ -188,7 +189,7 @@ def run(
     progress_console: Console | None = None,
 ) -> int:
     """Execute the ``download`` command."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     with reporter:
         reporter.stage("Fetching media information")
         extraction = extract_media(

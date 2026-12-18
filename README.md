@@ -276,6 +276,10 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `PermissionDeniedError`, missing executables raise `FFmpegNotFoundError`,
   FFprobe timeouts raise `FFmpegExecutionError`, and disk-space diagnostics
   raise `DiskSpaceError`. Validation never modifies or deletes media files.
+- FFprobe stdout and stderr are drained concurrently and retained in bounded
+  memory. Diagnostics keep a head/tail slice with an explicit truncation
+  marker when they exceed 64 KiB, and stdout JSON larger than 8 MiB raises
+  `InvalidMediaFormatError` instead of being retained without limit.
 
 ### FFmpeg media processing (`mediaforge.ffmpeg`)
 
@@ -369,6 +373,11 @@ parsers, and formatting helpers without writing output or depending on Rich.
   mapping; a timeout kills the process, reports `returncode=None` with a
   `TimeoutExpired` cause, and removes temporary output. Keyboard interrupts
   terminate the running subprocess and clean up temporary artifacts.
+- FFmpeg stdout and stderr are drained concurrently through bounded buffers
+  so verbose output cannot exhaust memory or block the child process. Retained
+  stdout/stderr diagnostics are capped at 64 KiB (head and tail around an
+  explicit truncation marker), and per-line progress parsing caps individual
+  stdout lines at 64 KiB.
 
 ### Command-line interface (`mediaforge.cli`)
 

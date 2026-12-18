@@ -693,16 +693,15 @@ class TestInspectMediaExecution:
                 str(path),
             ]
         ]
-        assert mock_ffprobe.options == [
-            {
-                "capture_output": True,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "timeout": 2.5,
-                "check": False,
-            }
-        ]
+        assert len(mock_ffprobe.options) == 1
+        options = mock_ffprobe.options[0]
+        assert options["stdout"] is not None
+        assert options["stderr"] is not None
+        assert options["text"] is True
+        assert options["encoding"] == "utf-8"
+        assert options["errors"] == "replace"
+        assert options["timeout"] == 2.5
+        assert options["check"] is False
 
     def test_forwards_custom_executable(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path

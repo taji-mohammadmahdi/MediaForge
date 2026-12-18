@@ -22,6 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mediaforge._subprocess import (
+    DEFAULT_DIAGNOSTIC_LIMIT,
+    PROBE_STDOUT_LIMIT,
+    run_bounded_subprocess,
+)
 from mediaforge.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
@@ -857,7 +862,15 @@ def _clean_diagnostic(text: str) -> str:
     ]
     result = "\n".join(lines)
     if len(result) > _DIAGNOSTIC_LIMIT:
-        result = result[: _DIAGNOSTIC_LIMIT - 3].rstrip() + "..."
+        marker = "\n... [truncated] ...\n"
+        available = _DIAGNOSTIC_LIMIT - len(marker)
+        head = available // 2
+        tail = available - head
+        result = (
+            result[:head].rstrip()
+            + marker
+            + result[-tail:].lstrip()
+        )
     return result
 
 
@@ -998,14 +1011,11 @@ def _run_ffprobe(
         str(path),
     ]
     try:
-        completed = subprocess.run(
+        completed = run_bounded_subprocess(
             command,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
-            check=False,
+            stdout_limit=PROBE_STDOUT_LIMIT,
+            stderr_limit=DEFAULT_DIAGNOSTIC_LIMIT,
         )
     except subprocess.TimeoutExpired as exc:
         stderr = _coerce_text(getattr(exc, "stderr", None))
@@ -1055,6 +1065,17 @@ def _run_ffprobe(
             stderr=stderr or None,
         )
         _classify_probe_failure(diagnostic_source, error)
+    if getattr(completed, "stdout_truncated", False):
+        omitted = getattr(completed, "stdout_omitted_length", 0)
+        detail = (
+            f" ({omitted} characters omitted)"
+            if omitted
+            else ""
+        )
+        raise InvalidMediaFormatError(
+            f"FFprobe output exceeded the {PROBE_STDOUT_LIMIT}-character "
+            f"retention limit for {path}{detail}"
+        )
     return stdout
 
 

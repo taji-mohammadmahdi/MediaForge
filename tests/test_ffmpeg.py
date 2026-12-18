@@ -732,16 +732,15 @@ class TestMergeExecution:
         assert temp_path.name.startswith(".mediaforge-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
-        assert fake.options == [
-            {
-                "capture_output": True,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "timeout": None,
-                "check": False,
-            }
-        ]
+        assert len(fake.options) == 1
+        options = fake.options[0]
+        assert options["stdout"] is not None
+        assert options["stderr"] is not None
+        assert options["text"] is True
+        assert options["encoding"] == "utf-8"
+        assert options["errors"] == "replace"
+        assert options["timeout"] is None
+        assert options["check"] is False
         assert list(output_dir.iterdir()) == [expected_path]
 
     def test_forwards_custom_executable_and_timeout(
@@ -1714,7 +1713,8 @@ class TestRemuxMedia:
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
         assert fake.options[0]["timeout"] is None
-        assert fake.options[0]["capture_output"] is True
+        assert fake.options[0]["stdout"] is not None
+        assert fake.options[0]["stderr"] is not None
         assert fake.options[0]["text"] is True
         assert fake.options[0]["encoding"] == "utf-8"
         assert fake.options[0]["errors"] == "replace"

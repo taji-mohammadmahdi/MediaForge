@@ -25,6 +25,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from mediaforge._subprocess import (
+    BoundedTextBuffer,
+    DEFAULT_DIAGNOSTIC_LIMIT,
+    drain_text_stream,
+    iter_bounded_lines,
+    run_bounded_subprocess,
+)
 from mediaforge.downloader import DownloadResult
 from mediaforge.errors import (
     DiskSpaceError,
@@ -332,7 +339,15 @@ def _clean_diagnostic(text: str) -> str:
     ]
     result = "\n".join(lines)
     if len(result) > _DIAGNOSTIC_LIMIT:
-        result = result[: _DIAGNOSTIC_LIMIT - 3].rstrip() + "..."
+        marker = "\n... [truncated] ...\n"
+        available = _DIAGNOSTIC_LIMIT - len(marker)
+        head = available // 2
+        tail = available - head
+        result = (
+            result[:head].rstrip()
+            + marker
+            + result[-tail:].lstrip()
+        )
     return result
 
 
@@ -1051,24 +1066,6 @@ def _translate_launch_error(
     return FFmpegExecutionError(str(mapped), command=command)
 
 
-def _drain_stream(stream: Any, chunks: list[str]) -> None:
-    if stream is None:
-        return
-    try:
-        while True:
-            chunk = stream.read(4096)
-            if not chunk:
-                break
-            chunks.append(_coerce_text(chunk))
-    except (OSError, ValueError):
-        pass
-    finally:
-        try:
-            stream.close()
-        except (OSError, ValueError):
-            pass
-
-
 def _kill_process_quietly(process: subprocess.Popen[str]) -> None:
     try:
         process.kill()
@@ -1099,11 +1096,11 @@ def _run_ffmpeg_with_progress(
     except OSError as exc:
         raise _translate_launch_error(exc, executable, command) from exc
 
-    stderr_chunks: list[str] = []
+    stderr_buffer = BoundedTextBuffer(DEFAULT_DIAGNOSTIC_LIMIT)
     stdout_parts: list[str] = []
     stderr_thread = threading.Thread(
-        target=_drain_stream,
-        args=(process.stderr, stderr_chunks),
+        target=drain_text_stream,
+        args=(process.stderr, stderr_buffer),
         name="mediaforge-ffmpeg-stderr",
         daemon=True,
     )
@@ -1129,7 +1126,7 @@ def _run_ffmpeg_with_progress(
         try:
             stdout_stream = process.stdout
             if stdout_stream is not None:
-                for line in stdout_stream:
+                for line in iter_bounded_lines(stdout_stream):
                     event = parser.feed_line(line)
                     if event is not None:
                         _notify_processing_progress(progress_callback, event)
@@ -1155,7 +1152,7 @@ def _run_ffmpeg_with_progress(
                 pass
         stderr_thread.join(timeout=5.0)
 
-    stderr = "".join(stderr_chunks)
+    stderr = stderr_buffer.get_text()
     stdout_text = "".join(stdout_parts)
     if timed_out.is_set() and returncode != 0:
         diagnostic = _clean_diagnostic(stderr or stdout_text)
@@ -1211,14 +1208,11 @@ def _run_ffmpeg(
         return
     command = [str(executable), *arguments]
     try:
-        completed = subprocess.run(
+        completed = run_bounded_subprocess(
             command,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
-            check=False,
+            stdout_limit=DEFAULT_DIAGNOSTIC_LIMIT,
+            stderr_limit=DEFAULT_DIAGNOSTIC_LIMIT,
         )
     except subprocess.TimeoutExpired as exc:
         stderr = _coerce_text(exc.stderr)

@@ -6,15 +6,15 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 5 FFprobe output validation implemented.**
-> The repository contains an installable package scaffold and seven core
-> library modules: domain error management, cross-platform filename handling,
-> media format parsing/selection, yt-dlp metadata extraction, a real yt-dlp
-> download engine, lossless FFmpeg merging/remuxing, and FFprobe inspection
-> and output validation. Downloading, FFmpeg processing, and media validation
-> are available at the Python library level and validation is integrated into
-> both workflows. Rich progress reporting and the full CLI are **not yet
-> implemented** and remain planned for later phases.
+> **Project status: Phase 6 command-line interface implemented.**
+> The repository contains an installable package scaffold and eight core
+> areas: domain error management, cross-platform filename handling, media
+> format parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
+> engine, lossless FFmpeg merging/remuxing, FFprobe inspection and output
+> validation, and a complete CLI exposing media information, downloading, and
+> lossless media processing. Rich progress reporting and advanced terminal
+> progress displays are **not yet implemented** and remain planned for
+> Phase 7.
 
 ## Implemented components
 
@@ -265,42 +265,82 @@ component:
   `timeout`, when supplied, must be positive and finite and applies to both
   FFmpeg and FFprobe validation.
 
+### Command-line interface (`mediaforge.cli`)
+
+- The CLI is an `argparse` package with three command groups: `info`
+  (media information), `download` (media downloading and optional processing),
+  and `process` with `merge` and `remux` subcommands (lossless FFmpeg media
+  processing).
+- The `mediaforge` console script (installed from `pyproject.toml`) and
+  `python -m mediaforge` both invoke `mediaforge.cli:main`. `build_parser()`
+  exposes the complete parser for tests and integration.
+- The CLI is a thin presentation and validation layer. Extraction, format
+  selection, downloading, validation, merging, and remuxing are delegated to
+  the existing public library functions; the CLI does not duplicate media
+  engine logic.
+- Argument parsing validates quality presets, positive finite timeouts,
+  `mp4`/`mkv` processing containers, mutually exclusive `--quality` and
+  `--format` options, and required positional arguments. Usage errors are
+  reported by `argparse` with exit code `2`.
+- Expected MediaForge domain failures (`MediaForgeError` and its subclasses)
+  are printed as concise `Error: ...` messages on standard error and return
+  exit code `1` without a traceback. Keyboard interrupts print `Interrupted.`
+  on standard error and return exit code `130`. Successful commands return
+  `0`; running the CLI without a command prints top-level help and returns
+  `0`.
+- `info` renders metadata fields and a table of available formats using Rich.
+  `download` reports verified downloaded files and any merge/remux/validation
+  result, and integrates the existing `process_download` workflow by default
+  for separate video/audio downloads. `process merge` and `process remux`
+  report the published output path, operation, container, size, and source
+  paths.
+- The CLI currently prints static result summaries only. Live progress bars,
+  percentages, speeds, and ETA updates remain reserved for Phase 7.
+
 ## Main features
 
-The following capabilities summarize the project; status tags indicate what
-already exists at the library level versus what still requires implementation.
+The following capabilities summarize the project; status tags indicate what is
+available through the library and the CLI versus what is still planned.
 
-- **Media extraction (library implemented; CLI wiring planned):** via the
-  yt-dlp Python API, including available formats, title, duration, website
-  details, codecs, resolutions, and estimated sizes.
-- **Quality selection (library implemented; CLI/download wiring planned):**
-  best available, 1080p, 720p, 480p, 360p, or a specific available format. A
-  requested maximum resolution is never silently exceeded.
-- **Filename handling (library implemented; CLI wiring planned):** safe
-  cross-platform output names and collision-free path generation.
-- **Error management (library implemented):** structured domain errors for use
-  by the extraction, download, FFmpeg, and validation layers.
-- **Download engine (library implemented; CLI wiring planned):** downloads
-  exact selected formats through yt-dlp with safe collision-free output paths,
-  known-size disk-space checks, completed-file verification, FFprobe
-  container/stream validation, failure cleanup, and structured error mapping.
-  Separate video/audio selections produce two verified files that can be handed
-  to the FFmpeg processing module.
-- **FFmpeg integration (library implemented; CLI wiring planned):** lossless
-  merging and remuxing with stream copy, preferring MP4 when codecs are known
-  to be compatible and falling back to MKV otherwise. No transcoding, no
-  overwritten files, no mislabeled containers, and verified safe publication.
-- **Output validation (library implemented; integrated into download and
-  processing workflows):** FFprobe inspection and verification of file
+- **Media extraction (library and CLI implemented):** via the yt-dlp Python
+  API, including available formats, title, duration, website details, codecs,
+  resolutions, and estimated sizes. `mediaforge info` exposes this information
+  with metadata fields and a format table.
+- **Quality selection (library and CLI implemented):** best available, 1080p,
+  720p, 480p, 360p, or a specific available format through
+  `mediaforge download --quality` or `--format`. A requested maximum
+  resolution is never silently exceeded.
+- **Filename handling (library and CLI implemented):** safe cross-platform
+  output names and collision-free path generation, configured through
+  `--filename`, `--output`, and `--output-stem`.
+- **Error management (library and CLI implemented):** structured domain errors
+  for use by the extraction, download, FFmpeg, and validation layers. The CLI
+  prints expected errors to standard error and returns meaningful exit codes.
+- **Download engine (library and CLI implemented):** downloads exact selected
+  formats through yt-dlp with safe collision-free output paths, known-size
+  disk-space checks, completed-file verification, FFprobe container/stream
+  validation, failure cleanup, and structured error mapping. Separate
+  video/audio selections produce two verified files; `mediaforge download`
+  merges them by default through the existing FFmpeg processing workflow
+  unless `--no-process` is specified.
+- **FFmpeg integration (library and CLI implemented):** lossless merging and
+  remuxing with stream copy, preferring MP4 when codecs are known to be
+  compatible and falling back to MKV otherwise, exposed as
+  `mediaforge process merge` and `mediaforge process remux`. No transcoding,
+  no overwritten files, no mislabeled containers, and verified safe
+  publication.
+- **Output validation (library and CLI implemented; integrated into download
+  and processing workflows):** FFprobe inspection and verification of file
   existence, nonzero size, readable container, expected container, actual
   video/audio streams, duration tolerance, exact resolution, codecs, and
   optional bitrate range before success is reported. Download and processing
   workflows pass the technical expectations available from source metadata and
   selected formats, and validation also covers single-file no-op processing
   results.
-- **Rich terminal UI (planned):** title, selected quality, percentage,
-  downloaded and total size, speed, ETA, and completion/error states, driven by
-  real download callbacks.
+- **Rich terminal progress UI (planned for Phase 7):** title, selected
+  quality, percentage, downloaded and total size, speed, ETA, and
+  completion/error states, driven by real download callbacks. The Phase 6 CLI
+  currently prints static metadata, format tables, and final summaries only.
 
 MediaForge does not attempt to bypass DRM or website access controls.
 
@@ -319,11 +359,11 @@ MediaForge does not attempt to bypass DRM or website access controls.
 
 - **Python 3.11 or newer** (3.11 is the reference version).
 - **FFmpeg** and **FFprobe** available on `PATH`, or supplied with
-  `ffmpeg_executable` and `ffprobe_executable`, for merging/remuxing and
-  output validation. FFprobe is required by downloads and all processing
-  paths, including single-file no-op results; FFmpeg is not needed for a
-  no-op result.
-- A working network connection for downloads.
+  `ffmpeg_executable` and `ffprobe_executable` in the library (or `--ffmpeg`
+  and `--ffprobe` in the CLI), for merging/remuxing and output validation.
+  FFprobe is required by downloads and all processing paths, including
+  single-file no-op results; FFmpeg is not needed for a no-op result.
+- A working network connection for media information (`info`) and downloads.
 
 Verify your tools:
 
@@ -378,25 +418,233 @@ python.org, then create a virtual environment and run the same
 
 ## Usage
 
-The CLI currently supports only `--version` and a status message. Full `info`
-and `download` commands are planned and are not yet available:
+After installation, run the CLI from the activated virtual environment as
+`mediaforge`; `python -m mediaforge` exposes the same interface. Use
+`mediaforge --help`, `mediaforge COMMAND --help`, and
+`mediaforge process OPERATION --help` for built-in help.
+
+CLI requirements:
+
+- `mediaforge info` uses yt-dlp metadata extraction and network access only.
+- `mediaforge download` requires FFprobe. It additionally requires FFmpeg when
+  separate video/audio streams are merged or when `--container` requests a
+  remux. Use `--ffprobe` and `--ffmpeg` to supply explicit executable paths.
+- `mediaforge process merge` and `mediaforge process remux` require both
+  FFmpeg and FFprobe.
+
+### Available commands
+
+| Command | Purpose |
+| --- | --- |
+| `mediaforge info URL` | Inspect a media URL and display metadata and available formats. |
+| `mediaforge download URL` | Extract, select, download, validate, and optionally merge/process media. |
+| `mediaforge process merge VIDEO AUDIO` | Losslessly combine separate video and audio files with FFmpeg. |
+| `mediaforge process remux SOURCE --container CONTAINER` | Losslessly copy a media file into another container. |
+
+### `mediaforge info`
 
 ```bash
-# Inspect available formats for a URL
+mediaforge info URL [--socket-timeout SECONDS]
+```
+
+`info` delegates to `mediaforge.extraction.extract_media` and displays the
+title, ID, URL, uploader, extractor, duration, resolution, FPS, view count,
+upload date, description preview, and a table of available formats. The
+format table includes each format ID, stream type (video+audio, video only,
+audio only, or unknown), resolution and FPS, video codec, audio codec,
+bitrate, estimated size, and extension.
+
+Options:
+
+- `--socket-timeout SECONDS` — positive finite network timeout in seconds.
+  Defaults to `30.0`.
+
+Examples:
+
+```bash
+# Inspect available metadata and formats
 mediaforge info "https://example.com/video"
 
-# Download the best available quality
+# Use a longer network timeout
+mediaforge info "https://example.com/video" --socket-timeout 60
+```
+
+### `mediaforge download`
+
+```bash
+mediaforge download URL [options]
+```
+
+`download` extracts the URL, selects formats, downloads them through the
+existing yt-dlp download engine, and validates every downloaded file with
+FFprobe. By default it then runs the existing `process_download` workflow:
+separate video and audio downloads are merged losslessly into one MP4 or MKV
+file, while a single downloaded file is validated without invoking FFmpeg
+unless `--container` requests a remux.
+
+Options:
+
+- `-q, --quality QUALITY` — quality preset: `best`, `1080p`, `720p`, `480p`,
+  or `360p` (case-insensitive). Defaults to `best`. The resolution preset is
+  a maximum height and is never silently exceeded. Mutually exclusive with
+  `--format`.
+- `-f, --format FORMAT` — explicit format ID or `video_id+audio_id`
+  combination instead of `--quality`. Mutually exclusive with `--quality`.
+  Unknown or malformed specifications are reported as MediaForge errors.
+- `-o, --output DIR` — destination directory. Defaults to the current
+  directory. It is created when necessary and resolved to an absolute path.
+- `--filename STEM` — base filename stem without extension. It is sanitized
+  by the filename layer. Separate video/audio downloads receive
+  `.f<format_id>` stream tokens.
+- `--socket-timeout SECONDS` — positive finite network timeout in seconds for
+  extraction and downloading. Defaults to `30.0`.
+- `--container CONTAINER` — processed output container, `mp4` or `mkv`.
+  Supplying it runs processing even for a single downloaded file; the same
+  container is validated without FFmpeg, and a different container is
+  remuxed. For merged output, MP4 is used only when the selected codecs are
+  MP4-compatible and MKV otherwise when `--container` is omitted. Ignored
+  with `--no-process`.
+- `--no-process` — skip post-download merging and processing and leave the
+  verified downloaded files as they are. For separate video/audio streams a
+  note explains that they were not merged. `--container` and
+  `--remove-sources` are ignored with this flag.
+- `--remove-sources` — remove original downloaded files only after a new
+  processed output has been validated and published. Validation-only no-op
+  results and `--no-process` keep the original downloads.
+- `--ffmpeg PATH` — FFmpeg executable name or path used for processing.
+  Defaults to searching `PATH`.
+- `--ffprobe PATH` — FFprobe executable name or path used for download
+  validation and processing. Defaults to searching `PATH`.
+- `--process-timeout SECONDS` — positive finite timeout in seconds for FFmpeg
+  and FFprobe processing operations.
+
+Examples:
+
+```bash
+# Download the best available quality; separate streams are merged by default
 mediaforge download "https://example.com/video"
 
 # Download at most 720p
 mediaforge download "https://example.com/video" --quality 720p
 
-# Choose a specific format by ID
-mediaforge download "https://example.com/video" --format 137+140
+# Choose a specific format and keep the raw downloads unmerged
+mediaforge download "https://example.com/video" --format 137+140 --no-process
 
-# Set an output directory
-mediaforge download "https://example.com/video" --output ./downloads
+# Merge into MKV, remove originals, and set the base filename and directory
+mediaforge download "https://example.com/video" --container mkv \
+  --remove-sources --filename "My Video" --output ./downloads
+
+# Supply explicit FFmpeg/FFprobe paths and timeouts
+mediaforge download "https://example.com/video" \
+  --ffmpeg /opt/homebrew/bin/ffmpeg --ffprobe /opt/homebrew/bin/ffprobe \
+  --socket-timeout 60 --process-timeout 300
 ```
+
+On success, `download` lists every verified downloaded file with its size and
+reports any merged, remuxed, or validated output. Expected failures are
+printed to standard error as `Error: ...` and return exit code `1`; partial
+downloads and temporary processing outputs are cleaned up by the underlying
+download and FFmpeg workflows.
+
+### `mediaforge process merge`
+
+```bash
+mediaforge process merge VIDEO AUDIO [options]
+```
+
+Losslessly combines one video input and one audio input using FFmpeg stream
+copy (`-c copy`) and validates the result with FFprobe before publication.
+Inputs are never modified or removed by this command, and existing output
+files are never overwritten; a collision-free ` (1)`, ` (2)`, ... name is
+allocated instead.
+
+Options:
+
+- `--container CONTAINER` — `mp4` or `mkv`. Optional. When omitted, MP4 is
+  used when both input extensions are MP4-safe (`.mp4`, `.m4v`, `.mov`,
+  `.m4a`, `.aac`, `.mp3`); otherwise MKV is used.
+- `-o, --output DIR` — destination directory. Defaults to the video input's
+  directory.
+- `--output-stem STEM` — output filename stem without extension. Defaults to
+  the video input's filename stem.
+- `--ffmpeg PATH` — FFmpeg executable name or path. Defaults to searching
+  `PATH`.
+- `--ffprobe PATH` — FFprobe executable name or path. Defaults to searching
+  `PATH`.
+- `--timeout SECONDS` — positive finite timeout for FFmpeg and FFprobe.
+
+Examples:
+
+```bash
+mediaforge process merge ./downloads/Video.f137.mp4 ./downloads/Video.f140.m4a \
+  --output ./processed
+
+mediaforge process merge video.mp4 audio.m4a --container mkv \
+  --output-stem Combined --timeout 120
+```
+
+### `mediaforge process remux`
+
+```bash
+mediaforge process remux SOURCE --container CONTAINER [options]
+```
+
+Copies every stream from the source file into another container using FFmpeg
+stream copy and validates the result with FFprobe before publication. The
+source is never modified or removed, and existing output files are never
+overwritten.
+
+Options:
+
+- `--container CONTAINER` — required target container: `mp4` or `mkv`.
+- `-o, --output DIR` — destination directory. Defaults to the source file's
+  directory.
+- `--output-stem STEM` — output filename stem without extension. Defaults to
+  the source filename stem.
+- `--ffmpeg PATH` — FFmpeg executable name or path. Defaults to searching
+  `PATH`.
+- `--ffprobe PATH` — FFprobe executable name or path. Defaults to searching
+  `PATH`.
+- `--timeout SECONDS` — positive finite timeout for FFmpeg and FFprobe.
+
+Examples:
+
+```bash
+mediaforge process remux ./downloads/Recording.mp4 --container mkv \
+  --output ./processed
+
+mediaforge process remux recording.mkv --container mp4 \
+  --output-stem Recording --timeout 120
+```
+
+### Exit codes and error reporting
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Command completed successfully, or help/version was printed. |
+| `1` | Expected MediaForge domain or operational failure; a concise `Error: ...` message is printed to standard error without a traceback. |
+| `2` | CLI usage error from `argparse`: missing required argument, unknown command, invalid option value, or mutually exclusive options. Usage and the error are printed to standard error. |
+| `130` | Keyboard interrupt (Ctrl-C); `Interrupted.` is printed to standard error. |
+
+`mediaforge --help`, per-command `--help`, and running `mediaforge` without a
+command exit with code `0`. Running `mediaforge process` without an operation
+is a usage error and exits with code `2`. Successful command output is
+printed to standard output; error messages are printed to standard error.
+
+### Current CLI limitations
+
+- The CLI prints static metadata, format tables, and final summaries only.
+  Rich progress bars, percentages, speed, and ETA updates belong to Phase 7.
+- Media processing is exposed as `process merge` and `process remux`.
+  `process_download` is integrated into `download` and is not a separate CLI
+  subcommand.
+- Each invocation handles one media item; playlists and multi-item results
+  are rejected by the extraction layer with `UnsupportedURLError`.
+- There is no JSON output, dry-run mode, or interactive mode.
+- The CLI uses the existing library error semantics and does not bypass
+  authentication, DRM, or website access controls.
+
+### Python library usage
 
 The extraction, format-selection, download, FFmpeg processing, and validation
 libraries can be used directly:
@@ -492,7 +740,9 @@ Behavior details:
   selected.
 - If video formats exist but none satisfy the requested maximum height,
   `FormatUnavailableError` is raised with the available heights instead of
-  silently exceeding the request. CLI integration is still planned.
+  silently exceeding the request. The CLI exposes these presets through
+  `mediaforge download --quality` and explicit format IDs through
+  `mediaforge download --format`.
 
 ## Output format behavior
 
@@ -504,7 +754,9 @@ transcoding:
 - MKV is used automatically whenever MP4 compatibility cannot be established,
   so streams can be copied without re-encoding.
 - An explicit `container="mp4"` or `container="mkv"` overrides automatic
-  selection; unsupported containers are rejected with `FFmpegError`.
+  selection; unsupported containers are rejected with `FFmpegError`. The CLI
+  exposes the same choice through `--container mp4|mkv` on `download` and
+  `process` commands.
 - MediaForge never renames a file to `.mp4` when its actual container is not
   MP4. Output extensions are derived from the target container passed to
   FFmpeg, and FFmpeg failure prevents publication.
@@ -519,13 +771,15 @@ transcoding:
 ## FFmpeg and FFprobe requirements
 
 FFmpeg and FFprobe must be discoverable on `PATH`, or explicit executables can
-be passed with `ffmpeg_executable` and `ffprobe_executable`. `find_ffmpeg()`
-and `find_ffprobe()` validate detection and raise `FFmpegNotFoundError` when a
-binary is missing or unusable. FFmpeg is invoked with a command list (no
-shell) to merge separate video and audio streams and to remux containers;
-FFprobe inspects downloaded and processed outputs using structured JSON
-output. Optional positive finite timeouts are enforced for both processes and
-are passed from processing APIs to validation.
+be passed with `ffmpeg_executable` and `ffprobe_executable` in the library
+(CLI: `--ffmpeg` and `--ffprobe`). `find_ffmpeg()` and `find_ffprobe()`
+validate detection and raise `FFmpegNotFoundError` when a binary is missing or
+unusable. FFmpeg is invoked with a command list (no shell) to merge separate
+video and audio streams and to remux containers; FFprobe inspects downloaded
+and processed outputs using structured JSON output. Optional positive finite
+timeouts are enforced for both processes and are passed from processing APIs
+to validation; the CLI exposes them as `--process-timeout` for `download`
+and `--timeout` for `process` commands.
 
 Downloads require FFprobe and verify each output before returning success.
 FFmpeg processing requires both tools. Single-file no-op processing does not
@@ -536,7 +790,23 @@ invoke FFmpeg, but it still validates the existing file with FFprobe.
 - **`ffmpeg` or `ffprobe` not found** — install FFmpeg and confirm both binaries
   are on `PATH` (`which ffmpeg`, `which ffprobe`), or pass
   `ffmpeg_executable`/`ffprobe_executable` to the download, processing, or
-  validation API as appropriate.
+  validation API as appropriate. The CLI equivalents are `--ffmpeg` and
+  `--ffprobe`.
+- **`mediaforge` command not found** — activate the virtual environment
+  (`source .venv/bin/activate`) or reinstall with `pip install -e ".[dev]"`.
+  `python -m mediaforge` provides the same CLI when the console script is not
+  on `PATH`.
+- **CLI exits with code 2** — the command line was invalid or incomplete.
+  `argparse` prints usage and the error to standard error; run
+  `mediaforge COMMAND --help` (or `mediaforge process OPERATION --help`) to
+  see the accepted arguments.
+- **CLI exits with code 1** — an expected MediaForge error occurred and was
+  printed to standard error as `Error: ...`; follow the message to correct
+  the URL, format selection, output path, FFmpeg/FFprobe installation, or
+  media validation failure.
+- **No progress bar during downloads** — the Phase 6 CLI reports final
+  results only; Rich progress bars and live percentage/speed/ETA updates are
+  planned for Phase 7.
 - **`OutputValidationError`** — the output file was missing, empty, unreadable
   as media, had an unexpected container, lacked a required audio/video stream,
   contained an unwanted stream, or failed duration, resolution, codec, or
@@ -548,8 +818,9 @@ invoke FFmpeg, but it still validates the existing file with FFprobe.
 - **FFprobe execution failed** — inspect `FFmpegExecutionError.command`,
   `returncode`, and `stderr`. A nonzero probe result can indicate corrupt or
   incomplete media, and a timeout leaves no newly published output.
-- **Unsupported output container** — FFmpeg processing supports only `mp4` and
-  `mkv`; omit `container` to let MediaForge select a lossless target.
+- **Unsupported output container** — FFmpeg processing and CLI `--container`
+  options support only `mp4` and `mkv`; omit `container` in the library (or
+  `--container` in the CLI) to let MediaForge select a lossless target.
 - **FFmpeg processing failed** — inspect `FFmpegExecutionError.command`,
   `returncode`, and `stderr`; verify the input files are valid media and supply
   a compatible explicit container if needed. No processed output is published
@@ -574,7 +845,12 @@ MediaForge/
 │   └── mediaforge/
 │       ├── __init__.py
 │       ├── __main__.py
-│       ├── cli.py
+│       ├── cli/
+│       │   ├── __init__.py
+│       │   ├── _common.py
+│       │   ├── download.py
+│       │   ├── info.py
+│       │   └── process.py
 │       ├── downloader.py
 │       ├── errors.py
 │       ├── extraction.py
@@ -585,6 +861,7 @@ MediaForge/
 └── tests/
     ├── __init__.py
     ├── test_cli.py
+    ├── test_cli_integration.py
     ├── test_downloader.py
     ├── test_errors.py
     ├── test_extraction.py
@@ -592,12 +869,14 @@ MediaForge/
     ├── test_ffmpeg_integration.py
     ├── test_filenames.py
     ├── test_formats.py
-    └── test_validation.py
+    ├── test_validation.py
+    └── test_validation_metadata.py
 ```
 
 Planned module for a later phase (not yet created):
 
-- `progress.py` — Rich progress reporting
+- `progress.py` — Rich progress reporting and advanced terminal progress
+  displays (Phase 7)
 
 ## Development
 
@@ -607,11 +886,15 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The test suite includes deterministic mocked download, FFmpeg, and FFprobe
-tests plus real local-media integration tests that generate fixtures with
-FFmpeg and verify results with FFprobe. They do not require external websites
-or network access; real integration tests skip cleanly when FFmpeg, FFprobe,
-or required encoders are unavailable.
+The test suite includes deterministic mocked CLI, download, FFmpeg, and
+FFprobe tests plus real local-media integration tests that generate fixtures
+with FFmpeg and verify results with FFprobe. CLI unit tests cover `info`,
+`download`, and `process` behavior with mocked library boundaries; CLI
+integration tests exercise `download` through a fake yt-dlp transport with
+real FFprobe validation and real FFmpeg merging, and `process merge`/`remux`
+against generated media fixtures. They do not require external websites or
+network access; real integration tests skip cleanly when FFmpeg, FFprobe, or
+required encoders are unavailable.
 
 ## License
 

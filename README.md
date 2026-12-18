@@ -6,7 +6,7 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 7 rich progress and terminal UX implemented.**
+> **Project status: Phase 8 end-to-end verification and reliability coverage implemented.**
 > The repository contains an installable package scaffold and nine core
 > areas: domain error management, cross-platform filename handling, media
 > format parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
@@ -16,6 +16,12 @@ integrity validation — all from the terminal.
 > transient Rich live display for interactive terminals. Non-interactive,
 > redirected, piped, and dumb-terminal executions remain static and print
 > only the existing summaries.
+>
+> The deterministic test suite verifies complete CLI and library lifecycles
+> with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
+> transport. Optional live-network tests are separated from the routine suite
+> and require explicit opt-in. Automated verification is strong evidence for
+> the tested workflows, not a claim of universal production readiness.
 
 ## Implemented components
 
@@ -60,17 +66,24 @@ component:
 - `MediaFormat` / `MediaFormat.from_ytdlp` / `parse_formats` — immutable
   normalized view of format metadata (codecs, resolution, fps, bitrates, sizes,
   protocol). Optional numeric fields that are missing or invalid are treated as
-  unknown; stream presence is derived from codecs.
+  unknown; stream presence is derived from codecs. A format whose video and
+  audio codecs are both unreported (for example a direct media URL handled by
+  yt-dlp's generic extractor) is not misclassified as video or audio, but it is
+  still selectable as a single generic format when no classified video or
+  audio-only format exists.
 - `Quality` / `parse_quality` — supported presets: `best`, `1080p`, `720p`,
   `480p`, `360p` (case-insensitive).
 - `select_format` — selects the best format(s) for a quality constraint. A
   requested resolution is treated as a maximum height and is never silently
   exceeded.
 - `select_formats_by_id` — selects explicit format IDs, supporting a single
-  format ID or `video_id+audio_id`.
+  format ID or `video_id+audio_id`, including a single generic format with
+  unreported codec metadata.
 - `FormatSelection` — exposes selected `video`/`audio` formats, `format_ids`,
   `format_spec` (for example `137+140`), `needs_merge`, `is_audio_only`, and
-  `selected_height`.
+  `selected_height`. A single directly downloadable format may occupy the
+  `video` slot when its stream metadata is unknown; it is not merged or
+  reported as audio-only.
 
 ### Media metadata extraction (`mediaforge.extraction`)
 
@@ -939,6 +952,12 @@ Behavior details:
   muxed format is preferred so the output retains audio.
 - If a source has no video formats at all, the best audio-only format is
   selected.
+- If a source has neither video nor audio-only formats but contains formats
+  whose video and audio codec metadata are both unreported (generic direct
+  media URLs), the best such format is selected as a single directly
+  downloadable format. A height cap still excludes formats whose height is
+  unknown or above the cap. Formats whose codecs are explicitly `"none"` for
+  both streams remain unusable.
 - If video formats exist but none satisfy the requested maximum height,
   `FormatUnavailableError` is raised with the available heights instead of
   silently exceeding the request. The CLI exposes these presets through
@@ -1084,12 +1103,14 @@ MediaForge/
     ├── test_cli_integration.py
     ├── test_cli_progress.py
     ├── test_downloader.py
+    ├── test_end_to_end.py
     ├── test_errors.py
     ├── test_extraction.py
     ├── test_ffmpeg.py
     ├── test_ffmpeg_integration.py
     ├── test_filenames.py
     ├── test_formats.py
+    ├── test_network_optional.py
     ├── test_progress.py
     ├── test_progress_integration.py
     ├── test_real_progress_integration.py
@@ -1102,6 +1123,60 @@ MediaForge/
   and formatting helpers.
 - `mediaforge.cli._progress` contains the Rich terminal renderer used by the
   CLI command handlers.
+
+## Verification and reliability
+
+The deterministic suite includes complete-system verification in
+`tests/test_end_to_end.py`. It combines real local FFmpeg/FFprobe fixtures and
+the real CLI handlers and library APIs with a deterministic fake yt-dlp
+transport (no network access). It verifies:
+
+- Full `mediaforge download` lifecycles for separate video/audio streams
+  (including interactive progress and `--remove-sources`), muxed remuxing, and
+  validation-only results that do not require FFmpeg.
+- Real FFprobe verification of output existence, non-empty size, container,
+  stream layout, resolution, duration tolerance, and codecs for video-only,
+  audio-only, muxed, merged, and remuxed outputs.
+- `--no-process` behavior, warnings, collision-safe output naming, preservation
+  of pre-existing files, and removal of only newly downloaded sources.
+- Multi-audio remux stream preservation and source-file integrity.
+- Real FFmpeg timeout termination with and without progress callbacks,
+  temporary artifact cleanup, and source preservation.
+- CLI failure behavior for missing inputs, corrupt media, missing FFmpeg or
+  FFprobe executables, invalid URLs, non-directory output paths, validation
+  failures, and timeouts, including exit codes, concise errors, and cleanup.
+- Generic direct-media formats with unreported codec metadata through
+  extraction selection, download validation, progress reporting, and
+  validation-only processing.
+
+Optional live-network verification is in `tests/test_network_optional.py`. It
+is skipped by default so the routine suite stays deterministic and offline.
+Set `MEDIAFORGE_NETWORK_TESTS=1` to run real yt-dlp extraction, downloading,
+progress callbacks, FFprobe validation, `mediaforge info`, and
+`mediaforge download` against the public W3C Sintel trailer URL
+(`https://media.w3.org/2010/05/sintel/trailer.mp4`). Override the URL with
+`MEDIAFORGE_NETWORK_URL` if needed. These tests require network access,
+yt-dlp network operation, FFprobe, and reachable external media; they are not
+part of the routine offline suite:
+
+```bash
+MEDIAFORGE_NETWORK_TESTS=1 pytest tests/test_network_optional.py
+```
+
+Known verification limits:
+
+- Real FFmpeg/FFprobe and CLI process verification has been exercised on macOS;
+  other platforms rely on portable Python/Rich/FFmpeg behavior and were not
+  executed here.
+- Disk-space, filesystem-permission, HTTP/network-classification, and
+  progress-rendering failure cases are covered deterministically with
+  simulated errors or fake subprocesses; they were not all induced on real
+  hardware or real remote services.
+- User interruption is verified through injected `KeyboardInterrupt` paths,
+  timeout process termination, and cleanup tests rather than manual Ctrl-C
+  signal delivery to an interactive terminal.
+- Live optional tests depend on the availability and behavior of a third-party
+  public sample URL and may need a URL override over time.
 
 ## Development
 
@@ -1122,9 +1197,14 @@ yt-dlp transport with real FFprobe validation and real FFmpeg merging, and
 `process merge`/`remux` against generated media fixtures. Progress tests cover
 yt-dlp progress parsing, FFmpeg `-progress` parsing, unknown/malformed values,
 callback isolation, subprocess timeout and cleanup, and real FFmpeg progress
-callbacks through the library and CLI handlers. They do not require external
-websites or network access; real integration tests skip cleanly when FFmpeg,
-FFprobe, or required encoders are unavailable.
+callbacks through the library and CLI handlers. The deterministic end-to-end
+suite adds real local-media CLI/library lifecycles, failure/cleanup paths,
+collision handling, stream preservation, and timeout verification with a
+deterministic fake yt-dlp transport. These tests do not require external
+websites or network access; real-media integration tests skip cleanly when
+FFmpeg, FFprobe, or required encoders are unavailable. Optional live-network
+tests are skipped unless `MEDIAFORGE_NETWORK_TESTS=1` is set as described
+above.
 
 ## License
 

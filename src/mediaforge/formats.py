@@ -203,6 +203,16 @@ class MediaFormat:
         return "unknown"
 
 
+def _has_unknown_streams(fmt: MediaFormat) -> bool:
+    """Whether both stream codecs are unreported rather than explicitly absent.
+
+    A format reported by yt-dlp without codec metadata (for example a direct
+    media URL handled by the generic extractor) cannot be classified as video,
+    audio, or muxed, but it is still a selectable single format.
+    """
+    return fmt.vcodec is None and fmt.acodec is None
+
+
 class Quality(StrEnum):
     """Supported quality presets for automatic format selection."""
 
@@ -259,9 +269,10 @@ class FormatSelection:
     """A selected video stream, audio stream, or video/audio pair.
 
     A selection with ``audio=None`` and a video format that already contains
-    audio represents a directly downloadable muxed format. A selection with
-    both ``video`` and ``audio`` represents separate streams that must be
-    merged, and ``video`` is guaranteed to be video-only.
+    audio, or whose stream metadata is entirely unknown, represents a
+    directly downloadable single format. A selection with both ``video`` and
+    ``audio`` represents separate streams that must be merged, and ``video``
+    is guaranteed to be video-only.
     """
 
     video: MediaFormat | None = None
@@ -272,7 +283,11 @@ class FormatSelection:
             raise InvalidFormatError(
                 "FormatSelection requires at least one selected format"
             )
-        if self.video is not None and not self.video.has_video:
+        if (
+            self.video is not None
+            and not self.video.has_video
+            and not _has_unknown_streams(self.video)
+        ):
             raise InvalidFormatError(
                 "Selected video format must contain a video stream"
             )
@@ -392,7 +407,11 @@ def select_format(
     streams exist, the best audio-only stream is selected for merging. If no
     audio-only stream exists but a muxed stream satisfies the constraint, the
     best muxed stream is preferred so that the output retains audio. Audio-only
-    sources are selected when the source has no video formats at all.
+    sources are selected when the source has no video formats at all. When a
+    source has neither classified video nor audio-only formats, a single
+    format whose video and audio codecs are both unreported (for example a
+    direct media URL handled by yt-dlp's generic extractor) is selected as a
+    directly downloadable format, subject to the height cap.
 
     Args:
         formats: Available normalized media formats.
@@ -448,6 +467,27 @@ def select_format(
     if audio_only_formats:
         return FormatSelection(audio=max(audio_only_formats, key=_audio_score))
 
+    unknown_formats = [
+        fmt for fmt in available if _has_unknown_streams(fmt)
+    ]
+    if unknown_formats:
+        eligible_unknown = [
+            fmt
+            for fmt in unknown_formats
+            if max_height is None
+            or (fmt.height is not None and fmt.height <= max_height)
+        ]
+        if eligible_unknown:
+            return FormatSelection(
+                video=max(eligible_unknown, key=_video_score)
+            )
+        if max_height is not None:
+            raise FormatUnavailableError(
+                f"No video format at or below {max_height}p is available "
+                f"(available heights: "
+                f"{_available_heights_text(unknown_formats)})"
+            )
+
     raise FormatUnavailableError(
         "No usable video or audio format is available"
     )
@@ -460,9 +500,9 @@ def select_formats_by_id(
     """Select explicitly requested format IDs.
 
     ``format_spec`` is one format ID or two IDs joined by ``"+"`` in the form
-    ``video_id+audio_id``. A single ID may refer to a muxed, video-only, or
-    audio-only format. A pair must consist of one video-only format and one
-    audio-only format.
+    ``video_id+audio_id``. A single ID may refer to a muxed, video-only,
+    audio-only, or generic format with unreported codec metadata. A pair must
+    consist of one video-only format and one audio-only format.
 
     Args:
         formats: Available normalized media formats.
@@ -508,6 +548,8 @@ def select_formats_by_id(
             return FormatSelection(video=fmt)
         if fmt.has_audio:
             return FormatSelection(audio=fmt)
+        if _has_unknown_streams(fmt):
+            return FormatSelection(video=fmt)
         raise InvalidFormatError(
             f"Format {fmt.format_id!r} has no recognized video or audio stream"
         )

@@ -798,6 +798,46 @@ def _stage_output_for_publication(
     return staging_path, identity
 
 
+def _apply_publication_mode(
+    path: Path,
+    mode: int,
+    expected_identity: tuple[int, int, int] | None = None,
+) -> None:
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        file_descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to open output for permission update {path}"
+        ) from exc
+    try:
+        try:
+            info = os.fstat(file_descriptor)
+            if expected_identity is not None:
+                identity = (info.st_dev, info.st_ino, info.st_size)
+                if identity != expected_identity:
+                    raise FFmpegError(
+                        f"Publication staging file was replaced before "
+                        f"publication: {path}"
+                    )
+            if not stat.S_ISREG(info.st_mode):
+                raise FFmpegError(
+                    f"Publication source is not a regular file: {path}"
+                )
+            os.fchmod(file_descriptor, mode)
+        except OSError as exc:
+            raise _filesystem_error(
+                exc, f"Unable to set output permissions {path}"
+            ) from exc
+    finally:
+        try:
+            os.close(file_descriptor)
+        except OSError:
+            pass
+
+
 def _publish_output(
     temp_path: Path,
     directory: Path,
@@ -831,6 +871,21 @@ def _publish_output(
                 exc, f"Unable to create output file {candidate}"
             ) from exc
         try:
+            placeholder_mode = stat.S_IMODE(
+                os.fstat(file_descriptor).st_mode
+            )
+        except OSError as exc:
+            cleanup_errors = _remove_owned_file(candidate)
+            try:
+                os.close(file_descriptor)
+            except OSError as close_error:
+                cleanup_errors.append(close_error)
+            mapped = _filesystem_error(
+                exc, f"Unable to prepare output file {candidate}"
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
+        try:
             os.close(file_descriptor)
         except OSError as exc:
             cleanup_errors = _remove_owned_file(candidate)
@@ -840,6 +895,11 @@ def _publish_output(
             _add_cleanup_notes(mapped, cleanup_errors)
             raise mapped from exc
         try:
+            _apply_publication_mode(
+                temp_path,
+                placeholder_mode,
+                expected_identity=expected_identity,
+            )
             if expected_identity is not None:
                 _verify_staged_file(temp_path, expected_identity)
             os.replace(temp_path, candidate)

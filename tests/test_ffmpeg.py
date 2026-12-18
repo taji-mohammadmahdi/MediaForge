@@ -8,6 +8,8 @@ import stat
 import subprocess
 import tempfile
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,6 +55,30 @@ def write_file(path: Path, content: bytes = b"source media bytes") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     return path.resolve()
+
+
+@contextmanager
+def process_umask(value: int) -> Iterator[None]:
+    previous = os.umask(value)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+def current_umask() -> int:
+    previous = os.umask(0)
+    os.umask(previous)
+    return previous
+
+
+UMASK_CASES = [
+    (0o022, 0o644),
+    (0o077, 0o600),
+    (0o002, 0o664),
+    (0o000, 0o666),
+    (0o027, 0o640),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -2925,3 +2951,444 @@ class TestFFmpegTemporaryOutputSecurity:
 
         assert fake.commands == []
         assert list(output_dir.iterdir()) == []
+
+
+class TestFFmpegOutputPermissions:
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    @pytest.mark.parametrize(
+        ("umask_value", "expected_mode"), UMASK_CASES
+    )
+    def test_same_filesystem_publication_respects_umask(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+        umask_value: int,
+        expected_mode: int,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        observed: list[tuple[Path, Path, Path]] = []
+        original_umask = current_umask()
+        final_path = output_dir / "Example Video.mp4"
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            workspace = temp_path.parent
+            root = workspace.parent
+            observed.append((root, workspace, temp_path))
+            assert stat.S_IMODE(root.stat().st_mode) == 0o700
+            assert stat.S_IMODE(workspace.stat().st_mode) == 0o700
+            assert stat.S_IMODE(temp_path.stat().st_mode) == 0o600
+            assert not final_path.exists()
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        try:
+            with process_umask(umask_value):
+                assert current_umask() == umask_value
+                result = merge_call(video, audio, output_dir)
+                assert current_umask() == umask_value
+                assert result.path == final_path
+                assert result.path.read_bytes() == b"processed media bytes"
+                assert stat.S_IMODE(result.path.stat().st_mode) == (
+                    expected_mode
+                )
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert len(observed) == 1
+        root, workspace, temp_path = observed[0]
+        assert not root.exists()
+        assert not workspace.exists()
+        assert not temp_path.exists()
+        assert list(output_dir.iterdir()) == [result.path]
+        assert list(private_temp_base.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    @pytest.mark.parametrize(
+        ("umask_value", "expected_mode"), UMASK_CASES
+    )
+    def test_cross_filesystem_publication_respects_umask(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+        umask_value: int,
+        expected_mode: int,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        observed_temp_paths: list[Path] = []
+        original_umask = current_umask()
+        final_path = output_dir / "Example Video.mp4"
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            observed_temp_paths.append(temp_path)
+            assert stat.S_IMODE(temp_path.stat().st_mode) == 0o600
+            assert not final_path.exists()
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+        monkeypatch.setattr(
+            ffmpeg_module,
+            "_same_filesystem",
+            lambda source, destination: False,
+        )
+        replace_observations: list[tuple[Path, Path, int]] = []
+        real_replace = ffmpeg_module.os.replace
+
+        def record_replace(source: object, destination: object) -> None:
+            staging_path = Path(source)
+            replace_observations.append(
+                (
+                    staging_path,
+                    Path(destination),
+                    stat.S_IMODE(staging_path.stat().st_mode),
+                )
+            )
+            real_replace(source, destination)
+
+        monkeypatch.setattr(ffmpeg_module.os, "replace", record_replace)
+
+        try:
+            with process_umask(umask_value):
+                assert current_umask() == umask_value
+                result = merge_call(video, audio, output_dir)
+                assert current_umask() == umask_value
+                assert result.path == final_path
+                assert result.path.read_bytes() == b"processed media bytes"
+                assert stat.S_IMODE(result.path.stat().st_mode) == (
+                    expected_mode
+                )
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert len(observed_temp_paths) == 1
+        assert len(replace_observations) == 1
+        staging_path, candidate, staging_mode = replace_observations[0]
+        assert staging_path.parent == output_dir
+        assert staging_path.name.startswith(".mediaforge-stage-")
+        assert staging_mode == expected_mode
+        assert candidate == result.path
+        assert not staging_path.exists()
+        assert not observed_temp_paths[0].exists()
+        assert list(output_dir.iterdir()) == [result.path]
+        assert list(private_temp_base.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    def test_temporary_media_stays_restrictive_until_validation_completes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        final_path = output_dir / "Example Video.mp4"
+        runner_modes: list[tuple[int, int, int]] = []
+        validation_modes: list[int] = []
+        original_umask = current_umask()
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            workspace = temp_path.parent
+            root = workspace.parent
+            runner_modes.append(
+                (
+                    stat.S_IMODE(root.stat().st_mode),
+                    stat.S_IMODE(workspace.stat().st_mode),
+                    stat.S_IMODE(temp_path.stat().st_mode),
+                )
+            )
+            assert not final_path.exists()
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        def observe_validation(
+            path: object, **kwargs: object
+        ) -> SimpleNamespace:
+            validated_path = Path(path)  # type: ignore[arg-type]
+            validation_modes.append(
+                stat.S_IMODE(validated_path.stat().st_mode)
+            )
+            assert not final_path.exists()
+            assert stat.S_IMODE(
+                validated_path.parent.parent.stat().st_mode
+            ) == 0o700
+            assert stat.S_IMODE(
+                validated_path.parent.stat().st_mode
+            ) == 0o700
+            return SimpleNamespace(path=validated_path)
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+        monkeypatch.setattr(
+            ffmpeg_module, "validate_media", observe_validation
+        )
+
+        try:
+            with process_umask(0o000):
+                result = merge_call(video, audio, output_dir)
+                assert current_umask() == 0o000
+                assert stat.S_IMODE(result.path.stat().st_mode) == 0o666
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert runner_modes == [(0o700, 0o700, 0o600)]
+        assert validation_modes == [0o600]
+        assert result.path == final_path
+        assert list(output_dir.iterdir()) == [result.path]
+        assert list(private_temp_base.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    def test_validation_failure_does_not_publish_permissive_output(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        final_path = output_dir / "Example Video.mp4"
+        validation_modes: list[int] = []
+        original_umask = current_umask()
+        install_fake_ffmpeg(monkeypatch, content=b"invalid output")
+
+        def fail_validate(path: object, **kwargs: object) -> None:
+            validated_path = Path(path)  # type: ignore[arg-type]
+            validation_modes.append(
+                stat.S_IMODE(validated_path.stat().st_mode)
+            )
+            assert not final_path.exists()
+            raise OutputValidationError("rejected processed output")
+
+        monkeypatch.setattr(ffmpeg_module, "validate_media", fail_validate)
+
+        try:
+            with process_umask(0o000):
+                with pytest.raises(
+                    OutputValidationError,
+                    match="rejected processed output",
+                ):
+                    merge_call(video, audio, output_dir)
+                assert current_umask() == 0o000
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert validation_modes == [0o600]
+        assert not final_path.exists()
+        assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    def test_ffmpeg_failure_leaves_no_published_output(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        final_path = output_dir / "Example Video.mp4"
+        original_umask = current_umask()
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            assert stat.S_IMODE(temp_path.stat().st_mode) == 0o600
+            temp_path.write_bytes(b"partial output")
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="ffmpeg failed"
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        try:
+            with process_umask(0o000):
+                with pytest.raises(FFmpegExecutionError):
+                    merge_call(video, audio, output_dir)
+                assert current_umask() == 0o000
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert not final_path.exists()
+        assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    @pytest.mark.parametrize(
+        ("error", "expected_type"),
+        [
+            (
+                PermissionError(errno.EACCES, "Permission denied"),
+                PermissionDeniedError,
+            ),
+            (OSError(errno.EIO, "I/O error"), FFmpegError),
+        ],
+    )
+    def test_permission_update_failure_cleans_placeholder_and_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+        error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        install_fake_ffmpeg(
+            monkeypatch, content=b"processed media bytes"
+        )
+        original_umask = current_umask()
+
+        def fail_fchmod(file_descriptor: int, mode: int) -> None:
+            raise error
+
+        monkeypatch.setattr(ffmpeg_module.os, "fchmod", fail_fchmod)
+
+        try:
+            with process_umask(0o000):
+                with pytest.raises(
+                    expected_type,
+                    match="Unable to set output permissions",
+                ):
+                    merge_call(video, audio, output_dir)
+                assert current_umask() == 0o000
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert not (output_dir / "Example Video.mp4").exists()
+        assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX umask semantics required"
+    )
+    def test_collision_preserves_existing_file_and_applies_new_mode(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        existing = output_dir / "Example Video.mp4"
+        existing.write_bytes(b"existing bytes")
+        existing.chmod(0o640)
+        original_umask = current_umask()
+        install_fake_ffmpeg(
+            monkeypatch, content=b"processed media bytes"
+        )
+
+        try:
+            with process_umask(0o077):
+                result = merge_call(video, audio, output_dir)
+                assert current_umask() == 0o077
+                assert result.path.name == "Example Video (1).mp4"
+                assert result.path.read_bytes() == (
+                    b"processed media bytes"
+                )
+                assert stat.S_IMODE(result.path.stat().st_mode) == 0o600
+            assert current_umask() == original_umask
+        finally:
+            assert current_umask() == original_umask
+
+        assert existing.read_bytes() == b"existing bytes"
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o640
+        assert set(output_dir.iterdir()) == {existing, result.path}
+        assert list(private_temp_base.iterdir()) == []
+
+    def test_publication_does_not_query_or_change_process_umask(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        install_fake_ffmpeg(
+            monkeypatch, content=b"processed media bytes"
+        )
+
+        def fail_umask(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError(
+                "implementation must not change process-wide umask"
+            )
+
+        monkeypatch.setattr(ffmpeg_module.os, "umask", fail_umask)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path.read_bytes() == b"processed media bytes"
+        assert list(private_temp_base.iterdir()) == []
+
+    def test_non_posix_mode_transfer_is_a_noop(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        target = tmp_path / "media.mp4"
+        target.write_bytes(b"content")
+        if os.name == "posix":
+            target.chmod(0o600)
+        expected_mode = stat.S_IMODE(target.stat().st_mode)
+
+        def fail_fchmod(file_descriptor: int, mode: int) -> None:
+            raise AssertionError("fchmod must be skipped on non-POSIX")
+
+        monkeypatch.setattr(ffmpeg_module.os, "name", "nt")
+        monkeypatch.setattr(
+            ffmpeg_module.os, "fchmod", fail_fchmod, raising=False
+        )
+
+        ffmpeg_module._apply_publication_mode(target, 0o644)
+
+        assert stat.S_IMODE(target.stat().st_mode) == expected_mode

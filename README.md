@@ -332,7 +332,13 @@ parsers, and formatting helpers without writing output or depending on Rich.
   placeholder and atomic `os.replace`; when the private workspace and the
   destination are on different filesystems, a fully written exclusive staging
   file in the destination directory is identity-checked and atomically
-  replace-published. Existing files, sidecars, case variants, and
+  replace-published. On POSIX, the placeholder is created with mode `0666`
+  filtered by the current umask and that mode is applied to the validated
+  temporary file before replacement, so published outputs receive normal
+  umask-derived permissions while temporary workspace/media remain `0700`/
+  `0600` until publication; the process-wide umask is not modified. On
+  Windows, POSIX mode bits are not applied and platform ACL behavior is
+  retained. Existing files, sidecars, case variants, and
   Unicode-equivalent names are treated as occupied. Temporary or unvalidated
   files are removed after validation failures, failures, timeouts, and
   interruptions.
@@ -1168,8 +1174,10 @@ transcoding:
   public output directory do not affect the FFmpeg output path. Same-filesystem
   publication remains an atomic `os.replace`; cross-filesystem publication
   stages a verified copy in the destination directory and publishes it
-  atomically. Failed, invalid, timed-out, or interrupted operations clean up
-  only their own temporary artifacts and preserve original sources.
+  atomically. On POSIX, published outputs receive normal permissions derived
+  from the current umask; temporary workspace and media stay `0700`/`0600`
+  until publication. Failed, invalid, timed-out, or interrupted operations
+  clean up only their own temporary artifacts and preserve original sources.
   Protection from other users depends on the operating system's private
   temporary directory semantics (POSIX ownership/permission/sticky checks or
   Windows per-user temporary ACLs); processes running as the same user and

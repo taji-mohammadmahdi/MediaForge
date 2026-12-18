@@ -451,22 +451,98 @@ def _unlink_best_effort(path: Path) -> None:
         pass
 
 
+def _remove_owned_file(path: Path) -> list[OSError]:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [exc]
+    return []
+
+
+def _cleanup_temp_workspace(workspace: Path) -> list[OSError]:
+    errors: list[OSError] = []
+    try:
+        if workspace.is_symlink():
+            workspace.unlink()
+        elif workspace.exists():
+            shutil.rmtree(workspace)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        errors.append(exc)
+    return errors
+
+
+def _cleanup_error_text(error: BaseException) -> str:
+    detail = _clean_diagnostic(str(error)) or type(error).__name__
+    return " ".join(detail.split())
+
+
+def _cleanup_note_text(error: BaseException) -> str:
+    return f"Cleanup failed: {_cleanup_error_text(error)}"
+
+
+def _add_cleanup_notes(
+    exc: BaseException, cleanup_errors: list[OSError]
+) -> None:
+    for cleanup_error in cleanup_errors:
+        try:
+            exc.add_note(_cleanup_note_text(cleanup_error))
+        except Exception:
+            pass
+
+
+def _cleanup_details(cleanup_errors: list[OSError]) -> str:
+    return "; ".join(
+        _cleanup_error_text(error) for error in cleanup_errors
+    )
+
+
 def _remove_sources(paths: Sequence[Path], protected: Path) -> None:
     for path in paths:
         if path != protected:
             _unlink_best_effort(path)
 
 
-def _create_temp_output(directory: Path, container: str) -> Path:
+def _create_temp_workspace(directory: Path) -> Path:
     try:
-        file_descriptor, raw_path = tempfile.mkstemp(
+        raw_path = tempfile.mkdtemp(
             prefix=_TRANSIENT_OUTPUT_PREFIX,
-            suffix=f".{container}",
             dir=str(directory),
         )
     except OSError as exc:
         raise _filesystem_error(
-            exc, f"Unable to create temporary output in {directory}"
+            exc,
+            f"Unable to create temporary output directory in {directory}",
+        ) from exc
+
+    workspace = Path(raw_path)
+    if os.name != "nt":
+        try:
+            os.chmod(workspace, 0o700)
+        except OSError as exc:
+            cleanup_errors = _cleanup_temp_workspace(workspace)
+            mapped = _filesystem_error(
+                exc,
+                f"Unable to secure temporary output directory {workspace}",
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
+    return workspace
+
+
+def _create_temp_output(workspace: Path, container: str) -> Path:
+    try:
+        file_descriptor, raw_path = tempfile.mkstemp(
+            prefix=_TRANSIENT_OUTPUT_PREFIX,
+            suffix=f".{container}",
+            dir=str(workspace),
+        )
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to create temporary output in {workspace}"
         ) from exc
 
     temp_path = Path(raw_path)
@@ -480,11 +556,11 @@ def _create_temp_output(directory: Path, container: str) -> Path:
     return temp_path
 
 
-def _verify_temp_output(temp_path: Path, directory: Path) -> int:
-    if temp_path.parent != directory:
+def _verify_temp_output(temp_path: Path, workspace: Path) -> int:
+    if temp_path.parent != workspace:
         raise FFmpegError(
-            f"FFmpeg temporary output escaped the destination directory: "
-            f"{temp_path}"
+            f"FFmpeg temporary output escaped the operation temporary "
+            f"directory: {temp_path}"
         )
     if temp_path.is_symlink():
         raise FFmpegError(
@@ -550,17 +626,21 @@ def _publish_output(
         try:
             os.close(file_descriptor)
         except OSError as exc:
-            _unlink_best_effort(candidate)
-            raise _filesystem_error(
+            cleanup_errors = _remove_owned_file(candidate)
+            mapped = _filesystem_error(
                 exc, f"Unable to prepare output file {candidate}"
-            ) from exc
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
         try:
             os.replace(temp_path, candidate)
         except OSError as exc:
-            _unlink_best_effort(candidate)
-            raise _filesystem_error(
+            cleanup_errors = _remove_owned_file(candidate)
+            mapped = _filesystem_error(
                 exc, f"Unable to finalize processed output {candidate}"
-            ) from exc
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
         return candidate
 
     raise FilenameError(
@@ -935,7 +1015,13 @@ def _process_to_output(
                 duration_seconds=duration_seconds,
             ),
         )
-    temp_path = _create_temp_output(directory, container)
+    workspace = _create_temp_workspace(directory)
+    try:
+        temp_path = _create_temp_output(workspace, container)
+    except BaseException as exc:
+        cleanup_errors = _cleanup_temp_workspace(workspace)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
     try:
         arguments = [*_FFMPEG_BASE_ARGUMENTS]
         if progress_callback is not None:
@@ -950,7 +1036,7 @@ def _process_to_output(
             duration_seconds=duration_seconds,
             operation=operation,
         )
-        size = _verify_temp_output(temp_path, directory)
+        size = _verify_temp_output(temp_path, workspace)
         _validate_temp_output(
             temp_path=temp_path,
             container=container,
@@ -961,9 +1047,20 @@ def _process_to_output(
             selection=selection,
         )
         final_path = _publish_output(temp_path, directory, stem, container)
-    except BaseException:
-        _unlink_best_effort(temp_path)
+    except BaseException as exc:
+        cleanup_errors = _cleanup_temp_workspace(workspace)
+        _add_cleanup_notes(exc, cleanup_errors)
         raise
+
+    cleanup_errors = _cleanup_temp_workspace(workspace)
+    if cleanup_errors:
+        message = (
+            "Processed output was published, but temporary output "
+            "directory cleanup failed: "
+            f"{_cleanup_details(cleanup_errors)}"
+        )
+        raise FFmpegError(message) from cleanup_errors[0]
+
     return ProcessedMedia(
         path=final_path,
         container=container,
@@ -1013,13 +1110,13 @@ def merge_video_audio(
     used. If no selection is supplied, file extensions are used as a
     conservative fallback.
 
-    The output is written to a temporary file in the destination directory,
-    verified as a non-empty regular file, and validated with FFprobe as media
-    in the target container containing both video and audio, plus the selected
-    resolution and stream codec expectations when available, before it is
-    published under a new, collision-free name. Pre-existing files are never
-    overwritten, and temporary, unvalidated, or failed output artifacts are
-    removed.
+    The output is written inside an operation-private temporary directory in
+    the destination directory, verified as a non-empty regular file, and
+    validated with FFprobe as media in the target container containing both
+    video and audio, plus the selected resolution and stream codec
+    expectations when available, before it is published under a new,
+    collision-free name. Pre-existing files are never overwritten, and
+    temporary, unvalidated, or failed output artifacts are removed.
 
     Args:
         video_path: Path to the video input file.
@@ -1142,11 +1239,12 @@ def remux_media(
     """Remux a media file into another container without re-encoding.
 
     All streams from the source are copied with FFmpeg (``-c copy``). The
-    temporary output is validated with FFprobe to confirm that it is valid
-    media in the requested container and preserves the source video and audio
-    stream layout, duration, resolution, and codecs when reported, before it
-    is published under a collision-free name. Existing files are never
-    overwritten.
+    output is written inside an operation-private temporary directory in the
+    destination directory and validated with FFprobe to confirm that it is
+    valid media in the requested container and preserves the source video and
+    audio stream layout, duration, resolution, and codecs when reported,
+    before it is published under a collision-free name. Existing files are
+    never overwritten.
 
     Args:
         source_path: Path to the input media file.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import subprocess
 import unicodedata
 from dataclasses import FrozenInstanceError
@@ -21,6 +22,7 @@ from mediaforge.errors import (
     FFmpegExecutionError,
     FFmpegNotFoundError,
     FilenameError,
+    OutputValidationError,
     PermissionDeniedError,
 )
 from mediaforge.extraction import MediaMetadata
@@ -681,7 +683,8 @@ class TestMergeExecution:
             "-c",
             "copy",
         ]
-        assert temp_path.parent == output_dir.resolve()
+        assert temp_path.parent.parent == output_dir.resolve()
+        assert temp_path.parent.name.startswith(".mediaforge-")
         assert temp_path.name.startswith(".mediaforge-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
@@ -1658,7 +1661,8 @@ class TestRemuxMedia:
             "-c",
             "copy",
         ]
-        assert temp_path.parent == output_dir.resolve()
+        assert temp_path.parent.parent == output_dir.resolve()
+        assert temp_path.parent.name.startswith(".mediaforge-")
         assert temp_path.name.startswith(".mediaforge-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
@@ -2211,3 +2215,291 @@ class TestProcessDownload:
 
         with pytest.raises(FFmpegError, match="does not exist"):
             process_download(result)
+
+
+class TestFFmpegTemporaryOutputSecurity:
+    def test_temp_output_is_inside_private_directory(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        observed: list[tuple[Path, Path]] = []
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            workspace = temp_path.parent
+            observed.append((workspace, temp_path))
+            assert workspace != output_dir.resolve()
+            assert workspace.parent == output_dir.resolve()
+            assert workspace.name.startswith(".mediaforge-")
+            assert workspace.is_dir()
+            assert temp_path.name.startswith(".mediaforge-")
+            assert temp_path.suffix == ".mp4"
+            if os.name == "posix":
+                assert stat.S_IMODE(workspace.stat().st_mode) == 0o700
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert len(observed) == 1
+        workspace, temp_path = observed[0]
+        assert result.path == output_dir.resolve() / "Example Video.mp4"
+        assert result.path.read_bytes() == b"processed media bytes"
+        assert not workspace.exists()
+        assert not temp_path.exists()
+        assert list(output_dir.iterdir()) == [result.path]
+        assert not list(output_dir.glob(".mediaforge-*"))
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_public_symlink_cannot_redirect_ffmpeg_output(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        outside = tmp_path.resolve() / "outside-victim.bin"
+        outside.write_bytes(b"outside victim content")
+        user_file = output_dir / "user-notes.txt"
+        user_file.write_bytes(b"user content")
+        public_links: list[Path] = []
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            public_entry = output_dir / temp_path.name
+            if public_entry == temp_path:
+                temp_path.unlink()
+            try:
+                public_entry.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pytest.skip("Symbolic links are not supported")
+            public_links.append(public_entry)
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert outside.read_bytes() == b"outside victim content"
+        assert user_file.read_bytes() == b"user content"
+        assert result.path.read_bytes() == b"processed media bytes"
+        assert len(public_links) == 1
+        assert public_links[0].is_symlink()
+        assert set(output_dir.iterdir()) == {
+            result.path,
+            user_file,
+            public_links[0],
+        }
+        assert not [
+            entry
+            for entry in output_dir.iterdir()
+            if entry.name.startswith(".mediaforge-") and entry.is_dir()
+        ]
+
+    def test_validation_failure_cleans_private_workspace_without_publishing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        install_fake_ffmpeg(monkeypatch, content=b"invalid output")
+
+        def fail_validate(path: object, **kwargs: object) -> None:
+            raise OutputValidationError("rejected processed output")
+
+        monkeypatch.setattr(ffmpeg_module, "validate_media", fail_validate)
+
+        with pytest.raises(
+            OutputValidationError, match="rejected processed output"
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert keep.read_bytes() == b"keep me"
+        assert list(output_dir.iterdir()) == [keep]
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    @pytest.mark.parametrize("mode", ["failure", "timeout"])
+    def test_failure_and_timeout_preserve_unrelated_public_entries(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        mode: str,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            if mode == "timeout":
+                raise subprocess.TimeoutExpired(
+                    command, 1.0, output="", stderr="timed out"
+                )
+            Path(command[-1]).write_bytes(b"partial output")
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="ffmpeg failed"
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        with pytest.raises(FFmpegExecutionError):
+            merge_call(
+                video,
+                audio,
+                output_dir,
+                timeout=1.0 if mode == "timeout" else None,
+            )
+
+        assert keep.read_bytes() == b"keep me"
+        assert list(output_dir.iterdir()) == [keep]
+        assert not list(output_dir.glob(".mediaforge-*"))
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_cleanup_failure_preserves_original_exception_and_reports_note(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        install_fake_ffmpeg(
+            monkeypatch,
+            runner=completed_runner(
+                returncode=1,
+                stderr="processing failed",
+                content=b"partial output",
+            ),
+        )
+        cleanup_error = PermissionError(
+            errno.EACCES, "cleanup denied"
+        )
+
+        def fail_rmtree(*args: Any, **kwargs: Any) -> None:
+            raise cleanup_error
+
+        monkeypatch.setattr(
+            ffmpeg_module.shutil, "rmtree", fail_rmtree
+        )
+
+        with pytest.raises(
+            FFmpegExecutionError, match="processing failed"
+        ) as excinfo:
+            merge_call(video, audio, output_dir)
+
+        notes = getattr(excinfo.value, "__notes__", ())
+        assert any("cleanup" in note.lower() for note in notes)
+        assert any("cleanup denied" in note.lower() for note in notes)
+        entries = set(output_dir.iterdir())
+        assert keep in entries
+        workspace_dirs = [
+            entry
+            for entry in entries
+            if entry.name.startswith(".mediaforge-") and entry.is_dir()
+        ]
+        assert len(workspace_dirs) == 1
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_success_cleanup_failure_reports_error_and_keeps_output(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        install_fake_ffmpeg(
+            monkeypatch, content=b"processed media bytes"
+        )
+        cleanup_error = PermissionError(
+            errno.EACCES, "cleanup denied"
+        )
+
+        def fail_rmtree(*args: Any, **kwargs: Any) -> None:
+            raise cleanup_error
+
+        monkeypatch.setattr(
+            ffmpeg_module.shutil, "rmtree", fail_rmtree
+        )
+
+        with pytest.raises(FFmpegError, match="cleanup failed") as excinfo:
+            merge_call(video, audio, output_dir)
+
+        assert excinfo.value.__cause__ is cleanup_error
+        final = output_dir / "Example Video.mp4"
+        assert final.read_bytes() == b"processed media bytes"
+        entries = set(output_dir.iterdir())
+        assert final in entries
+        workspace_dirs = [
+            entry
+            for entry in entries
+            if entry.name.startswith(".mediaforge-") and entry.is_dir()
+        ]
+        assert len(workspace_dirs) == 1
+
+    @pytest.mark.parametrize(
+        ("error", "expected_type"),
+        [
+            (
+                OSError(errno.ENOSPC, "No space left on device"),
+                DiskSpaceError,
+            ),
+            (
+                PermissionError(errno.EACCES, "Permission denied"),
+                PermissionDeniedError,
+            ),
+            (OSError(errno.EINVAL, "invalid workspace"), FFmpegError),
+        ],
+    )
+    def test_temp_workspace_creation_failures_are_classified(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        def fail_mkdtemp(*args: Any, **kwargs: Any) -> Any:
+            raise error
+
+        monkeypatch.setattr(
+            ffmpeg_module.tempfile, "mkdtemp", fail_mkdtemp
+        )
+
+        with pytest.raises(
+            expected_type, match="Unable to create temporary output directory"
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+        assert list(output_dir.iterdir()) == []

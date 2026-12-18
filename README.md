@@ -315,10 +315,11 @@ parsers, and formatting helpers without writing output or depending on Rich.
   container requested from FFmpeg. MP4 is never faked for incompatible streams;
   only `mp4` and `mkv` outputs are supported, and unsupported containers raise
   `FFmpegError`.
-- FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside the
-  destination directory. Success requires exit code zero and a non-empty,
-  regular, non-symlink output inside that directory. Before publication,
-  FFprobe must confirm the actual target container and expected stream layout:
+- FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside an
+  operation-private temporary directory in the destination directory (mode
+  `0700` on POSIX). Success requires exit code zero and a non-empty, regular,
+  non-symlink output inside that directory. Before publication, FFprobe must
+  confirm the actual target container and expected stream layout:
   merged outputs require both video and audio, and remuxed outputs must
   preserve the source's playable video and audio stream counts. Merged outputs
   are additionally checked against the selected video resolution and stream
@@ -1150,11 +1151,14 @@ transcoding:
   FFmpeg, and FFmpeg failure prevents publication.
 - Existing files are never overwritten. Processed output names are sanitized
   and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
-- Temporary output lives inside the destination directory as
-  `.mediaforge-*.{mp4|mkv}` and is published only after FFprobe verifies its
-  actual container and expected stream layout. Failed, invalid, timed-out, or
-  interrupted operations clean up their temporary artifacts and preserve
-  original sources.
+- Temporary output lives inside an operation-private temporary directory in
+  the destination directory as `.mediaforge-*.{mp4|mkv}` and is published
+  only after FFprobe verifies its actual container and expected stream layout.
+  The private directory isolates temporary output from unrelated public
+  directory entries, so a symlink placed in the public output directory does
+  not redirect FFmpeg's output path. Failed, invalid, timed-out, or
+  interrupted operations clean up only their own temporary artifacts and
+  preserve original sources.
 
 ## FFmpeg and FFprobe requirements
 

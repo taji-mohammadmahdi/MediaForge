@@ -1677,7 +1677,8 @@ class TestFFmpegValidationIntegration:
         assert observed_exists == [True]
         assert len(workflow.validate_calls) == 1
         validated_path, kwargs = workflow.validate_calls[0]
-        assert validated_path.parent == output_dir.resolve()
+        assert validated_path.parent.parent == output_dir.resolve()
+        assert validated_path.parent.name.startswith(".mediaforge-")
         assert validated_path.name.startswith(".mediaforge-")
         assert validated_path.suffix == f".{expected_container}"
         assert validated_path != processed.path

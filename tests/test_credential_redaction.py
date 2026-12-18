@@ -16,6 +16,7 @@ import pytest
 from rich.console import Console
 
 from mediaforge import _network
+from mediaforge import _redact
 from mediaforge import _subprocess
 from mediaforge import downloader as downloader_module
 from mediaforge import extraction as extraction_module
@@ -235,6 +236,126 @@ class TestURLValidationAndProxyRedaction:
         message = str(excinfo.value)
         assert url in message
         assert "***" not in message
+
+    @pytest.mark.parametrize("scheme", ["rtmpt", "sftp", "rtsp", "mms"])
+    def test_unsupported_scheme_validation_redacts_userinfo(
+        self,
+        scheme: str,
+    ) -> None:
+        url = (
+            f"{scheme}://{USER_SECRET}:{PASS_SECRET}@example.com:8443"
+            f"/watch?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+        )
+        with pytest.raises(InvalidURLError) as excinfo:
+            extraction_module.validate_media_url(url)
+
+        message = str(excinfo.value)
+        assert_no_secrets(message)
+        assert scheme in message
+        assert "example.com:8443" in message
+        assert "***@example.com:8443" in message
+        assert "token=***" in message
+
+    def test_unsupported_scheme_malformed_forms_redact_credentials(
+        self,
+    ) -> None:
+        for url in (
+            (
+                f"rtmpt:/{USER_SECRET}:{PASS_SECRET}@example.com/watch"
+                f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+            ),
+            (
+                f"rtmpt:///{USER_SECRET}:{PASS_SECRET}@example.com/watch"
+                f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+            ),
+            (
+                f"rtmpt:// {USER_SECRET}:{PASS_SECRET}@example.com/watch"
+                f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+            ),
+        ):
+            with pytest.raises(InvalidURLError) as excinfo:
+                extraction_module.validate_media_url(url)
+            message = str(excinfo.value)
+            assert_no_secrets(message)
+            assert "example.com" in message
+            assert "token=***" in message
+
+    def test_unsupported_scheme_direct_redaction_handles_encodings_and_ipv6(
+        self,
+    ) -> None:
+        encoded_user = urllib.parse.quote(USER_SECRET, safe="")
+        encoded_pass = urllib.parse.quote(PASS_SECRET, safe="")
+        url = (
+            f"rtmpt://{encoded_user}:{encoded_pass}@[2001:db8::1]:8443/play"
+            f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+        )
+        redacted = _redact.redact_sensitive_text(url)
+
+        assert_no_secrets(redacted)
+        assert encoded_user not in redacted
+        assert encoded_pass not in redacted
+        assert "rtmpt://***@[2001:db8::1]:8443/play" in redacted
+        assert "token=***" in redacted
+        assert "access_token=***" in redacted
+
+        ipv4_redacted = _redact.redact_sensitive_text(
+            f"rtsp://{USER_SECRET}:{PASS_SECRET}@192.0.2.1:8554/stream"
+            f"?token={TOKEN_SECRET}"
+        )
+        assert_no_secrets(ipv4_redacted)
+        assert "rtsp://***@192.0.2.1:8554/stream" in ipv4_redacted
+        assert "token=***" in ipv4_redacted
+
+    def test_unsupported_scheme_proxy_validation_redacts_credentials(
+        self,
+    ) -> None:
+        proxy = (
+            f"rtmpt://{USER_SECRET}:{PROXY_SECRET}@proxy.example:8080"
+        )
+        with pytest.raises(ValueError) as excinfo:
+            extraction_module.validate_proxy_url(proxy)
+
+        message = str(excinfo.value)
+        assert_no_secrets(message)
+        assert "proxy.example:8080" in message
+        assert "***@proxy.example:8080" in message
+
+    def test_mixed_supported_and_unsupported_urls_in_diagnostic(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mixed = (
+            f"failed {SECRET_URL} and "
+            f"rtmpt://{USER_SECRET}:{PASS_SECRET}@other.example:8443/play"
+            f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+        )
+        _install_fake_ytdlp(
+            monkeypatch,
+            extraction_module,
+            error=RuntimeError(mixed),
+        )
+
+        with pytest.raises(Exception) as excinfo:
+            extraction_module.extract_media("https://example.com/ok")
+
+        text = str(excinfo.value)
+        assert_no_secrets(text)
+        assert "https://***@example.com" in text
+        assert "rtmpt://***@other.example:8443" in text
+        assert "token=***" in text
+
+    def test_non_url_text_is_not_corrupted(self) -> None:
+        text = (
+            "contact user@example.com; file C:/path/file; "
+            "note:/plain/value; token=S3TOKEN_c53e"
+        )
+        redacted = _redact.redact_sensitive_text(text)
+
+        assert "user@example.com" in redacted
+        assert "C:/path/file" in redacted
+        assert "note:/plain/value" in redacted
+        assert "token=***" in redacted
+        assert_no_secrets(redacted)
 
 
 class TestExtractionDownloadRedaction:

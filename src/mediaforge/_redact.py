@@ -76,14 +76,16 @@ _SENSITIVE_SUFFIXES = (
 _URL_SCHEMES = (
     r"https?|ftps?|rtmps?e?|rtmp_ffmpeg|wss?|socks(?:4a?|5h?)?|file|data"
 )
+_GENERIC_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*"
 _URL_RE = re.compile(
-    rf"(?i)\b(?:{_URL_SCHEMES}):[^\s<>\"'`]+"
+    rf"(?i)\b(?:(?:{_URL_SCHEMES}):[^\s<>\"'`]+"
+    rf"|{_GENERIC_SCHEME}:/+[^\s<>\"'`]+)"
 )
-_AUTHORITY_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+_AUTHORITY_URL_RE = re.compile(rf"(?i){_GENERIC_SCHEME}://")
 _ENCODED_URL_TOKEN_RE = re.compile(
-    r"(?i)\b(?:"
-    + _URL_SCHEMES
-    + r")(?:(?:%3A)|(?:(?:%25)+3A))"
+    r"(?i)\b"
+    + _GENERIC_SCHEME
+    + r"(?:(?:%3A)|(?:(?:%25)+3A))"
     r"(?:(?:%2F)|(?:(?:%25)+2F))"
     r"[A-Za-z0-9%._~:/?#\[\]@!$'()*+,;=-]+"
 )
@@ -98,7 +100,8 @@ _USERINFO_FALLBACK_RE = re.compile(
     r"(?i)(:/*)([^/?#\s]*@)([^/?#\s]*)"
 )
 _SCHEME_SPACE_USERINFO_RE = re.compile(
-    rf"(?i)\b((?:{_URL_SCHEMES}):/+)(\s+)([^\s/?#@]+@)"
+    rf"(?i)\b((?:(?:{_URL_SCHEMES}):/+|{_GENERIC_SCHEME}:/+))"
+    r"(\s+)([^\s/?#@]+@)"
     r"(?=[A-Za-z0-9\[\]._-])"
 )
 _TRAILING_PUNCTUATION = ".,;:!?"

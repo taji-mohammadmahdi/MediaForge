@@ -291,10 +291,11 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - Optional `min_bitrate` and `max_bitrate` bounds are in bits per second.
   Validation uses the reported container bitrate, falling back to a bitrate
   derived from actual file size and duration or to reported stream bitrates.
-- `expected_metadata` accepts `MediaMetadata` (including the extraction
-  module's source metadata) as a source of expected duration, dimensions, and
-  codecs when explicit arguments are omitted; explicit arguments take
-  precedence.
+- `expected_metadata` accepts validation `MediaMetadata`, extraction source
+  metadata, or a structurally compatible object (the `ExpectedMediaMetadata`
+  type alias) as a source of expected duration, dimensions, and codec values
+  when those attributes are available and explicit arguments are omitted.
+  Explicit arguments take precedence.
 - Missing/empty/symlink/non-regular files, malformed or inconsistent FFprobe
   JSON, container mismatches, missing/unexpected streams, duration/resolution/
   codec/bitrate mismatches, and media without playable streams raise

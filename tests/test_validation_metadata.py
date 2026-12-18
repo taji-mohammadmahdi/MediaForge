@@ -1197,9 +1197,7 @@ class TestExpectedMetadataValidation:
             height=1080,
         )
 
-        result = validate_media(
-            path, expected_metadata=source_metadata  # type: ignore[arg-type]
-        )
+        result = validate_media(path, expected_metadata=source_metadata)
 
         assert result.metadata.duration == 12.5
 
@@ -1208,9 +1206,7 @@ class TestExpectedMetadataValidation:
             duration=8.0,
         )
         with pytest.raises(OutputValidationError, match="duration mismatch"):
-            validate_media(
-                path, expected_metadata=wrong_duration  # type: ignore[arg-type]
-            )
+            validate_media(path, expected_metadata=wrong_duration)
 
     def test_explicit_arguments_override_expected_metadata(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path

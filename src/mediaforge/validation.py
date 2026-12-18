@@ -20,7 +20,7 @@ import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypeAlias
 
 from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
 from mediaforge._redact import (
@@ -44,6 +44,7 @@ from mediaforge.errors import (
 
 __all__ = [
     "DEFAULT_DURATION_TOLERANCE",
+    "ExpectedMediaMetadata",
     "MediaInspection",
     "MediaMetadata",
     "MediaStream",
@@ -526,6 +527,42 @@ class MediaMetadata:
 # model. Keeping it as an alias preserves existing imports and isinstance
 # checks while ``MediaMetadata`` is the documented metadata interface.
 MediaInspection = MediaMetadata
+
+
+class _HasDuration(Protocol):
+    """Structural contract for metadata providing an expected duration."""
+
+    @property
+    def duration(self) -> object: ...
+
+
+class _HasWidth(Protocol):
+    """Structural contract for metadata providing an expected width."""
+
+    @property
+    def width(self) -> object: ...
+
+
+class _HasHeight(Protocol):
+    """Structural contract for metadata providing an expected height."""
+
+    @property
+    def height(self) -> object: ...
+
+
+ExpectedMediaMetadata: TypeAlias = (
+    MediaMetadata
+    | _HasDuration
+    | _HasWidth
+    | _HasHeight
+)
+"""Accepted reference metadata for :func:`validate_media`.
+
+Validation metadata, extracted source metadata from
+:mod:`mediaforge.extraction`, and compatible objects exposing duration,
+width, and/or height attributes are accepted. Codec expectations are used
+when the supplied object also exposes ``video_codec`` or ``audio_codec``.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1588,7 +1625,7 @@ def validate_media(
     expected_audio_codec: str | None = None,
     min_bitrate: float | None = None,
     max_bitrate: float | None = None,
-    expected_metadata: MediaMetadata | None = None,
+    expected_metadata: ExpectedMediaMetadata | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
 ) -> ValidatedMedia:
@@ -1636,7 +1673,8 @@ def validate_media(
             expected duration, dimensions, and/or codec values when explicit
             arguments are omitted. Validation metadata, extracted source
             metadata, or any compatible object with those attributes is
-            accepted.
+            accepted; the public type alias is
+            :data:`ExpectedMediaMetadata`.
         ffprobe_executable: Optional FFprobe name or path.
         timeout: Optional positive FFprobe execution timeout in seconds.
 

@@ -1441,7 +1441,13 @@ class TestDownloaderValidationIntegration:
             downloader_probe.calls, expected_calls, result.paths
         ):
             container, expect_video, expect_audio, technical = expected
-            assert call["path"] == output_path
+            validation_path = call["path"]
+            assert validation_path.name == output_path.name
+            assert validation_path.parent.parent.parent == output_dir.resolve()
+            assert validation_path.parent.name.startswith("format-")
+            assert validation_path.parent.parent.name.startswith(
+                ".mediaforge-download-"
+            )
             assert call["existed"] is True
             expected_kwargs = {
                 "expected_container": container,

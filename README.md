@@ -145,6 +145,13 @@ component:
   stream is still required. On download or validation failure or interruption,
   artifacts created by the call are cleaned up; pre-existing files are
   preserved.
+- Each download operation uses its own temporary workspace inside the output
+  directory and publishes verified files with exclusive atomic creation.
+  Concurrent downloads in the same directory therefore isolate intermediate
+  files, cannot claim the same destination, preserve pre-existing files, and
+  clean up only their own artifacts. Final output names appear only after all
+  selected formats have been downloaded and validated; workspace cleanup
+  failures are reported without discarding already-published outputs.
 - Downloader, filesystem, disk-space, permission, format, network,
   authentication, FFprobe, and output-validation failures are mapped to the
   structured domain errors described above, preserving the original exception

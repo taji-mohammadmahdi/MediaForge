@@ -18,6 +18,7 @@ import re
 import shutil
 import socket
 import ssl
+import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -69,6 +70,7 @@ _MAX_FILENAME_ATTEMPTS = 1000
 _UNKNOWN_EXTENSION_RESERVE_BYTES = 16
 _SEPARATE_STEM_RESERVE_BYTES = 64
 _FORMAT_TOKEN_MAX_BYTES = 40
+_WORKSPACE_PREFIX = ".mediaforge-download-"
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -341,9 +343,12 @@ class DownloadResult:
 @dataclass(frozen=True, slots=True)
 class _DownloadPlan:
     format: MediaFormat
+    workspace: Path
     output_template: str
     expected_path: Path | None
     artifact_prefix: str
+    final_stem: str
+    extension: str | None
 
 
 class _SilentLogger:
@@ -371,6 +376,12 @@ def _entry_prefix_occupied(directory: Path, name: str) -> bool:
     folded_prefix = f"{folded_name}."
     try:
         for entry in directory.iterdir():
+            if (
+                entry.name.startswith(_WORKSPACE_PREFIX)
+                and entry.is_dir()
+                and not entry.is_symlink()
+            ):
+                continue
             folded_entry = unicodedata.normalize("NFC", entry.name).casefold()
             if folded_entry == folded_name or folded_entry.startswith(
                 folded_prefix
@@ -400,48 +411,29 @@ def _numbered_safe_stem(
     return f"{safe_stem}{numbering}"
 
 
-def _allocate_known_path(directory: Path, stem: str, extension: str) -> Path:
-    normalized_extension = normalize_extension(extension)
-    extension_suffix = f".{normalized_extension}" if normalized_extension else ""
-    max_stem_bytes = MAX_FILENAME_BYTES - len(extension_suffix.encode("utf-8"))
-    if max_stem_bytes <= 0:
-        raise FilenameError(
-            f"Extension {extension_suffix!r} leaves no room for a filename "
-            f"within {MAX_FILENAME_BYTES} bytes."
+def _create_download_workspace(directory: Path) -> Path:
+    try:
+        raw_path = tempfile.mkdtemp(
+            prefix=_WORKSPACE_PREFIX,
+            dir=str(directory),
         )
-    for index in range(_MAX_FILENAME_ATTEMPTS + 1):
-        safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
-        if safe_stem is None:
-            continue
-        filename = f"{safe_stem}{extension_suffix}"
-        candidate = directory / filename
-        if not os.path.lexists(candidate) and not _entry_prefix_occupied(
-            directory, filename
-        ):
-            return candidate
-
-    raise FilenameError(
-        f"Could not find a unique output filename for {stem!r} after "
-        f"{_MAX_FILENAME_ATTEMPTS} attempts."
-    )
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to create temporary download workspace in {directory}"
+        ) from exc
+    return Path(raw_path)
 
 
-def _allocate_unknown_extension_template(
-    directory: Path, stem: str
-) -> tuple[str, str]:
-    max_stem_bytes = MAX_FILENAME_BYTES - _UNKNOWN_EXTENSION_RESERVE_BYTES
-    for index in range(_MAX_FILENAME_ATTEMPTS + 1):
-        safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
-        if safe_stem is None:
-            continue
-        if not _entry_prefix_occupied(directory, safe_stem):
-            escaped_prefix = _escape_outtmpl(str(directory / safe_stem))
-            return f"{escaped_prefix}.%(ext)s", f"{safe_stem}."
-
-    raise FilenameError(
-        f"Could not find a unique output filename for {stem!r} after "
-        f"{_MAX_FILENAME_ATTEMPTS} attempts."
-    )
+def _create_plan_workspace(workspace: Path, index: int) -> Path:
+    plan_workspace = workspace / f"format-{index}"
+    try:
+        plan_workspace.mkdir()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc,
+            f"Unable to prepare temporary download workspace {plan_workspace}",
+        ) from exc
+    return plan_workspace
 
 
 def _base_stem(extraction: ExtractionResult, filename_stem: str | None) -> str:
@@ -481,7 +473,7 @@ def _stream_stem(base_stem: str, fmt: MediaFormat, *, separate: bool) -> str:
 def _build_download_plans(
     extraction: ExtractionResult,
     selection: FormatSelection,
-    directory: Path,
+    workspace: Path,
     filename_stem: str | None,
 ) -> tuple[_DownloadPlan, ...]:
     selected_formats = selection.formats
@@ -489,29 +481,55 @@ def _build_download_plans(
     base_stem = _base_stem(extraction, filename_stem)
     plans: list[_DownloadPlan] = []
 
-    for fmt in selected_formats:
+    for index, fmt in enumerate(selected_formats):
+        plan_workspace = _create_plan_workspace(workspace, index)
         stem = _stream_stem(base_stem, fmt, separate=separate)
         extension = fmt.ext.strip().lower() if fmt.ext else ""
         if extension:
-            expected_path = _allocate_known_path(directory, stem, extension)
+            normalized_extension = normalize_extension(extension)
+            suffix = f".{normalized_extension}" if normalized_extension else ""
+            max_stem_bytes = MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
+            if max_stem_bytes <= 0:
+                raise FilenameError(
+                    f"Extension {suffix!r} leaves no room for a filename "
+                    f"within {MAX_FILENAME_BYTES} bytes."
+                )
+            safe_stem = _numbered_safe_stem(stem, 0, max_stem_bytes)
+            if safe_stem is None:
+                raise FilenameError(
+                    f"Could not generate a safe filename for {stem!r}."
+                )
+            expected_path = plan_workspace / f"{safe_stem}{suffix}"
             plans.append(
                 _DownloadPlan(
                     format=fmt,
+                    workspace=plan_workspace,
                     output_template=_escape_outtmpl(str(expected_path)),
                     expected_path=expected_path,
                     artifact_prefix=expected_path.name,
+                    final_stem=stem,
+                    extension=normalized_extension,
                 )
             )
         else:
-            output_template, prefix = _allocate_unknown_extension_template(
-                directory, stem
+            max_stem_bytes = (
+                MAX_FILENAME_BYTES - _UNKNOWN_EXTENSION_RESERVE_BYTES
             )
+            safe_stem = _numbered_safe_stem(stem, 0, max_stem_bytes)
+            if safe_stem is None:
+                raise FilenameError(
+                    f"Could not generate a safe filename for {stem!r}."
+                )
+            escaped_prefix = _escape_outtmpl(str(plan_workspace / safe_stem))
             plans.append(
                 _DownloadPlan(
                     format=fmt,
-                    output_template=output_template,
+                    workspace=plan_workspace,
+                    output_template=f"{escaped_prefix}.%(ext)s",
                     expected_path=None,
-                    artifact_prefix=prefix,
+                    artifact_prefix=f"{safe_stem}.",
+                    final_stem=stem,
+                    extension=None,
                 )
             )
     return tuple(plans)
@@ -927,8 +945,8 @@ def _candidate_path_from_value(
 def _resolve_downloaded_path(
     info: Mapping[str, Any],
     plan: _DownloadPlan,
-    directory: Path,
 ) -> Path | None:
+    workspace = plan.workspace
     candidates: list[Path | None] = []
     requested = info.get("requested_downloads")
     if isinstance(requested, (list, tuple)):
@@ -937,10 +955,10 @@ def _resolve_downloaded_path(
                 continue
             for key in ("filepath", "_filename"):
                 candidates.append(
-                    _candidate_path_from_value(entry.get(key), directory)
+                    _candidate_path_from_value(entry.get(key), workspace)
                 )
     for key in ("filepath", "_filename"):
-        candidates.append(_candidate_path_from_value(info.get(key), directory))
+        candidates.append(_candidate_path_from_value(info.get(key), workspace))
     if plan.expected_path is not None:
         candidates.append(plan.expected_path)
 
@@ -952,14 +970,14 @@ def _resolve_downloaded_path(
         try:
             matches = [
                 entry
-                for entry in directory.iterdir()
+                for entry in workspace.iterdir()
                 if entry.name.startswith(plan.artifact_prefix)
                 and entry.is_file()
                 and not _is_partial_artifact_name(entry.name)
             ]
         except OSError as exc:
             raise _filesystem_error(
-                exc, f"Unable to inspect downloaded files in {directory}"
+                exc, f"Unable to inspect downloaded files in {workspace}"
             ) from exc
         if len(matches) == 1:
             return matches[0]
@@ -989,8 +1007,8 @@ def _has_partial_sidecars(path: Path) -> bool:
 def _verify_downloaded_file(
     path: Path | None,
     plan: _DownloadPlan,
-    directory: Path,
 ) -> DownloadedFile:
+    workspace = plan.workspace
     if path is None:
         raise InterruptedDownloadError(
             f"Download did not produce an output file for format "
@@ -1008,9 +1026,10 @@ def _verify_downloaded_file(
             exc, f"Unable to resolve downloaded file {path}"
         ) from exc
 
-    if resolved.parent != directory:
+    if resolved.parent != workspace:
         raise DownloadError(
-            f"Downloader wrote output outside the destination directory: {path}"
+            "Downloader wrote output outside the operation workspace: "
+            f"{path}"
         )
     if path.is_symlink() or not resolved.exists() or not resolved.is_file():
         raise InterruptedDownloadError(
@@ -1039,49 +1058,174 @@ def _verify_downloaded_file(
     )
 
 
-def _unlink_best_effort(path: Path) -> None:
+def _remove_owned_file(path: Path) -> list[OSError]:
     try:
-        if path.is_file() or path.is_symlink():
-            path.unlink(missing_ok=True)
-    except OSError:
+        path.unlink()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [exc]
+    return []
+
+
+def _remove_owned_placeholder(path: Path) -> list[OSError]:
+    return _remove_owned_file(path)
+
+
+def _cleanup_workspace(workspace: Path) -> list[OSError]:
+    errors: list[OSError] = []
+    try:
+        if workspace.is_symlink():
+            workspace.unlink()
+        elif workspace.exists():
+            shutil.rmtree(workspace)
+    except FileNotFoundError:
         pass
+    except OSError as exc:
+        errors.append(exc)
+    return errors
 
 
-def _remove_file_with_sidecars(path: Path, directory: Path) -> None:
-    if path.parent != directory:
-        return
-    _unlink_best_effort(path)
-    prefixes = (f"{path.name}.part", f"{path.name}.ytdl")
-    try:
-        for entry in directory.iterdir():
-            if entry.name.startswith(prefixes):
-                _unlink_best_effort(entry)
-    except OSError:
-        pass
+def _cleanup_error_text(error: BaseException) -> str:
+    return _clean_message(str(error)) or type(error).__name__
 
 
-def _remove_prefix_artifacts(directory: Path, prefix: str) -> None:
-    try:
-        entries = list(directory.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name.startswith(prefix):
-            _unlink_best_effort(entry)
+def _cleanup_note_text(error: BaseException) -> str:
+    return f"Cleanup failed: {_cleanup_error_text(error)}"
 
 
-def _cleanup_artifacts(
-    directory: Path,
-    plans: list[_DownloadPlan],
-    downloaded: list[DownloadedFile],
+def _add_cleanup_notes(
+    exc: BaseException, cleanup_errors: list[OSError]
 ) -> None:
-    for item in downloaded:
-        _remove_file_with_sidecars(item.path, directory)
-    for plan in plans:
-        if plan.expected_path is not None:
-            _remove_file_with_sidecars(plan.expected_path, directory)
-        else:
-            _remove_prefix_artifacts(directory, plan.artifact_prefix)
+    for cleanup_error in cleanup_errors:
+        try:
+            exc.add_note(_cleanup_note_text(cleanup_error))
+        except Exception:
+            pass
+
+
+def _cleanup_error_message(cleanup_errors: list[OSError]) -> str:
+    details = "; ".join(
+        _cleanup_error_text(error) for error in cleanup_errors
+    )
+    return f"temporary workspace cleanup failed ({details})"
+
+
+def _rollback_published(published: list[Path]) -> list[OSError]:
+    errors: list[OSError] = []
+    for path in reversed(published):
+        errors.extend(_remove_owned_file(path))
+    return errors
+
+
+def _reserve_destination_path(
+    directory: Path,
+    stem: str,
+    extension: str,
+    *,
+    unknown_extension: bool,
+) -> Path:
+    suffix = f".{extension}" if extension else ""
+    if unknown_extension:
+        reserve_bytes = max(
+            len(suffix.encode("utf-8")),
+            _UNKNOWN_EXTENSION_RESERVE_BYTES,
+        )
+    else:
+        reserve_bytes = len(suffix.encode("utf-8"))
+    max_stem_bytes = MAX_FILENAME_BYTES - reserve_bytes
+    if max_stem_bytes <= 0:
+        raise FilenameError(
+            f"Extension {suffix!r} leaves no room for a filename "
+            f"within {MAX_FILENAME_BYTES} bytes."
+        )
+    for index in range(_MAX_FILENAME_ATTEMPTS + 1):
+        safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
+        if safe_stem is None:
+            continue
+        filename = f"{safe_stem}{suffix}"
+        candidate = directory / filename
+        if unknown_extension:
+            if _entry_prefix_occupied(directory, safe_stem):
+                continue
+        elif os.path.lexists(candidate) or _entry_prefix_occupied(
+            directory, filename
+        ):
+            continue
+        try:
+            file_descriptor = os.open(
+                candidate,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o666,
+            )
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise _filesystem_error(
+                exc, f"Unable to reserve output file {candidate}"
+            ) from exc
+        try:
+            os.close(file_descriptor)
+        except OSError as exc:
+            cleanup_errors = _remove_owned_placeholder(candidate)
+            mapped = _filesystem_error(
+                exc, f"Unable to prepare output file {candidate}"
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
+        return candidate
+    raise FilenameError(
+        f"Could not find a unique output filename for {stem!r} after "
+        f"{_MAX_FILENAME_ATTEMPTS} attempts."
+    )
+
+
+def _publish_one_download(
+    downloaded: DownloadedFile,
+    plan: _DownloadPlan,
+    directory: Path,
+    published: list[Path],
+) -> DownloadedFile:
+    source = downloaded.path
+    if plan.extension is None:
+        extension = normalize_extension(source.suffix)
+        unknown_extension = True
+    else:
+        extension = plan.extension
+        unknown_extension = False
+    candidate = _reserve_destination_path(
+        directory,
+        plan.final_stem,
+        extension,
+        unknown_extension=unknown_extension,
+    )
+    try:
+        os.replace(source, candidate)
+    except OSError as exc:
+        cleanup_errors = _remove_owned_placeholder(candidate)
+        mapped = _filesystem_error(
+            exc, f"Unable to publish downloaded output {candidate}"
+        )
+        _add_cleanup_notes(mapped, cleanup_errors)
+        raise mapped from exc
+    published.append(candidate)
+    return DownloadedFile(
+        format=downloaded.format,
+        path=candidate,
+        size_bytes=downloaded.size_bytes,
+    )
+
+
+def _publish_downloads(
+    downloaded_files: list[DownloadedFile],
+    plans: tuple[_DownloadPlan, ...],
+    directory: Path,
+    published: list[Path],
+) -> list[DownloadedFile]:
+    return [
+        _publish_one_download(item, plan, directory, published)
+        for item, plan in zip(downloaded_files, plans, strict=True)
+    ]
 
 
 def _codec_expectation(codec: str | None) -> bool | None:
@@ -1182,15 +1326,28 @@ def download_media(
     :func:`mediaforge.ffmpeg.process_download` or use
     :func:`mediaforge.ffmpeg.merge_video_audio` to combine them losslessly.
 
-    Downloads are performed by yt-dlp with the exact selected format IDs, using
-    non-overwriting unique paths in ``output_dir``. Existing files and stale
-    partial-download sidecars are never overwritten. Every output is verified
-    both as a filesystem artifact and with FFprobe before the result is
-    returned; expected audio/video streams and any known format container are
-    checked against the actual media. If any stream fails, validation fails,
-    or an output is missing, empty, partial, or belongs to an unexpected
-    format, the operation raises a domain error and removes artifacts created
-    by this call.
+    Downloads are performed by yt-dlp with the exact selected format IDs in
+    a private temporary workspace inside ``output_dir``. Each operation's
+    workspace and per-format subworkspaces are unique, so concurrent
+    downloads in the same directory have isolated intermediate artifacts.
+    Selected formats are verified in that workspace and then published under
+    collision-free names using exclusive destination creation and atomic
+    replacement; pre-existing files and stale partial-download sidecars are
+    never overwritten, and final output paths are not created until all
+    selected formats have been downloaded and validated. Cleanup is scoped to
+    the operation's own workspace and published outputs, so one operation
+    cannot remove another operation's artifacts. Workspace cleanup failures
+    are reported without discarding already-published outputs, or attached as
+    exception notes when another failure is already being raised. yt-dlp
+    progress callbacks report temporary workspace paths; the returned
+    :class:`DownloadResult` paths are final published paths.
+
+    Every output is verified both as a filesystem artifact and with FFprobe
+    before the result is returned; expected audio/video streams and any known
+    format container are checked against the actual media. If any stream
+    fails, validation fails, or an output is missing, empty, partial, or
+    belongs to an unexpected format, the operation raises a domain error and
+    removes artifacts created by this call.
 
     Args:
         extraction: Extraction result containing metadata and formats.
@@ -1260,31 +1417,23 @@ def download_media(
 
     _prepare_output_directory(directory)
     _check_disk_space(directory, selection)
-    plans = _build_download_plans(
-        extraction,
-        selection,
-        directory,
-        validated_stem,
-    )
-
-    downloaded: list[DownloadedFile] = []
-    attempted_plans: list[_DownloadPlan] = []
+    workspace = _create_download_workspace(directory)
+    published: list[Path] = []
     try:
+        plans = _build_download_plans(
+            extraction,
+            selection,
+            workspace,
+            validated_stem,
+        )
+        downloaded: list[DownloadedFile] = []
         for plan in plans:
-            if _entry_prefix_occupied(directory, plan.artifact_prefix.rstrip(".")):
-                raise DownloadError(
-                    "Output path became occupied before download: "
-                    f"{plan.artifact_prefix}"
-                )
-            attempted_plans.append(plan)
             info = _execute_download(
                 url, plan, timeout, validated_hook, validated_callback
             )
             _validate_download_info(info, plan)
-            output_path = _resolve_downloaded_path(info, plan, directory)
-            downloaded_file = _verify_downloaded_file(
-                output_path, plan, directory
-            )
+            output_path = _resolve_downloaded_path(info, plan)
+            downloaded_file = _verify_downloaded_file(output_path, plan)
             downloaded.append(downloaded_file)
             expected_container = (
                 (plan.format.ext or "").strip().lower().lstrip(".") or None
@@ -1299,19 +1448,35 @@ def download_media(
                     extraction.metadata, plan.format
                 ),
             )
-    except KeyboardInterrupt:
-        _cleanup_artifacts(directory, attempted_plans, downloaded)
-        raise
-    except Exception as exc:
-        _cleanup_artifacts(directory, attempted_plans, downloaded)
+        final_files = _publish_downloads(
+            downloaded, plans, directory, published
+        )
+    except BaseException as exc:
+        cleanup_errors = _rollback_published(published)
+        cleanup_errors.extend(_cleanup_workspace(workspace))
+        _add_cleanup_notes(exc, cleanup_errors)
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
         if isinstance(exc, MediaForgeError):
             raise
-        raise _classify_download_error(exc, url) from exc
+        if isinstance(exc, Exception):
+            classified = _classify_download_error(exc, url)
+            _add_cleanup_notes(classified, cleanup_errors)
+            raise classified from exc
+        raise
+
+    cleanup_errors = _cleanup_workspace(workspace)
+    if cleanup_errors:
+        message = (
+            "Downloaded outputs were published, but "
+            f"{_cleanup_error_message(cleanup_errors)}"
+        )
+        raise DownloadError(message) from cleanup_errors[0]
 
     return DownloadResult(
         metadata=extraction.metadata,
         selection=selection,
         output_dir=directory,
-        files=tuple(downloaded),
+        files=tuple(final_files),
         completed=True,
     )

@@ -1169,7 +1169,13 @@ class TestRealProcessingReliability:
         assert error.returncode is None
         assert "timed out after 0.0001 seconds" in str(error)
         assert error.command is not None
-        assert Path(error.command[0]).stem == "ffmpeg"
+        # With a very small timeout and a progress callback, Windows timer
+        # granularity can let the short FFmpeg merge finish before the timer
+        # thread runs; output validation then times out instead.
+        timeout_tools = {"ffmpeg"}
+        if progress_callback:
+            timeout_tools.add("ffprobe")
+        assert Path(error.command[0]).stem in timeout_tools
         assert isinstance(error.__cause__, subprocess.TimeoutExpired)
         assert video.read_bytes() == video_bytes
         assert audio.read_bytes() == audio_bytes

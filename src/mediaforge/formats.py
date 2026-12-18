@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.errors import (
     FormatUnavailableError,
     InvalidFormatError,
@@ -114,6 +115,11 @@ class MediaFormat:
                 raise InvalidFormatError(
                     f"{field_name} must be a string or None"
                 )
+        note = self.format_note
+        if isinstance(note, str):
+            redacted_note = redact_sensitive_text(note)
+            if redacted_note != note:
+                object.__setattr__(self, "format_note", redacted_note)
 
         for field_name in (
             "width",

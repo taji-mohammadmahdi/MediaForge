@@ -26,6 +26,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_sensitive_text,
+)
 from mediaforge._subprocess import (
     BoundedTextBuffer,
     DEFAULT_DIAGNOSTIC_LIMIT,
@@ -338,7 +342,7 @@ def _clean_diagnostic(text: str) -> str:
         for line in cleaned.splitlines()
         if line.strip()
     ]
-    result = "\n".join(lines)
+    result = redact_sensitive_text("\n".join(lines))
     if len(result) > _DIAGNOSTIC_LIMIT:
         marker = "\n... [truncated] ...\n"
         available = _DIAGNOSTIC_LIMIT - len(marker)
@@ -382,6 +386,7 @@ def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
 
 
 def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
+    redact_exception_chain_in_place(exc)
     detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
     message = f"{context}: {detail}"
     kind = _os_error_kind(exc)
@@ -545,6 +550,7 @@ def _cleanup_temp_workspace(workspace: _TempWorkspace) -> list[OSError]:
 
 
 def _cleanup_error_text(error: BaseException) -> str:
+    redact_exception_chain_in_place(error)
     detail = _clean_diagnostic(str(error)) or type(error).__name__
     return " ".join(detail.split())
 
@@ -1051,6 +1057,7 @@ def _probe_processing_duration(
 def _translate_launch_error(
     exc: OSError, executable: Path, command: list[str]
 ) -> MediaForgeError:
+    redact_exception_chain_in_place(exc)
     if isinstance(exc, FileNotFoundError):
         return FFmpegNotFoundError(
             f"FFmpeg executable could not be started: {executable}"
@@ -1169,6 +1176,7 @@ def _run_ffmpeg_with_progress(
             output=stdout_text or None,
             stderr=stderr or None,
         )
+        redact_exception_chain_in_place(timeout_error)
         raise FFmpegExecutionError(
             message,
             command=command,
@@ -1216,6 +1224,7 @@ def _run_ffmpeg(
             stderr_limit=DEFAULT_DIAGNOSTIC_LIMIT,
         )
     except subprocess.TimeoutExpired as exc:
+        redact_exception_chain_in_place(exc)
         stderr = _coerce_text(exc.stderr)
         stdout = _coerce_text(exc.stdout)
         diagnostic = _clean_diagnostic(stderr or stdout)

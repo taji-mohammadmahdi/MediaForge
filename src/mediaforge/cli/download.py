@@ -7,6 +7,7 @@ import argparse
 from rich.console import Console
 from rich.markup import escape
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli._common import (
     EXIT_SUCCESS,
     format_size,
@@ -156,8 +157,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
 def _render_files(console: Console, download: DownloadResult) -> None:
     console.print("[bold]Downloaded files:[/bold]")
     for item in download.files:
+        display_path = redact_sensitive_text(str(item.path))
         console.print(
-            f"  {escape(str(item.path))} ({format_size(item.size_bytes)})"
+            f"  {escape(display_path)} ({format_size(item.size_bytes)})"
         )
 
 
@@ -172,17 +174,21 @@ def render_download_result(
     """Render the outcome of a download and any processing step."""
     title = extraction.metadata.title or extraction.metadata.id
     if title:
-        console.print(f"[bold]Title:[/bold] {escape(title)}")
+        console.print(
+            f"[bold]Title:[/bold] {escape(redact_sensitive_text(title))}"
+        )
     console.print(
-        f"[bold]Format:[/bold] {escape(download.selection.format_spec)}"
+        "[bold]Format:[/bold] "
+        f"{escape(redact_sensitive_text(download.selection.format_spec))}"
     )
     _render_files(console, download)
     if processed is not None:
         label = operation_label(processed.operation)
         console.print(
             f"[bold green]{label}:[/bold green] "
-            f"{escape(str(processed.path))} ({processed.operation}, "
-            f"{escape(processed.container or 'unknown')}, "
+            f"{escape(redact_sensitive_text(str(processed.path)))} "
+            f"({processed.operation}, "
+            f"{escape(redact_sensitive_text(processed.container or 'unknown'))}, "
             f"{format_size(processed.size_bytes)})"
         )
     elif download.needs_merge and process_skipped:

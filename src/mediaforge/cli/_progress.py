@@ -27,6 +27,7 @@ from rich.progress import (
 from rich.table import Column
 from rich.text import Text
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.formats import MediaFormat
 from mediaforge.progress import (
     DownloadProgress,
@@ -315,14 +316,14 @@ class TerminalProgress:
         if event.filename:
             name = os.path.basename(event.filename)
             if name:
-                return name
+                return redact_sensitive_text(name)
         return "media"
 
     def _download_view(
         self, event: DownloadProgress, label: str
     ) -> tuple[str, str, float, float, bool]:
         if event.status == "error":
-            message = event.message or ""
+            message = redact_sensitive_text(event.message or "")
             if message:
                 if len(message) > _ERROR_LIMIT:
                     message = message[: _ERROR_LIMIT - 3].rstrip() + "..."

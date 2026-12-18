@@ -15,6 +15,11 @@ from collections import deque
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_sensitive_text,
+)
+
 DEFAULT_DIAGNOSTIC_LIMIT = 64 * 1024
 """Maximum retained characters for diagnostics (head plus tail)."""
 
@@ -290,18 +295,35 @@ def run_bounded_subprocess(
         if isinstance(error, subprocess.TimeoutExpired):
             _append_stream_output(stdout_buffer, error.stdout)
             _append_stream_output(stderr_buffer, error.stderr)
-            error.output = stdout_buffer.get_text() or None
-            error.stderr = stderr_buffer.get_text() or None
+            bounded_stdout = stdout_buffer.get_text()
+            bounded_stderr = stderr_buffer.get_text()
+            error.output = (
+                redact_sensitive_text(bounded_stdout)
+                if bounded_stdout
+                else None
+            )
+            error.stderr = (
+                redact_sensitive_text(bounded_stderr)
+                if bounded_stderr
+                else None
+            )
+        redact_exception_chain_in_place(error)
         raise error
 
     assert completed is not None
     _append_stream_output(stdout_buffer, getattr(completed, "stdout", None))
     _append_stream_output(stderr_buffer, getattr(completed, "stderr", None))
+    redacted_command = [
+        redact_sensitive_text(argument)
+        if isinstance(argument, str)
+        else argument
+        for argument in command
+    ]
     result = subprocess.CompletedProcess(
-        list(command),
+        redacted_command,
         getattr(completed, "returncode", None),
         stdout=stdout_buffer.get_text(),
-        stderr=stderr_buffer.get_text(),
+        stderr=redact_sensitive_text(stderr_buffer.get_text()),
     )
     result.stdout_truncated = stdout_buffer.truncated  # type: ignore[attr-defined]
     result.stderr_truncated = stderr_buffer.truncated  # type: ignore[attr-defined]

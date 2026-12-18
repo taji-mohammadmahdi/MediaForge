@@ -19,6 +19,8 @@ from typing import IO, Any
 
 from rich.console import Console
 
+from mediaforge._redact import redact_sensitive_text
+
 __all__ = ["SafeArgumentParser", "SafeTextStream", "make_console", "write_safe"]
 
 
@@ -120,6 +122,6 @@ class SafeArgumentParser(argparse.ArgumentParser):
             if target is None:
                 return
             try:
-                write_safe(target, message)
+                write_safe(target, redact_sensitive_text(message))
             except (AttributeError, OSError):
                 pass

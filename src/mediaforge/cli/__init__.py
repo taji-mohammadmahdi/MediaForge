@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from rich.markup import escape
 
 from mediaforge import __version__
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli import download, info, process
 from mediaforge.cli._common import (
     EXIT_ERROR,
@@ -75,7 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return handler(args, console)
     except MediaForgeError as exc:
         error_console.print(
-            f"[bold red]Error:[/bold red] {escape(str(exc))}"
+            f"[bold red]Error:[/bold red] {escape(redact_sensitive_text(str(exc)))}"
         )
         return EXIT_ERROR
     except KeyboardInterrupt:

@@ -43,6 +43,11 @@ from yt_dlp.networking._urllib import (
 from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils.networking import select_proxy
 
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_proxy_url,
+    redact_sensitive_text,
+)
 from mediaforge.errors import InvalidURLError
 
 _HOSTNAME_MAX_LENGTH = 253
@@ -100,6 +105,20 @@ LOCAL_MEDIA_PROTOCOL_WHITELIST = "file,crypto,data"
 
 class RestrictedNetworkError(RequestError):
     """Raised when yt-dlp attempts to access a restricted network destination."""
+
+    def __init__(
+        self,
+        msg: str | None = None,
+        cause: Exception | str | None = None,
+        handler: Any = None,
+    ) -> None:
+        if isinstance(msg, str):
+            msg = redact_sensitive_text(msg)
+        if isinstance(cause, BaseException):
+            redact_exception_chain_in_place(cause)
+        elif isinstance(cause, str):
+            cause = redact_sensitive_text(cause)
+        super().__init__(msg=msg, cause=cause, handler=handler)
 
 
 def _normalize_hostname(hostname: str) -> str:
@@ -184,7 +203,10 @@ def _validate_public_hostname(
     error_type: type[Exception] = InvalidURLError,
 ) -> str:
     def fail(detail: str) -> Exception:
-        return error_type(f"Invalid or restricted media URL ({detail}): {url!r}")
+        safe_url = redact_sensitive_text(str(url))
+        return error_type(
+            f"Invalid or restricted media URL ({detail}): {safe_url!r}"
+        )
 
     if not hostname:
         raise fail("missing host")
@@ -210,6 +232,7 @@ def _validate_public_hostname(
 def _validate_http_url(url: object) -> str:
     if not isinstance(url, str):
         raise InvalidURLError("Media URL must be a string")
+    safe_url = redact_sensitive_text(url)
     candidate = url.strip()
     if not candidate:
         raise InvalidURLError("Media URL must not be empty")
@@ -217,26 +240,29 @@ def _validate_http_url(url: object) -> str:
         char.isspace() or ord(char) < 32 or ord(char) == 127
         for char in candidate
     ):
-        raise InvalidURLError(f"Invalid media URL: {url!r}")
+        raise InvalidURLError(f"Invalid media URL: {safe_url!r}")
     if "\\" in candidate:
-        raise InvalidURLError(f"Invalid media URL: {url!r}")
+        raise InvalidURLError(f"Invalid media URL: {safe_url!r}")
 
     try:
         parsed = urllib.parse.urlsplit(candidate)
         port = parsed.port
         hostname = parsed.hostname
     except ValueError as exc:
-        raise InvalidURLError(f"Invalid media URL: {url!r}") from exc
+        redact_exception_chain_in_place(exc)
+        raise InvalidURLError(f"Invalid media URL: {safe_url!r}") from exc
 
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         raise InvalidURLError(
-            f"Unsupported URL scheme in {url!r}; only http and https are supported"
+            f"Unsupported URL scheme in {safe_url!r}; only http and https are supported"
         )
     if not hostname:
-        raise InvalidURLError(f"Invalid media URL (missing host): {url!r}")
+        raise InvalidURLError(
+            f"Invalid media URL (missing host): {safe_url!r}"
+        )
     if port == 0:
-        raise InvalidURLError(f"Invalid media URL (port 0): {url!r}")
+        raise InvalidURLError(f"Invalid media URL (port 0): {safe_url!r}")
     _validate_public_hostname(hostname, candidate)
     return candidate
 
@@ -271,6 +297,7 @@ def validate_proxy_url(proxy: object) -> str | None:
         return None
     if not isinstance(proxy, str):
         raise TypeError("proxy must be a string or None")
+    safe_proxy = redact_proxy_url(proxy)
     candidate = proxy.strip()
     if not candidate:
         raise ValueError("proxy must be a non-empty string or None")
@@ -278,9 +305,9 @@ def validate_proxy_url(proxy: object) -> str | None:
         char.isspace() or ord(char) < 32 or ord(char) == 127
         for char in candidate
     ):
-        raise ValueError(f"Invalid proxy URL: {proxy!r}")
+        raise ValueError(f"Invalid proxy URL: {safe_proxy!r}")
     if "\\" in candidate:
-        raise ValueError(f"Invalid proxy URL: {proxy!r}")
+        raise ValueError(f"Invalid proxy URL: {safe_proxy!r}")
     parse_candidate = (
         candidate if "://" in candidate else f"http://{candidate}"
     )
@@ -289,18 +316,21 @@ def validate_proxy_url(proxy: object) -> str | None:
         port = parsed.port
         hostname = parsed.hostname
     except ValueError as exc:
-        raise ValueError(f"Invalid proxy URL: {proxy!r}") from exc
+        redact_exception_chain_in_place(exc)
+        raise ValueError(f"Invalid proxy URL: {safe_proxy!r}") from exc
     scheme = parsed.scheme.lower()
     if scheme not in _PROXY_SCHEMES:
         supported = ", ".join(sorted(_PROXY_SCHEMES))
         raise ValueError(
-            f"Unsupported proxy scheme in {proxy!r}; expected one of: "
+            f"Unsupported proxy scheme in {safe_proxy!r}; expected one of: "
             f"{supported}"
         )
     if not hostname:
-        raise ValueError(f"Invalid proxy URL (missing host): {proxy!r}")
+        raise ValueError(
+            f"Invalid proxy URL (missing host): {safe_proxy!r}"
+        )
     if port == 0:
-        raise ValueError(f"Invalid proxy URL (port 0): {proxy!r}")
+        raise ValueError(f"Invalid proxy URL (port 0): {safe_proxy!r}")
     return candidate
 
 
@@ -380,7 +410,9 @@ def resolve_and_validate_host(
 
 
 def _url_suffix(url: str | None) -> str:
-    return f" for {url!r}" if url else ""
+    if not url:
+        return ""
+    return f" for {redact_sensitive_text(url)!r}"
 
 
 def _proxy_endpoints(proxies: Mapping[str, str]) -> frozenset[tuple[str, int]]:
@@ -527,8 +559,10 @@ class _RestrictedRedirectHandler(_YtDlpRedirectHandler):
                 hostname = parsed.hostname
                 port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme.lower())
             except ValueError as exc:
+                redact_exception_chain_in_place(exc)
                 raise RestrictedNetworkError(
-                    f"Invalid redirect URL {resolved!r}: {exc}"
+                    f"Invalid redirect URL "
+                    f"{redact_sensitive_text(resolved)!r}: {exc}"
                 ) from exc
             if hostname:
                 resolve_and_validate_host(
@@ -584,8 +618,10 @@ class UrllibRH(_BaseUrllibRH):
                 hostname = parsed.hostname
                 port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme.lower())
             except ValueError as exc:
+                redact_exception_chain_in_place(exc)
                 raise RestrictedNetworkError(
-                    f"Invalid network URL {request.url!r}: {exc}"
+                    f"Invalid network URL "
+                    f"{redact_sensitive_text(request.url)!r}: {exc}"
                 ) from exc
             if hostname:
                 resolve_and_validate_host(
@@ -601,8 +637,10 @@ def _validate_download_url(url: Any) -> None:
     try:
         scheme = urllib.parse.urlsplit(candidate).scheme.lower()
     except ValueError as exc:
+        redact_exception_chain_in_place(exc)
         raise RestrictedNetworkError(
-            f"Invalid download URL {url!r}: {exc}"
+            f"Invalid download URL "
+            f"{redact_sensitive_text(candidate)!r}: {exc}"
         ) from exc
     if scheme:
         validate_transport_url(candidate, allow_data=True)
@@ -681,6 +719,7 @@ class SecureYoutubeDL(YoutubeDL):
                 info, params, to_stdout=(name == "-")
             )
         except Exception as exc:
+            redact_exception_chain_in_place(exc)
             raise RestrictedNetworkError(
                 f"Unable to select a verified downloader for "
                 f"{info.get('protocol')!r}: {exc}"
@@ -716,7 +755,8 @@ class SecureYoutubeDL(YoutubeDL):
                 for f in info.get("requested_formats", []) or [info]
             )
             self.write_debug(
-                f'Invoking {fd.FD_NAME} downloader on "{urls}"'
+                f'Invoking {fd.FD_NAME} downloader on '
+                f'"{redact_sensitive_text(urls)}"'
             )
         new_info = self._copy_infodict(info)
         if new_info.get("http_headers") is None:
@@ -724,6 +764,7 @@ class SecureYoutubeDL(YoutubeDL):
         try:
             return fd.download(name, new_info, subtitle)
         except Exception as exc:
+            redact_exception_chain_in_place(exc)
             if (
                 fd_cls in _HLS_WRAPPERS
                 and "m3u8 download detected but ffmpeg could not be found"

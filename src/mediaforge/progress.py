@@ -19,6 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from mediaforge._redact import redact_sensitive_text
+
 __all__ = [
     "DownloadProgress",
     "DownloadProgressCallback",
@@ -180,6 +182,10 @@ class DownloadProgress:
                 raise TypeError(
                     f"DownloadProgress {field_name} must be a string or None"
                 )
+            if value is not None:
+                redacted = redact_sensitive_text(value)
+                if redacted != value:
+                    object.__setattr__(self, field_name, redacted)
 
     @property
     def expected_total_bytes(self) -> int | None:

@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli._common import (
     EXIT_SUCCESS,
     format_duration,
@@ -60,7 +61,10 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _field(console: Console, label: str, value: object) -> None:
-    console.print(f"[bold]{label}:[/bold] {escape(str(value))}")
+    console.print(
+        f"[bold]{label}:[/bold] "
+        f"{escape(redact_sensitive_text(str(value)))}"
+    )
 
 
 def _format_type(fmt: MediaFormat) -> str:
@@ -120,7 +124,8 @@ def _render_metadata(console: Console, metadata: MediaMetadata) -> None:
     if metadata.upload_date is not None:
         _field(console, "Upload date", metadata.upload_date.isoformat())
     if metadata.description:
-        description = " ".join(metadata.description.split())
+        description = redact_sensitive_text(metadata.description)
+        description = " ".join(description.split())
         if len(description) > 200:
             description = description[:197].rstrip() + "..."
         _field(console, "Description", description)
@@ -147,14 +152,14 @@ def _render_formats(console: Console, formats: tuple[MediaFormat, ...]) -> None:
         table.add_column(column)
     for fmt in formats:
         table.add_row(
-            escape(fmt.format_id),
+            escape(redact_sensitive_text(fmt.format_id)),
             _format_type(fmt),
-            escape(_format_resolution(fmt)),
-            escape(_format_codec(fmt.vcodec)),
-            escape(_format_codec(fmt.acodec)),
+            escape(redact_sensitive_text(_format_resolution(fmt))),
+            escape(redact_sensitive_text(_format_codec(fmt.vcodec))),
+            escape(redact_sensitive_text(_format_codec(fmt.acodec))),
             _format_bitrate(fmt),
             format_size(fmt.estimated_size),
-            escape(fmt.ext or "-"),
+            escape(redact_sensitive_text(fmt.ext or "-")),
         )
     console.print(table)
 

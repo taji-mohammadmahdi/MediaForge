@@ -23,6 +23,10 @@ from pathlib import Path
 from typing import Any
 
 from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_sensitive_text,
+)
 from mediaforge._subprocess import (
     DEFAULT_DIAGNOSTIC_LIMIT,
     PROBE_STDOUT_LIMIT,
@@ -861,7 +865,7 @@ def _clean_diagnostic(text: str) -> str:
         for line in cleaned.splitlines()
         if line.strip()
     ]
-    result = "\n".join(lines)
+    result = redact_sensitive_text("\n".join(lines))
     if len(result) > _DIAGNOSTIC_LIMIT:
         marker = "\n... [truncated] ...\n"
         available = _DIAGNOSTIC_LIMIT - len(marker)
@@ -903,6 +907,7 @@ def _os_error_kind(exc: OSError) -> type[Exception] | None:
 
 
 def _filesystem_error(exc: OSError, context: str) -> Exception:
+    redact_exception_chain_in_place(exc)
     detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
     message = f"{context}: {detail}"
     kind = _os_error_kind(exc)
@@ -952,6 +957,7 @@ def _inspect_output_path(path: object) -> tuple[Path, int]:
             raise _filesystem_error(
                 exc, f"Unable to resolve output media path {candidate}"
             ) from exc
+        redact_exception_chain_in_place(exc)
         raise OutputValidationError(
             f"Unable to resolve output media path {candidate}: {exc}"
         ) from exc
@@ -1021,6 +1027,7 @@ def _run_ffprobe(
             stderr_limit=DEFAULT_DIAGNOSTIC_LIMIT,
         )
     except subprocess.TimeoutExpired as exc:
+        redact_exception_chain_in_place(exc)
         stderr = _coerce_text(getattr(exc, "stderr", None))
         stdout = _coerce_text(getattr(exc, "stdout", None))
         diagnostic = _clean_diagnostic(stderr or stdout)
@@ -1037,10 +1044,12 @@ def _run_ffprobe(
             stderr=stderr or None,
         ) from exc
     except FileNotFoundError as exc:
+        redact_exception_chain_in_place(exc)
         raise FFmpegNotFoundError(
             f"FFprobe executable could not be started: {executable}"
         ) from exc
     except PermissionError as exc:
+        redact_exception_chain_in_place(exc)
         raise PermissionDeniedError(
             f"Unable to execute FFprobe executable: {executable}"
         ) from exc
@@ -1205,6 +1214,7 @@ def _parse_probe_output(
     try:
         payload = json.loads(stdout)
     except (json.JSONDecodeError, ValueError) as exc:
+        redact_exception_chain_in_place(exc)
         raise InvalidMediaFormatError(
             f"FFprobe returned malformed JSON for {path}: {exc}"
         ) from exc

@@ -30,6 +30,10 @@ from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
 from mediaforge._network import SecureYoutubeDL as YoutubeDL
 from mediaforge._network import validate_proxy_url
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_sensitive_text,
+)
 from mediaforge.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
@@ -617,6 +621,7 @@ def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
 
 
 def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
+    redact_exception_chain_in_place(exc)
     detail = _clean_message(str(exc)) or type(exc).__name__
     message = f"{context}: {detail}"
     kind = _os_error_kind(exc)
@@ -807,7 +812,7 @@ def _clean_message(message: str) -> str:
     cleaned = " ".join(cleaned.split())
     if cleaned.upper().startswith("ERROR:"):
         cleaned = cleaned[len("ERROR:") :].strip()
-    return cleaned
+    return redact_sensitive_text(cleaned)
 
 
 def _collect_messages(chain: list[BaseException]) -> list[str]:
@@ -841,9 +846,11 @@ def _pattern_message(
 
 def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
     chain = list(_iter_exception_chain(exc))
+    redact_exception_chain_in_place(exc)
     messages = _collect_messages(chain)
     primary = messages[0] if messages else ""
     combined_analysis = _analysis_text(" ".join(messages))
+    safe_url = redact_sensitive_text(url)
 
     def item_message(item: BaseException, fallback: str) -> str:
         return _clean_message(str(item)) or fallback
@@ -851,21 +858,21 @@ def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
     for item in chain:
         if isinstance(item, DownloadCancelled):
             return InterruptedDownloadError(
-                item_message(item, f"Download of {url} was interrupted")
+                item_message(item, f"Download of {safe_url} was interrupted")
             )
         if isinstance(item, ContentTooShortError):
             return InterruptedDownloadError(
-                item_message(item, f"Download of {url} was incomplete")
+                item_message(item, f"Download of {safe_url} was incomplete")
             )
         if isinstance(item, OSError):
             kind = _os_error_kind(item)
             if kind is DiskSpaceError:
                 return DiskSpaceError(
-                    item_message(item, f"Insufficient disk space for {url}")
+                    item_message(item, f"Insufficient disk space for {safe_url}")
                 )
             if kind is PermissionDeniedError:
                 return PermissionDeniedError(
-                    item_message(item, f"Permission denied while downloading {url}")
+                    item_message(item, f"Permission denied while downloading {safe_url}")
                 )
         if isinstance(item, HTTPError):
             status = getattr(item, "status", None)
@@ -887,18 +894,18 @@ def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
             )
         if isinstance(item, TransportError):
             return NetworkError(
-                item_message(item, f"Network error while downloading {url}")
+                item_message(item, f"Network error while downloading {safe_url}")
             )
         if isinstance(item, RequestError):
             return NetworkError(
-                item_message(item, f"Network error while downloading {url}")
+                item_message(item, f"Network error while downloading {safe_url}")
             )
         if isinstance(
             item,
             (TimeoutError, ConnectionError, socket.gaierror, ssl.SSLError),
         ):
             return NetworkError(
-                item_message(item, f"Network error while downloading {url}")
+                item_message(item, f"Network error while downloading {safe_url}")
             )
 
     category_checks: tuple[
@@ -907,43 +914,43 @@ def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
         (
             _INTERRUPTED_PATTERNS,
             InterruptedDownloadError,
-            f"Download of {url} was interrupted",
+            f"Download of {safe_url} was interrupted",
         ),
-        (_DISK_PATTERNS, DiskSpaceError, f"Insufficient disk space for {url}"),
+        (_DISK_PATTERNS, DiskSpaceError, f"Insufficient disk space for {safe_url}"),
         (
             _PERMISSION_PATTERNS,
             PermissionDeniedError,
-            f"Permission denied while downloading {url}",
+            f"Permission denied while downloading {safe_url}",
         ),
         (
             _FORMAT_UNAVAILABLE_PATTERNS,
             FormatUnavailableError,
-            f"Selected format is unavailable for {url}",
+            f"Selected format is unavailable for {safe_url}",
         ),
         (
             _INVALID_URL_PATTERNS,
             InvalidURLError,
-            f"Invalid media URL: {url}",
+            f"Invalid media URL: {safe_url}",
         ),
         (
             _UNSUPPORTED_URL_PATTERNS,
             UnsupportedURLError,
-            f"Unsupported media URL: {url}",
+            f"Unsupported media URL: {safe_url}",
         ),
         (
             _AUTH_PATTERNS,
             AuthenticationRequiredError,
-            f"Authentication required to download {url}",
+            f"Authentication required to download {safe_url}",
         ),
         (
             _MEDIA_UNAVAILABLE_PATTERNS,
             MediaUnavailableError,
-            f"Media is unavailable at {url}",
+            f"Media is unavailable at {safe_url}",
         ),
         (
             _NETWORK_PATTERNS,
             NetworkError,
-            f"Network error while downloading {url}",
+            f"Network error while downloading {safe_url}",
         ),
     )
     for patterns, error_type, default in category_checks:
@@ -953,7 +960,7 @@ def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
 
     if primary:
         return DownloadError(f"Media download failed: {primary}")
-    return DownloadError(f"Media download failed for {url}")
+    return DownloadError(f"Media download failed for {safe_url}")
 
 
 def _execute_download(
@@ -1175,6 +1182,7 @@ def _cleanup_workspace(workspace: Path) -> list[OSError]:
 
 
 def _cleanup_error_text(error: BaseException) -> str:
+    redact_exception_chain_in_place(error)
     return _clean_message(str(error)) or type(error).__name__
 
 
@@ -1383,7 +1391,12 @@ def _validate_download_call(
     directory = _validate_path_arg(output_dir)
     timeout = validate_socket_timeout(socket_timeout)
     validated_proxy = validate_proxy_url(proxy)
-    url = validate_media_url(extraction.metadata.source_url)
+    source_url = getattr(
+        extraction.metadata,
+        "_raw_source_url",
+        extraction.metadata.source_url,
+    )
+    url = validate_media_url(source_url)
     _validate_selection_against_extraction(extraction, selection)
     return (
         url,

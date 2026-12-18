@@ -13,7 +13,7 @@ import re
 import socket
 import ssl
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
@@ -26,6 +26,10 @@ from yt_dlp.utils import (
 
 from mediaforge._network import SecureYoutubeDL as YoutubeDL
 from mediaforge._network import validate_proxy_url, validate_public_url
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_sensitive_text,
+)
 from mediaforge.errors import (
     AuthenticationRequiredError,
     ExtractionError,
@@ -230,12 +234,22 @@ class MediaMetadata:
     fps: float | None = None
     view_count: int | None = None
     upload_date: date | None = None
+    _raw_source_url: str = field(
+        init=False,
+        repr=False,
+        compare=False,
+        default="",
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_url, str):
             raise InvalidURLError(
                 "Media URL must be a string"
             )
+        object.__setattr__(self, "_raw_source_url", self.source_url)
+        redacted_source_url = redact_sensitive_text(self.source_url)
+        if redacted_source_url != self.source_url:
+            object.__setattr__(self, "source_url", redacted_source_url)
 
         for field_name in (
             "webpage_url",
@@ -256,6 +270,10 @@ class MediaMetadata:
             normalized = cleaned or None
             if normalized != value:
                 object.__setattr__(self, field_name, normalized)
+            if normalized is not None:
+                redacted = redact_sensitive_text(normalized)
+                if redacted != normalized:
+                    object.__setattr__(self, field_name, redacted)
 
         duration = _validate_optional_field_float(
             self.duration, "duration"
@@ -605,7 +623,7 @@ def _clean_message(message: str) -> str:
     cleaned = " ".join(cleaned.split())
     if cleaned.upper().startswith("ERROR:"):
         cleaned = cleaned[len("ERROR:") :].strip()
-    return cleaned
+    return redact_sensitive_text(cleaned)
 
 
 def _collect_messages(chain: list[BaseException]) -> list[str]:
@@ -630,9 +648,11 @@ def _classify_extraction_error(
     exc: BaseException, url: str
 ) -> ExtractionError:
     chain = list(_iter_exception_chain(exc))
+    redact_exception_chain_in_place(exc)
     messages = _collect_messages(chain)
     primary = messages[0] if messages else ""
     analysis = _analysis_text(messages)
+    safe_url = redact_sensitive_text(url)
 
     def item_message(item: BaseException, default: str) -> str:
         cleaned = _clean_message(str(item))
@@ -641,17 +661,17 @@ def _classify_extraction_error(
     for item in chain:
         if isinstance(item, UnsupportedError):
             return UnsupportedURLError(
-                item_message(item, f"Unsupported media URL: {url}")
+                item_message(item, f"Unsupported media URL: {safe_url}")
             )
         if isinstance(item, GeoRestrictedError):
             return MediaUnavailableError(
                 item_message(
-                    item, f"Media is not available in this region: {url}"
+                    item, f"Media is not available in this region: {safe_url}"
                 )
             )
         if isinstance(item, UserNotLive):
             return MediaUnavailableError(
-                item_message(item, f"Media is not currently live: {url}")
+                item_message(item, f"Media is not currently live: {safe_url}")
             )
         if isinstance(item, HTTPError):
             status = getattr(item, "status", None)
@@ -675,13 +695,13 @@ def _classify_extraction_error(
         if isinstance(item, TransportError):
             return NetworkError(
                 item_message(
-                    item, f"Network error while extracting media from {url}"
+                    item, f"Network error while extracting media from {safe_url}"
                 )
             )
         if isinstance(item, RequestError):
             return NetworkError(
                 item_message(
-                    item, f"Network error while extracting media from {url}"
+                    item, f"Network error while extracting media from {safe_url}"
                 )
             )
         if isinstance(
@@ -690,37 +710,37 @@ def _classify_extraction_error(
         ):
             return NetworkError(
                 item_message(
-                    item, f"Network error while extracting media from {url}"
+                    item, f"Network error while extracting media from {safe_url}"
                 )
             )
 
     if any(pattern in analysis for pattern in _INVALID_URL_PATTERNS):
-        return InvalidURLError(primary or f"Invalid media URL: {url}")
+        return InvalidURLError(primary or f"Invalid media URL: {safe_url}")
 
     if any(pattern in analysis for pattern in _UNSUPPORTED_URL_PATTERNS):
         return UnsupportedURLError(
-            primary or f"Unsupported media URL: {url}"
+            primary or f"Unsupported media URL: {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _AUTH_PATTERNS):
         return AuthenticationRequiredError(
             primary
-            or f"Authentication or access permission is required for {url}"
+            or f"Authentication or access permission is required for {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _UNAVAILABLE_PATTERNS):
         return MediaUnavailableError(
-            primary or f"Media is unavailable at {url}"
+            primary or f"Media is unavailable at {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _NETWORK_PATTERNS):
         return NetworkError(
-            primary or f"Network error while extracting media from {url}"
+            primary or f"Network error while extracting media from {safe_url}"
         )
 
     if primary:
         return ExtractionError(f"Media extraction failed: {primary}")
-    return ExtractionError(f"Media extraction failed for {url}")
+    return ExtractionError(f"Media extraction failed for {safe_url}")
 
 
 def extract_media(

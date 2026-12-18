@@ -51,6 +51,14 @@ for user-facing handling or catch specific subclasses:
   `InvalidMediaFormatError`
 - `FilenameError`, `ConfigurationError`, `DiskSpaceError`,
   `PermissionDeniedError`
+- Sensitive URL credentials, proxy credentials, tokens, API keys, passwords,
+  signatures, session/JWT values, and sensitive nested/encoded URL material
+  are redacted with `***` in domain exception messages and attributes,
+  FFmpeg command/stderr diagnostics, progress events, and CLI output.
+  Scheme, host, port, path, non-sensitive query parameters, error category,
+  and truncation context are preserved. Redaction is idempotent and applies
+  to exception chains in place without changing exception types or cause
+  identities.
 
 ### Filename management (`mediaforge.filenames`)
 
@@ -119,12 +127,14 @@ component:
 - `MediaMetadata` — source and canonical webpage URLs, ID, title, description,
   uploader/channel, extractor, duration, dimensions, FPS, view count, and
   parsed upload date. Missing or invalid optional values are represented as
-  `None` rather than fabricated.
+  `None` rather than fabricated. Displayed string fields are redacted; the
+  original source URL is retained privately for download and validation so
+  credentialed URLs continue to function while diagnostics stay clean.
 - yt-dlp failures are classified into structured domain errors, including
   invalid or unsupported URLs, authentication/access restrictions (including
   DRM and private content), unavailable/removed/geo-restricted/not-live media,
-  and network/HTTP failures. Exception chains are inspected while preserving
-  the original cause.
+  and network/HTTP failures. Exception chains are inspected and redacted in
+  place while preserving the original cause identity and exception types.
 
 ### Media download engine (`mediaforge.downloader`)
 
@@ -299,7 +309,9 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - FFprobe stdout and stderr are drained concurrently and retained in bounded
   memory. Diagnostics keep a head/tail slice with an explicit truncation
   marker when they exceed 64 KiB, and stdout JSON larger than 8 MiB raises
-  `InvalidMediaFormatError` instead of being retained without limit.
+  `InvalidMediaFormatError` instead of being retained without limit. Retained
+  stderr diagnostics are redacted before truncation; FFprobe JSON stdout
+  remains unmodified for parsing.
 
 ### FFmpeg media processing (`mediaforge.ffmpeg`)
 
@@ -1337,6 +1349,17 @@ no duration, processing continues and progress is shown without a percentage.
   external-process downloader (RTMP/RTMPE, live HLS, WebSocket fragments, or
   HLS fallback to FFmpeg) are rejected before an external process is spawned.
   Use a native HTTP/HLS/DASH format instead.
+- **Redacted credentials in errors or output** — sensitive URL userinfo,
+  sensitive query/fragment parameters, explicit proxy credentials, and
+  standalone credential assignments are replaced with `***` in exceptions,
+  FFmpeg/FFprobe diagnostics, progress events, and CLI output while hosts,
+  paths, error categories, and non-sensitive parameters remain visible.
+  Redaction applies to URLs and assignments in diagnostic text, not to
+  arbitrary secret-looking words without URL or credential context. Raw
+  yt-dlp `progress_hook` payloads, FFprobe JSON stdout, functional
+  filesystem paths, and the private `MediaMetadata._raw_source_url` field
+  remain unredacted for compatibility; avoid logging them directly if they
+  may contain secrets.
 - **Permission or disk space errors** — ensure the output directory is writable
   and has enough free space for the estimated media size.
 
@@ -1358,6 +1381,7 @@ MediaForge/
 │       ├── __init__.py
 │       ├── __main__.py
 │       ├── _network.py
+│       ├── _redact.py
 │       ├── cli/
 │       │   ├── __init__.py
 │       │   ├── _common.py
@@ -1378,6 +1402,7 @@ MediaForge/
     ├── test_cli.py
     ├── test_cli_integration.py
     ├── test_cli_progress.py
+    ├── test_credential_redaction.py
     ├── test_downloader.py
     ├── test_end_to_end.py
     ├── test_errors.py

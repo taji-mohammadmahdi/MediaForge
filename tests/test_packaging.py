@@ -347,9 +347,14 @@ class TestPackagingConfiguration:
             "python -m twine check dist/*",
             "MEDIAFORGE_PACKAGING_TESTS=1",
             "MEDIAFORGE_NETWORK_TESTS=1",
-            "No license has been selected",
         ):
             assert required in readme, required
+        assert "MIT License" in readme
+        assert "[MIT License](LICENSE)" in readme
+        assert "[LICENSE](LICENSE)" in readme
+        assert "No license has been selected" not in readme
+        assert "all rights reserved" not in readme.lower()
+        assert (ROOT / "LICENSE").is_file()
 
 
 def packaging_integration_test(function):

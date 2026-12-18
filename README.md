@@ -1460,8 +1460,5 @@ tooling is available.
 
 ## License
 
-MediaForge is licensed under the [MIT License](LICENSE).
-
-The earlier release prerequisite "No license has been selected" is now
-resolved: version 0.1.0 adopts the MIT License. See [LICENSE](LICENSE) for the
-full license text.
+MediaForge is licensed under the [MIT License](LICENSE). See [LICENSE](LICENSE)
+for the full license text.

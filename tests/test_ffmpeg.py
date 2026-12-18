@@ -1867,15 +1867,16 @@ class TestRemuxMedia:
 
 class TestProcessedMedia:
     def test_is_frozen_slots_dataclass(self) -> None:
+        root = Path.cwd()
         processed = ProcessedMedia(
-            path=Path("/tmp/out.mp4"),
+            path=root / "out.mp4",
             container="mp4",
             size_bytes=12,
             operation="merge",
-            source_paths=(Path("/tmp/video.mp4"),),
+            source_paths=(root / "video.mp4",),
         )
 
-        assert processed.path == Path("/tmp/out.mp4")
+        assert processed.path == root / "out.mp4"
         assert not hasattr(processed, "__dict__")
         with pytest.raises(FrozenInstanceError):
             processed.size_bytes = 13  # type: ignore[misc]

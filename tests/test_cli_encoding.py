@@ -342,7 +342,10 @@ class TestStrictNonUTF8Streams:
         version_output = stream_text(
             streams.out_stream, streams.out_raw
         )
-        assert version_output == f"mediaforge {__version__}\n"
+        assert version_output in (
+            f"mediaforge {__version__}\n",
+            f"mediaforge {__version__}\r\n",
+        )
 
         streams = install_text_streams(
             monkeypatch,

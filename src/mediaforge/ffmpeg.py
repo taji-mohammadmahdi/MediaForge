@@ -49,6 +49,7 @@ from mediaforge._subprocess import (
     drain_text_stream,
     iter_bounded_lines,
     run_bounded_subprocess,
+    terminate_process_tree,
 )
 from mediaforge.downloader import DownloadResult
 from mediaforge.errors import (
@@ -964,10 +965,7 @@ def _translate_launch_error(
 
 
 def _kill_process_quietly(process: subprocess.Popen[str]) -> None:
-    try:
-        process.kill()
-    except OSError:
-        pass
+    terminate_process_tree(process)
 
 
 def _run_ffmpeg_with_progress(

@@ -13,12 +13,14 @@ forward normalized progress snapshots through an optional callback.
 from __future__ import annotations
 
 import errno
+import gc
 import os
 import re
 import shutil
 import socket
 import ssl
 import tempfile
+import traceback
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -604,7 +606,10 @@ def _validate_selection_against_extraction(
 
 def _resolve_path(path: Path, context: str) -> Path:
     try:
-        return path.resolve()
+        try:
+            return path.resolve(strict=True)
+        except FileNotFoundError:
+            return path.resolve()
     except OSError as exc:
         if getattr(exc, "errno", None) == getattr(errno, "ELOOP", -1):
             detail = _clean_message(str(exc)) or "symbolic link loop"
@@ -843,6 +848,16 @@ def _execute_download(
         raise
     except Exception as exc:
         raise _classify_download_error(exc, url) from exc
+
+
+def _release_exception_frames(exc: BaseException) -> None:
+    for item in _iter_exception_chain(exc):
+        if item.__traceback__ is not None:
+            try:
+                traceback.clear_frames(item.__traceback__)
+            except Exception:
+                pass
+    gc.collect()
 
 
 def _validate_download_info(info: Any, plan: _DownloadPlan) -> None:
@@ -1388,6 +1403,8 @@ def download_media(
             downloaded, plans, directory, published
         )
     except BaseException as exc:
+        if os.name == "nt":
+            _release_exception_frames(exc)
         cleanup_errors = _rollback_published(published)
         cleanup_errors.extend(_cleanup_workspace(workspace))
         _add_cleanup_notes(exc, cleanup_errors)

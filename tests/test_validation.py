@@ -1083,7 +1083,7 @@ class TestValidateMedia:
     def test_public_models_are_frozen_slots_dataclasses(self) -> None:
         stream = MediaStream(index=0, codec_type="video")
         inspection = MediaInspection(
-            path=Path("/tmp/movie.mp4"),
+            path=Path.cwd() / "movie.mp4",
             format_name="mp4",
             format_long_name=None,
             container="mp4",

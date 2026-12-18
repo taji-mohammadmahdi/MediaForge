@@ -154,27 +154,19 @@ def parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Add
     return ipaddress.IPv4Address(packed)
 
 
-def is_restricted_address(
+def _is_restricted_address(
     address: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> bool:
-    """Return True when an address is not a suitable public web destination."""
     if isinstance(address, ipaddress.IPv6Address):
         mapped = address.ipv4_mapped
-        if mapped is not None and is_restricted_address(mapped):
+        if mapped is not None:
+            return _is_restricted_address(mapped)
+        if address.sixtofour is not None:
             return True
-        six_to_four = address.sixtofour
-        if six_to_four is not None and is_restricted_address(six_to_four):
-            return True
-        teredo = address.teredo
-        if teredo is not None and (
-            is_restricted_address(teredo[0])
-            or is_restricted_address(teredo[1])
-        ):
+        if address.teredo is not None:
             return True
         if address in _NAT64_NETWORK:
-            embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-            if is_restricted_address(embedded):
-                return True
+            return True
     return (
         address.is_multicast
         or address.is_private
@@ -193,6 +185,13 @@ def is_restricted_address(
             and any(address in network for network in _SPECIAL_RESTRICTED_IPV6)
         )
     )
+
+
+def is_restricted_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """Return True when an address is not a suitable public web destination."""
+    return _is_restricted_address(address)
 
 
 def _validate_public_hostname(

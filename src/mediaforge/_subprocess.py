@@ -35,6 +35,7 @@ LOCAL_MEDIA_PROTOCOL_WHITELIST = "file,crypto,data"
 
 _READ_CHUNK_CHARS = 4096
 _READER_JOIN_TIMEOUT = 5.0
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
 
 class BoundedTextBuffer:
@@ -181,6 +182,60 @@ def _append_stream_output(
         buffer.append(text)
 
 
+def terminate_process_tree(process: subprocess.Popen[Any]) -> None:
+    """Force-terminate a process and its descendants best-effort."""
+    if os.name == "nt":
+        try:
+            completed = _ORIGINAL_SUBPROCESS_RUN(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
+            )
+            if completed.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _run_windows_bounded_process(
+    command: Sequence[str],
+    stdout_write: Any,
+    stderr_write: Any,
+    timeout: float | None,
+) -> subprocess.CompletedProcess[str]:
+    process = subprocess.Popen(
+        list(command),
+        stdout=stdout_write,
+        stderr=stderr_write,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        terminate_process_tree(process)
+        try:
+            process.wait(timeout=5.0)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        raise subprocess.TimeoutExpired(list(command), timeout)
+    except BaseException:
+        terminate_process_tree(process)
+        try:
+            process.wait(timeout=5.0)
+        except Exception:
+            pass
+        raise
+    return subprocess.CompletedProcess(list(command), returncode)
+
+
 def run_bounded_subprocess(
     command: Sequence[str],
     *,
@@ -262,16 +317,24 @@ def run_bounded_subprocess(
         started.append(stdout_thread)
         stderr_thread.start()
         started.append(stderr_thread)
-        completed = subprocess.run(
-            list(command),
-            stdout=stdout_write,
-            stderr=stderr_write,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
+        if os.name == "nt" and subprocess.run is _ORIGINAL_SUBPROCESS_RUN:
+            completed = _run_windows_bounded_process(
+                command,
+                stdout_write,
+                stderr_write,
+                timeout,
+            )
+        else:
+            completed = subprocess.run(
+                list(command),
+                stdout=stdout_write,
+                stderr=stderr_write,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
     except BaseException as exc:
         error = exc
     finally:

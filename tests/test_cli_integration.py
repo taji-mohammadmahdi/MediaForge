@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +9,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from ._integration_helpers import (
+    FFMPEG_PATH,
+    FFPROBE_PATH,
+    available_encoders,
+    copy_fixture,
+    require_tool,
+    run_real_ffmpeg,
+)
 from mediaforge import downloader as downloader_module
 from mediaforge.cli import download as download_command
 from mediaforge.cli import main
@@ -18,67 +24,11 @@ from mediaforge.extraction import ExtractionResult, MediaMetadata
 from mediaforge.formats import MediaFormat
 from mediaforge.validation import inspect_media
 
-FFMPEG_PATH = shutil.which("ffmpeg")
-FFPROBE_PATH = shutil.which("ffprobe")
 VALID_URL = "https://example.com/watch?v=abc123"
 requires_real_ffmpeg = pytest.mark.skipif(
     FFMPEG_PATH is None or FFPROBE_PATH is None,
     reason="FFmpeg and FFprobe are required for real CLI integration tests",
 )
-
-
-def require_tool(path: str | None, name: str) -> str:
-    if path is None:
-        pytest.skip(f"{name} executable is not available")
-    return path
-
-
-def run_real_ffmpeg(arguments: list[str]) -> None:
-    executable = require_tool(FFMPEG_PATH, "ffmpeg")
-    completed = subprocess.run(
-        [
-            executable,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-y",
-            *arguments,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
-
-
-def available_encoders(executable: str) -> set[str]:
-    completed = subprocess.run(
-        [executable, "-hide_banner", "-encoders"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    )
-    names: set[str] = set()
-    for line in completed.stdout.splitlines():
-        parts = line.split()
-        if (
-            len(parts) >= 2
-            and len(parts[0]) == 6
-            and parts[0][0] in "VAS"
-        ):
-            names.add(parts[1])
-    return names
-
-
-def copy_fixture(source: Path, destination: Path) -> Path:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-    return destination.resolve()
 
 
 @pytest.fixture(scope="module")

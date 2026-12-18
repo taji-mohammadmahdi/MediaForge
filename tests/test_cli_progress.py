@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 from rich.console import Console
 
+from ._integration_helpers import plain
 from mediaforge.cli import build_parser
 from mediaforge.cli import download as download_command
 from mediaforge.cli import info as info_command
@@ -24,7 +24,6 @@ from mediaforge.formats import FormatSelection, MediaFormat
 from mediaforge.progress import DownloadProgress, ProcessingProgress
 
 VALID_URL = "https://example.com/watch?v=abc123"
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def make_console() -> tuple[Console, io.StringIO]:
@@ -48,11 +47,6 @@ def make_terminal_console() -> tuple[Console, io.StringIO]:
         legacy_windows=False,
     )
     return console, stream
-
-
-def plain(stream: io.StringIO) -> str:
-    text = _ANSI_RE.sub("", stream.getvalue())
-    return text.replace("\r", "\n")
 
 
 def sample_formats() -> tuple[MediaFormat, ...]:

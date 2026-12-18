@@ -41,11 +41,11 @@ from mediaforge._fsutil import (
     os_error_kind as _os_error_kind,
     remove_owned_file as _remove_owned_file,
 )
-from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
 from mediaforge._redact import redact_exception_chain_in_place
 from mediaforge._subprocess import (
     BoundedTextBuffer,
     DEFAULT_DIAGNOSTIC_LIMIT,
+    LOCAL_MEDIA_PROTOCOL_WHITELIST,
     drain_text_stream,
     iter_bounded_lines,
     run_bounded_subprocess,

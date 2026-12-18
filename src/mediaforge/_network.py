@@ -100,7 +100,6 @@ _SAFE_DOWNLOADERS = frozenset(
 )
 _HLS_WRAPPERS = frozenset({HlsFD, BunnyCdnFD, SoopVodFD})
 _DISABLED_YTDLP_FFMPEG = ""
-LOCAL_MEDIA_PROTOCOL_WHITELIST = "file,crypto,data"
 
 
 class RestrictedNetworkError(RequestError):

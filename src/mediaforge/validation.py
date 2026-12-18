@@ -31,10 +31,10 @@ from mediaforge._fsutil import (
     PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
     os_error_kind as _os_error_kind,
 )
-from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
 from mediaforge._redact import redact_exception_chain_in_place
 from mediaforge._subprocess import (
     DEFAULT_DIAGNOSTIC_LIMIT,
+    LOCAL_MEDIA_PROTOCOL_WHITELIST,
     PROBE_STDOUT_LIMIT,
     run_bounded_subprocess,
 )

@@ -30,6 +30,9 @@ PROBE_STDOUT_LIMIT = 8 * 1024 * 1024
 MAX_LINE_CHARS = 64 * 1024
 """Maximum retained characters for one streamed stdout line."""
 
+LOCAL_MEDIA_PROTOCOL_WHITELIST = "file,crypto,data"
+"""Allowed local protocols for FFmpeg/FFprobe media-tool commands."""
+
 _READ_CHUNK_CHARS = 4096
 _READER_JOIN_TIMEOUT = 5.0
 

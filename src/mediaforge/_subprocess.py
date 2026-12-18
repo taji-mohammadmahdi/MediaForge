@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from mediaforge._diagnostics import coerce_text
 from mediaforge._redact import (
     redact_exception_chain_in_place,
     redact_sensitive_text,
@@ -31,15 +32,6 @@ MAX_LINE_CHARS = 64 * 1024
 
 _READ_CHUNK_CHARS = 4096
 _READER_JOIN_TIMEOUT = 5.0
-
-
-def coerce_text(value: Any) -> str:
-    """Decode subprocess text output consistently."""
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
 
 
 class BoundedTextBuffer:

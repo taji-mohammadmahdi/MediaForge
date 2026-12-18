@@ -10,10 +10,8 @@ optional callback.
 
 from __future__ import annotations
 
-import errno
 import math
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -25,11 +23,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
-from mediaforge._redact import (
-    redact_exception_chain_in_place,
-    redact_sensitive_text,
+from mediaforge._diagnostics import (
+    DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
+    add_cleanup_notes as _add_cleanup_notes_impl,
+    clean_diagnostic as _clean_diagnostic,
+    cleanup_error_text as _cleanup_error_text_impl,
+    codec_expectation as _codec_expectation,
+    codec_name_expectation as _codec_name_expectation,
+    coerce_text as _coerce_text,
+    strip_ansi,
+    validate_timeout as _validate_timeout,
 )
+from mediaforge._fsutil import (
+    DISK_PATTERNS as _DISK_PATTERNS,
+    PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
+    numbered_safe_stem as _numbered_safe_stem,
+    os_error_kind as _os_error_kind,
+    remove_owned_file as _remove_owned_file,
+)
+from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
+from mediaforge._redact import redact_exception_chain_in_place
 from mediaforge._subprocess import (
     BoundedTextBuffer,
     DEFAULT_DIAGNOSTIC_LIMIT,
@@ -48,11 +61,7 @@ from mediaforge.errors import (
     OutputValidationError,
     PermissionDeniedError,
 )
-from mediaforge.filenames import (
-    DEFAULT_FILENAME_STEM,
-    MAX_FILENAME_BYTES,
-    sanitize_filename,
-)
+from mediaforge.filenames import MAX_FILENAME_BYTES, sanitize_filename
 from mediaforge.formats import FormatSelection, MediaFormat
 from mediaforge.progress import (
     FFmpegProgressParser,
@@ -76,7 +85,6 @@ _MAX_FILENAME_ATTEMPTS = 1000
 _FORMAT_TOKEN_MAX_BYTES = 40
 _TRANSIENT_OUTPUT_PREFIX = ".mediaforge-"
 _PUBLICATION_STAGING_PREFIX = ".mediaforge-stage-"
-_DIAGNOSTIC_LIMIT = 2000
 
 _SUPPORTED_CONTAINERS = frozenset({"mp4", "mkv"})
 _MP4_VIDEO_CODECS = frozenset(
@@ -84,37 +92,6 @@ _MP4_VIDEO_CODECS = frozenset(
 )
 _MP4_AUDIO_CODECS = frozenset({"aac", "mp4a", "mp3"})
 _MP4_FILE_EXTENSIONS = frozenset({"mp4", "m4v", "mov", "m4a", "aac", "mp3"})
-
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-_DISK_ERRNOS = frozenset(
-    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-)
-_PERMISSION_ERRNOS = frozenset(
-    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
-)
-# Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
-_DISK_WINERRORS = frozenset({39, 112, 1295})
-# Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
-_PERMISSION_WINERRORS = frozenset({5, 32, 33})
-
-_DISK_PATTERNS = (
-    "no space left on device",
-    "disk quota exceeded",
-    "not enough disk space",
-    "insufficient disk space",
-    "not enough space",
-    "disk full",
-    "no space available",
-)
-
-_PERMISSION_PATTERNS = (
-    "permission denied",
-    "operation not permitted",
-    "read-only file system",
-    "read only file system",
-    "access is denied",
-)
 
 _FFMPEG_BASE_ARGUMENTS = (
     "-hide_banner",
@@ -315,74 +292,10 @@ def _validate_container(container: object) -> str:
     return normalized
 
 
-def _validate_timeout(timeout: object) -> float | None:
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise TypeError("timeout must be a positive number or None")
-    try:
-        value = float(timeout)
-    except OverflowError as exc:
-        raise ValueError("timeout must be positive and finite") from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("timeout must be positive and finite")
-    return value
-
-
 def _validate_output_stem(output_stem: object) -> str | None:
     if output_stem is not None and not isinstance(output_stem, str):
         raise TypeError("output_stem must be a string or None")
     return output_stem
-
-
-def _clean_diagnostic(text: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", text)
-    lines = [
-        " ".join(line.split())
-        for line in cleaned.splitlines()
-        if line.strip()
-    ]
-    result = redact_sensitive_text("\n".join(lines))
-    if len(result) > _DIAGNOSTIC_LIMIT:
-        marker = "\n... [truncated] ...\n"
-        available = _DIAGNOSTIC_LIMIT - len(marker)
-        head = available // 2
-        tail = available - head
-        result = (
-            result[:head].rstrip()
-            + marker
-            + result[-tail:].lstrip()
-        )
-    return result
-
-
-def _coerce_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
-
-
-def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
-    code = getattr(exc, "errno", None)
-    winerror = getattr(exc, "winerror", None)
-    message = " ".join(
-        _clean_diagnostic(str(exc)).lower().split()
-    )
-    if (
-        code in _DISK_ERRNOS
-        or winerror in _DISK_WINERRORS
-        or any(pattern in message for pattern in _DISK_PATTERNS)
-    ):
-        return DiskSpaceError
-    if (
-        code in _PERMISSION_ERRNOS
-        or winerror in _PERMISSION_WINERRORS
-        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
-    ):
-        return PermissionDeniedError
-    return None
 
 
 def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
@@ -471,21 +384,6 @@ def _prepare_output_directory(directory: Path) -> None:
         )
 
 
-def _numbered_safe_stem(
-    stem: str, index: int, max_bytes: int
-) -> str | None:
-    numbering = "" if index == 0 else f" ({index})"
-    available = max_bytes - len(numbering.encode("utf-8"))
-    if available <= 0:
-        return None
-    safe_stem = sanitize_filename(
-        stem,
-        fallback=DEFAULT_FILENAME_STEM,
-        max_bytes=available,
-    )
-    return f"{safe_stem}{numbering}"
-
-
 def _entry_name_occupied(directory: Path, name: str) -> bool:
     folded_name = unicodedata.normalize("NFC", name).casefold()
     folded_prefix = f"{folded_name}."
@@ -515,16 +413,6 @@ def _unlink_best_effort(path: Path) -> None:
         pass
 
 
-def _remove_owned_file(path: Path) -> list[OSError]:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
-        return [exc]
-    return []
-
-
 def _remove_owned_tree(path: Path) -> list[OSError]:
     errors: list[OSError] = []
     try:
@@ -550,23 +438,20 @@ def _cleanup_temp_workspace(workspace: _TempWorkspace) -> list[OSError]:
 
 
 def _cleanup_error_text(error: BaseException) -> str:
-    redact_exception_chain_in_place(error)
-    detail = _clean_diagnostic(str(error)) or type(error).__name__
-    return " ".join(detail.split())
-
-
-def _cleanup_note_text(error: BaseException) -> str:
-    return f"Cleanup failed: {_cleanup_error_text(error)}"
+    return _cleanup_error_text_impl(
+        error,
+        diagnostic_limit=DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
+    )
 
 
 def _add_cleanup_notes(
     exc: BaseException, cleanup_errors: list[OSError]
 ) -> None:
-    for cleanup_error in cleanup_errors:
-        try:
-            exc.add_note(_cleanup_note_text(cleanup_error))
-        except Exception:
-            pass
+    _add_cleanup_notes_impl(
+        exc,
+        cleanup_errors,
+        diagnostic_limit=DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
+    )
 
 
 def _cleanup_details(cleanup_errors: list[OSError]) -> str:
@@ -988,7 +873,7 @@ def _publish_output(
 def _raise_classified_ffmpeg_failure(
     diagnostic: str, error: FFmpegExecutionError
 ) -> None:
-    cleaned = _ANSI_ESCAPE_RE.sub("", diagnostic)
+    cleaned = strip_ansi(diagnostic)
     analysis = " ".join(cleaned.lower().split())
     detail = _clean_diagnostic(diagnostic)
     if any(pattern in analysis for pattern in _DISK_PATTERNS):
@@ -1676,22 +1561,6 @@ def _file_size(path: Path) -> int:
         raise _filesystem_error(
             exc, f"Unable to inspect media file {path}"
         ) from exc
-
-
-def _codec_expectation(codec: str | None) -> bool | None:
-    if codec is None:
-        return None
-    normalized = codec.strip().lower()
-    if not normalized:
-        return None
-    return normalized != "none"
-
-
-def _codec_name_expectation(codec: str | None) -> str | None:
-    if codec is None:
-        return None
-    normalized = codec.strip().lower()
-    return normalized or None
 
 
 def _format_technical_expectations(

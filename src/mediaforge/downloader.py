@@ -20,7 +20,7 @@ import socket
 import ssl
 import tempfile
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,23 @@ from typing import Any
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
+from mediaforge._diagnostics import (
+    NETWORK_PATTERNS as _NETWORK_PATTERNS,
+    add_cleanup_notes as _add_cleanup_notes,
+    clean_message as _clean_message,
+    cleanup_error_text as _cleanup_error_text,
+    codec_expectation as _codec_expectation,
+    codec_name_expectation as _codec_name_expectation,
+    collect_messages as _collect_messages,
+    iter_exception_chain as _iter_exception_chain,
+)
+from mediaforge._fsutil import (
+    DISK_PATTERNS as _DISK_PATTERNS,
+    PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
+    numbered_safe_stem as _numbered_safe_stem,
+    os_error_kind as _os_error_kind,
+    remove_owned_file as _remove_owned_file,
+)
 from mediaforge._network import SecureYoutubeDL as YoutubeDL
 from mediaforge._network import validate_proxy_url
 from mediaforge._redact import (
@@ -77,19 +94,7 @@ _SEPARATE_STEM_RESERVE_BYTES = 64
 _FORMAT_TOKEN_MAX_BYTES = 40
 _WORKSPACE_PREFIX = ".mediaforge-download-"
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
-
-_DISK_ERRNOS = frozenset(
-    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-)
-_PERMISSION_ERRNOS = frozenset(
-    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
-)
-# Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
-_DISK_WINERRORS = frozenset({39, 112, 1295})
-# Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
-_PERMISSION_WINERRORS = frozenset({5, 32, 33})
 
 _INTERRUPTED_PATTERNS = (
     "interrupted by user",
@@ -107,26 +112,6 @@ _INTERRUPTED_PATTERNS = (
     "operation canceled",
     "aborted by user",
     "content too short",
-)
-
-_DISK_PATTERNS = (
-    "no space left on device",
-    "disk quota exceeded",
-    "not enough disk space",
-    "insufficient disk space",
-    "not enough space",
-    "disk full",
-    "no space available",
-)
-
-_PERMISSION_PATTERNS = (
-    "permission denied",
-    "operation not permitted",
-    "read-only file system",
-    "read only file system",
-    "access is denied",
-    "cannot write file",
-    "failed to write",
 )
 
 _FORMAT_UNAVAILABLE_PATTERNS = (
@@ -214,47 +199,6 @@ _UNSUPPORTED_URL_PATTERNS = (
     "no suitable extractor",
     "no extractor found",
 )
-
-_NETWORK_PATTERNS = (
-    "unable to download video data",
-    "unable to download webpage",
-    "unable to download api page",
-    "unable to download",
-    "unable to connect",
-    "failed to resolve",
-    "connection refused",
-    "connection reset",
-    "connection aborted",
-    "connection timed out",
-    "remote end closed connection",
-    "reset by peer",
-    "broken pipe",
-    "timed out",
-    "timeout",
-    "temporary failure in name resolution",
-    "name or service not known",
-    "nodename nor servname",
-    "getaddrinfo",
-    "network is unreachable",
-    "no route to host",
-    "certificate verify failed",
-    "ssl:",
-    "proxy",
-    "too many requests",
-    "rate limit",
-    "rate-limit",
-    "throttled",
-    "http error 429",
-    "http error 500",
-    "http error 502",
-    "http error 503",
-    "http error 504",
-    "http error 5",
-    "bad gateway",
-    "service unavailable",
-    "server error",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class DownloadedFile:
@@ -462,21 +406,6 @@ def _entry_prefix_occupied(directory: Path, name: str) -> bool:
     return False
 
 
-def _numbered_safe_stem(
-    stem: str, index: int, max_bytes: int
-) -> str | None:
-    numbering = "" if index == 0 else f" ({index})"
-    available = max_bytes - len(numbering.encode("utf-8"))
-    if available <= 0:
-        return None
-    safe_stem = sanitize_filename(
-        stem,
-        fallback=DEFAULT_FILENAME_STEM,
-        max_bytes=available,
-    )
-    return f"{safe_stem}{numbering}"
-
-
 def _create_download_workspace(directory: Path) -> Path:
     try:
         raw_path = tempfile.mkdtemp(
@@ -599,25 +528,6 @@ def _build_download_plans(
                 )
             )
     return tuple(plans)
-
-
-def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
-    code = getattr(exc, "errno", None)
-    winerror = getattr(exc, "winerror", None)
-    message = _clean_message(str(exc)).lower()
-    if (
-        code in _DISK_ERRNOS
-        or winerror in _DISK_WINERRORS
-        or any(pattern in message for pattern in _DISK_PATTERNS)
-    ):
-        return DiskSpaceError
-    if (
-        code in _PERMISSION_ERRNOS
-        or winerror in _PERMISSION_WINERRORS
-        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
-    ):
-        return PermissionDeniedError
-    return None
 
 
 def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
@@ -777,54 +687,6 @@ def _build_download_options(
     if hooks:
         options["progress_hooks"] = hooks
     return options
-
-
-def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
-    seen: set[int] = set()
-    stack: list[BaseException] = [exc]
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-
-        related: list[BaseException] = []
-        exc_info = getattr(current, "exc_info", None)
-        if (
-            isinstance(exc_info, tuple)
-            and len(exc_info) >= 2
-            and isinstance(exc_info[1], BaseException)
-        ):
-            related.append(exc_info[1])
-        cause_attr = getattr(current, "cause", None)
-        if isinstance(cause_attr, BaseException):
-            related.append(cause_attr)
-        if current.__cause__ is not None:
-            related.append(current.__cause__)
-        if current.__context__ is not None:
-            related.append(current.__context__)
-        stack.extend(reversed(related))
-
-
-def _clean_message(message: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", message)
-    cleaned = " ".join(cleaned.split())
-    if cleaned.upper().startswith("ERROR:"):
-        cleaned = cleaned[len("ERROR:") :].strip()
-    return redact_sensitive_text(cleaned)
-
-
-def _collect_messages(chain: list[BaseException]) -> list[str]:
-    messages: list[str] = []
-    for item in chain:
-        raw = str(item)
-        if not raw.strip():
-            continue
-        cleaned = _clean_message(raw)
-        if cleaned and cleaned not in messages:
-            messages.append(cleaned)
-    return messages
 
 
 def _analysis_text(message: str) -> str:
@@ -1153,16 +1015,6 @@ def _verify_downloaded_file(
     )
 
 
-def _remove_owned_file(path: Path) -> list[OSError]:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
-        return [exc]
-    return []
-
-
 def _remove_owned_placeholder(path: Path) -> list[OSError]:
     return _remove_owned_file(path)
 
@@ -1179,25 +1031,6 @@ def _cleanup_workspace(workspace: Path) -> list[OSError]:
     except OSError as exc:
         errors.append(exc)
     return errors
-
-
-def _cleanup_error_text(error: BaseException) -> str:
-    redact_exception_chain_in_place(error)
-    return _clean_message(str(error)) or type(error).__name__
-
-
-def _cleanup_note_text(error: BaseException) -> str:
-    return f"Cleanup failed: {_cleanup_error_text(error)}"
-
-
-def _add_cleanup_notes(
-    exc: BaseException, cleanup_errors: list[OSError]
-) -> None:
-    for cleanup_error in cleanup_errors:
-        try:
-            exc.add_note(_cleanup_note_text(cleanup_error))
-        except Exception:
-            pass
 
 
 def _cleanup_error_message(cleanup_errors: list[OSError]) -> str:
@@ -1322,22 +1155,6 @@ def _publish_downloads(
         _publish_one_download(item, plan, directory, published)
         for item, plan in zip(downloaded_files, plans, strict=True)
     ]
-
-
-def _codec_expectation(codec: str | None) -> bool | None:
-    if codec is None:
-        return None
-    normalized = codec.strip().lower()
-    if not normalized:
-        return None
-    return normalized != "none"
-
-
-def _codec_name_expectation(codec: str | None) -> str | None:
-    if codec is None:
-        return None
-    normalized = codec.strip().lower()
-    return normalized or None
 
 
 def _format_validation_expectations(

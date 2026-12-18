@@ -10,11 +10,9 @@ their own cleanup policies.
 
 from __future__ import annotations
 
-import errno
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -22,11 +20,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
-from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
-from mediaforge._redact import (
-    redact_exception_chain_in_place,
-    redact_sensitive_text,
+from mediaforge._diagnostics import (
+    clean_diagnostic as _clean_diagnostic,
+    coerce_text as _coerce_text,
+    strip_ansi,
+    validate_timeout as _validate_timeout,
 )
+from mediaforge._fsutil import (
+    DISK_PATTERNS as _DISK_PATTERNS,
+    PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
+    os_error_kind as _os_error_kind,
+)
+from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
+from mediaforge._redact import redact_exception_chain_in_place
 from mediaforge._subprocess import (
     DEFAULT_DIAGNOSTIC_LIMIT,
     PROBE_STDOUT_LIMIT,
@@ -37,6 +43,7 @@ from mediaforge.errors import (
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
+    MediaForgeError,
     MediaNotFoundError,
     OutputValidationError,
     PermissionDeniedError,
@@ -56,39 +63,6 @@ __all__ = [
 
 DEFAULT_DURATION_TOLERANCE = 1.0
 """Default duration tolerance in seconds for output validation."""
-
-_DIAGNOSTIC_LIMIT = 2000
-
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-_DISK_ERRNOS = frozenset(
-    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-)
-_PERMISSION_ERRNOS = frozenset(
-    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
-)
-# Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
-_DISK_WINERRORS = frozenset({39, 112, 1295})
-# Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
-_PERMISSION_WINERRORS = frozenset({5, 32, 33})
-
-_DISK_PATTERNS = (
-    "no space left on device",
-    "disk quota exceeded",
-    "not enough disk space",
-    "insufficient disk space",
-    "not enough space",
-    "disk full",
-    "no space available",
-)
-
-_PERMISSION_PATTERNS = (
-    "permission denied",
-    "operation not permitted",
-    "read-only file system",
-    "read only file system",
-    "access is denied",
-)
 
 _INVALID_MEDIA_PATTERNS = (
     "invalid data found",
@@ -738,20 +712,6 @@ def find_ffprobe(
     return path.resolve()
 
 
-def _validate_timeout(timeout: object) -> float | None:
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise TypeError("timeout must be a positive number or None")
-    try:
-        value = float(timeout)
-    except OverflowError as exc:
-        raise ValueError("timeout must be positive and finite") from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("timeout must be positive and finite")
-    return value
-
-
 def _validate_expected_container(expected_container: object) -> str | None:
     if expected_container is None:
         return None
@@ -895,55 +855,7 @@ def _metadata_value(metadata: object | None, attribute: str) -> object | None:
     return getattr(metadata, attribute, None)
 
 
-def _clean_diagnostic(text: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", text)
-    lines = [
-        " ".join(line.split())
-        for line in cleaned.splitlines()
-        if line.strip()
-    ]
-    result = redact_sensitive_text("\n".join(lines))
-    if len(result) > _DIAGNOSTIC_LIMIT:
-        marker = "\n... [truncated] ...\n"
-        available = _DIAGNOSTIC_LIMIT - len(marker)
-        head = available // 2
-        tail = available - head
-        result = (
-            result[:head].rstrip()
-            + marker
-            + result[-tail:].lstrip()
-        )
-    return result
-
-
-def _coerce_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
-
-
-def _os_error_kind(exc: OSError) -> type[Exception] | None:
-    code = getattr(exc, "errno", None)
-    winerror = getattr(exc, "winerror", None)
-    message = " ".join(_clean_diagnostic(str(exc)).lower().split())
-    if (
-        code in _DISK_ERRNOS
-        or winerror in _DISK_WINERRORS
-        or any(pattern in message for pattern in _DISK_PATTERNS)
-    ):
-        return DiskSpaceError
-    if (
-        code in _PERMISSION_ERRNOS
-        or winerror in _PERMISSION_WINERRORS
-        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
-    ):
-        return PermissionDeniedError
-    return None
-
-
-def _filesystem_error(exc: OSError, context: str) -> Exception:
+def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
     redact_exception_chain_in_place(exc)
     detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
     message = f"{context}: {detail}"
@@ -1015,7 +927,7 @@ def _classify_probe_failure(
     diagnostic: str,
     error: FFmpegExecutionError,
 ) -> None:
-    cleaned = _ANSI_ESCAPE_RE.sub("", diagnostic)
+    cleaned = strip_ansi(diagnostic)
     analysis = " ".join(cleaned.lower().split())
     detail = _clean_diagnostic(diagnostic)
     if any(pattern in analysis for pattern in _DISK_PATTERNS):

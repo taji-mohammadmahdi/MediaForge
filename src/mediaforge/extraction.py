@@ -12,7 +12,7 @@ import math
 import re
 import socket
 import ssl
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -24,6 +24,14 @@ from yt_dlp.utils import (
     UserNotLive,
 )
 
+from mediaforge._diagnostics import (
+    NETWORK_PATTERNS as _NETWORK_PATTERNS,
+    clean_message as _clean_message,
+    collect_messages as _collect_messages,
+    coerce_optional_text as _optional_text,
+    coerce_positive_float as _optional_positive_float,
+    iter_exception_chain as _iter_exception_chain,
+)
 from mediaforge._network import SecureYoutubeDL as YoutubeDL
 from mediaforge._network import validate_proxy_url, validate_public_url
 from mediaforge._redact import (
@@ -54,7 +62,6 @@ __all__ = [
 DEFAULT_SOCKET_TIMEOUT = 30.0
 """Default timeout in seconds for yt-dlp network operations."""
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 _COLLECTION_TYPES = frozenset({"playlist", "multi_video", "compat_list"})
@@ -143,43 +150,6 @@ _UNAVAILABLE_PATTERNS = (
     "live event will begin",
     "premieres in",
 )
-
-_NETWORK_PATTERNS = (
-    "unable to download webpage",
-    "unable to download api page",
-    "unable to download",
-    "unable to connect",
-    "failed to resolve",
-    "connection refused",
-    "connection reset",
-    "connection aborted",
-    "connection timed out",
-    "timed out",
-    "timeout",
-    "temporary failure in name resolution",
-    "name or service not known",
-    "nodename nor servname",
-    "getaddrinfo failed",
-    "network is unreachable",
-    "no route to host",
-    "remote end closed connection",
-    "certificate verify failed",
-    "ssl:",
-    "proxy",
-    "too many requests",
-    "rate limit",
-    "rate-limit",
-    "http error 429",
-    "http error 500",
-    "http error 502",
-    "http error 503",
-    "http error 504",
-    "http error 5",
-    "bad gateway",
-    "service unavailable",
-    "server error",
-)
-
 
 class _SilentLogger:
     """yt-dlp logger that suppresses direct console output."""
@@ -389,31 +359,12 @@ def _build_ydl_options(
     return options
 
 
-def _optional_text(value: Any) -> str | None:
-    if isinstance(value, str):
-        cleaned = value.strip()
-        return cleaned or None
-    return None
-
-
 def _first_text(info: Mapping[str, Any], *keys: str) -> str | None:
     for key in keys:
         text = _optional_text(info.get(key))
         if text is not None:
             return text
     return None
-
-
-def _optional_positive_float(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(number) or number <= 0:
-        return None
-    return number
 
 
 def _validate_optional_field_float(
@@ -590,54 +541,6 @@ def _build_result(info: Any, source_url: str) -> ExtractionResult:
     )
 
 
-def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
-    seen: set[int] = set()
-    stack: list[BaseException] = [exc]
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-
-        related: list[BaseException] = []
-        exc_info = getattr(current, "exc_info", None)
-        if (
-            isinstance(exc_info, tuple)
-            and len(exc_info) >= 2
-            and isinstance(exc_info[1], BaseException)
-        ):
-            related.append(exc_info[1])
-        cause_attr = getattr(current, "cause", None)
-        if isinstance(cause_attr, BaseException):
-            related.append(cause_attr)
-        if current.__cause__ is not None:
-            related.append(current.__cause__)
-        if current.__context__ is not None:
-            related.append(current.__context__)
-        stack.extend(reversed(related))
-
-
-def _clean_message(message: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", message)
-    cleaned = " ".join(cleaned.split())
-    if cleaned.upper().startswith("ERROR:"):
-        cleaned = cleaned[len("ERROR:") :].strip()
-    return redact_sensitive_text(cleaned)
-
-
-def _collect_messages(chain: list[BaseException]) -> list[str]:
-    messages: list[str] = []
-    for item in chain:
-        raw = str(item)
-        if not raw.strip():
-            continue
-        cleaned = _clean_message(raw)
-        if cleaned and cleaned not in messages:
-            messages.append(cleaned)
-    return messages
-
-
 def _analysis_text(messages: list[str]) -> str:
     joined = " ".join(messages)
     without_urls = _URL_IN_TEXT_RE.sub(" ", joined)
@@ -646,7 +549,7 @@ def _analysis_text(messages: list[str]) -> str:
 
 def _classify_extraction_error(
     exc: BaseException, url: str
-) -> ExtractionError:
+) -> MediaForgeError:
     chain = list(_iter_exception_chain(exc))
     redact_exception_chain_in_place(exc)
     messages = _collect_messages(chain)

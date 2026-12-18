@@ -75,6 +75,26 @@ class TestWindowsErrorMapping:
         assert ffmpeg_module._os_error_kind(error) is None
         assert validation_module._os_error_kind(error) is None
 
+    @pytest.mark.parametrize(
+        "message",
+        ["cannot write file", "failed to write"],
+    )
+    def test_write_error_messages_map_consistently(
+        self,
+        message: str,
+    ) -> None:
+        error = OSError(message)
+
+        assert (
+            downloader_module._os_error_kind(error)
+            is PermissionDeniedError
+        )
+        assert ffmpeg_module._os_error_kind(error) is PermissionDeniedError
+        assert (
+            validation_module._os_error_kind(error)
+            is PermissionDeniedError
+        )
+
 
 def create_fake_executable(directory: Path, name: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)

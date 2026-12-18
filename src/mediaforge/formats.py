@@ -14,6 +14,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from mediaforge._diagnostics import (
+    coerce_optional_text as _coerce_text,
+    coerce_positive_float as _coerce_positive_float,
+)
 from mediaforge._redact import redact_sensitive_text
 from mediaforge.errors import (
     FormatUnavailableError,
@@ -32,18 +36,6 @@ __all__ = [
 ]
 
 
-def _coerce_positive_float(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(number) or number <= 0:
-        return None
-    return number
-
-
 def _coerce_positive_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -54,13 +46,6 @@ def _coerce_positive_int(value: Any) -> int | None:
         return None
     result = int(number)
     return result if result > 0 else None
-
-
-def _coerce_text(value: Any) -> str | None:
-    if isinstance(value, str):
-        cleaned = value.strip()
-        return cleaned or None
-    return None
 
 
 def _codec_present(codec: str | None) -> bool:

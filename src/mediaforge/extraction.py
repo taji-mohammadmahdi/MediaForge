@@ -171,6 +171,12 @@ class _SilentLogger:
 class MediaMetadata:
     """Descriptive metadata for a single extracted media item.
 
+    This is source/extraction metadata describing the item returned by
+    yt-dlp. It is deliberately distinct from
+    :class:`mediaforge.validation.MediaMetadata`, which represents technical
+    FFprobe inspection results for a local media file; the two models share
+    some field names but are not interchangeable.
+
     Optional fields are ``None`` when the source does not provide them or
     provides a value that cannot be interpreted safely. No values are
     fabricated for missing metadata.

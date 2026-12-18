@@ -36,6 +36,8 @@ development state is recorded under `Unreleased`.
   for source distributions, cross-platform CI workflow, packaging installation
   tests, installation documentation, and release preparation guidance.
 - MIT License with the approved copyright notice and SPDX license metadata.
+- Contributor and security reporting guidance in `CONTRIBUTING.md` and
+  `SECURITY.md`.
 
 ### Fixed
 
@@ -44,12 +46,28 @@ development state is recorded under `Unreleased`.
   and validation paths.
 - Made collision-safe CLI output assertions independent of terminal line
   wrapping so the deterministic suite passes on narrow CI terminals.
+- Redacted URL and proxy userinfo for arbitrary URL schemes (not only a fixed
+  scheme allowlist), including percent-encoded credentials, IPv4/IPv6
+  authorities, ports, queries, fragments, and malformed forms.
+- Unified permission/network diagnostic classification across download,
+  FFmpeg, validation, and extraction paths and consolidated duplicated internal
+  diagnostic/filesystem helpers.
+- Corrected the public `expected_metadata` type contract with the
+  `ExpectedMediaMetadata` structural alias so documented extraction-source and
+  duck-typed metadata inputs are type-safe.
 
 ### Changed
 
 - Updated the GitHub Actions workflow to current Node 24-based action releases
   and added `python -m pip check` dependency verification to the test matrix
   and distribution build job.
+- Added Ruff to development dependencies and added a dedicated CI lint job
+  using the configured baseline rules.
+- Clarified the distinction between extraction `MediaMetadata` and
+  validation/FFprobe `MediaMetadata`, documented the non-atomic behavior of
+  `unique_path`, and decoupled the local-media protocol whitelist from the
+  network module.
+- Updated the package classifier to Beta for the pre-1.0 hardening series.
 
 ### Packaging and release notes
 

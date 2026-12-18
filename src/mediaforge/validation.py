@@ -297,10 +297,17 @@ class MediaMetadata:
 
     This is the public metadata model returned by :func:`inspect_media`
     (through :class:`MediaInspection`, its backwards-compatible alias) and
-    exposed by :class:`ValidatedMedia`. All summary fields are optional so a
-    metadata object can also be constructed for expectations or reference
-    comparisons; missing values are represented as ``None`` rather than
-    fabricated.
+    exposed by :class:`ValidatedMedia`. It is deliberately distinct from
+    :class:`mediaforge.extraction.MediaMetadata`, which describes extracted
+    source metadata from yt-dlp; the two models share some field names but
+    are not interchangeable.
+
+    All summary fields are optional so a metadata object can also be
+    constructed for expectations or reference comparisons; missing values are
+    represented as ``None`` rather than fabricated. Direct construction
+    accepts finite non-positive duration values for reference/expectation
+    use; ``validate_media`` rejects a non-positive expected duration when
+    checking a file.
 
     Attributes:
         path: Absolute path of the inspected regular file.

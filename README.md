@@ -6,10 +6,10 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 9 packaging, cross-platform compatibility, and release engineering implemented.**
-> The repository contains an installable package scaffold and nine core
-> areas: domain error management, cross-platform filename handling, media
-> format parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
+> **Project status: pre-1.0 implementation and hardening complete; beta-quality portfolio release candidate.**
+> The repository contains an installable package and implemented core areas:
+> domain error management, cross-platform filename handling, media format
+> parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
 > engine, lossless FFmpeg merging/remuxing, FFprobe inspection and output
 > validation, a complete CLI exposing media information, downloading, and
 > lossless media processing, and structured progress reporting with a
@@ -17,12 +17,16 @@ integrity validation — all from the terminal.
 > redirected, piped, and dumb-terminal executions remain static and print
 > only the existing summaries.
 >
-> Packaging and release engineering now provide dynamic single-source version
-> metadata, a `mediaforge` console entry point, runtime and optional
-> dependency declarations, source and wheel distribution builds, clean
-> environment installation tests, cross-platform CI configuration, and release
-> preparation documentation. No public package release, version tag, or GitHub
-> Release has been published yet. MediaForge is licensed under the MIT License.
+> Security and reliability hardening covers SSRF/public-destination checks,
+> DNS validation and IP pinning, redirect and proxy handling, credential
+> redaction, bounded subprocess diagnostics, downloader concurrency, and
+> temporary-output/publication safety. Packaging and release engineering
+> provide dynamic single-source version metadata, a `mediaforge` console
+> entry point, runtime and optional dependency declarations, source and wheel
+> distribution builds, clean-environment installation tests, cross-platform
+> CI configuration, and release preparation documentation. No public package
+> release, version tag, or GitHub Release has been published yet. MediaForge
+> is licensed under the MIT License.
 >
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
@@ -133,6 +137,10 @@ component:
   `None` rather than fabricated. Displayed string fields are redacted; the
   original source URL is retained privately for download and validation so
   credentialed URLs continue to function while diagnostics stay clean.
+  This source-metadata model is distinct from
+  `mediaforge.validation.MediaMetadata` (the FFprobe technical-inspection
+  model described below); they share some field names but are not
+  interchangeable.
 - yt-dlp failures are classified into structured domain errors, including
   invalid or unsupported URLs, authentication/access restrictions (including
   DRM and private content), unavailable/removed/geo-restricted/not-live media,
@@ -266,7 +274,10 @@ parsers, and formatting helpers without writing output or depending on Rich.
   duration, actual `size_bytes`, all `streams`, `video_streams`,
   `audio_streams`, `has_video`, `has_audio`, primary video/audio streams,
   `width`, `height`, `resolution`, `video_codec`, `audio_codec`, `bitrate`
-  (`bit_rate`), and optional summary values. `MediaStream` exposes `index`,
+  (`bit_rate`), and optional summary values. This is the FFprobe technical
+  inspection model and is distinct from `mediaforge.extraction.MediaMetadata`
+  (source metadata from yt-dlp); they share overlapping duration/dimension
+  field names but are not interchangeable. `MediaStream` exposes `index`,
   `codec_type`, optional codec/format details, video dimensions/pixel format,
   audio sample rate/channels, duration, `bit_rate`, and `attached_pic`, plus
   `is_video` and `is_audio`. Embedded cover artwork is not treated as a
@@ -1542,8 +1553,9 @@ Unresolved release prerequisites:
 
 - Confirm repository license visibility and any remaining legal/author
   metadata decisions.
-- Final decision on the first public version and whether `Development Status`
-  should remain `Pre-Alpha`.
+- Confirm the target version and status for the first public release (the
+  project currently declares `Development Status :: 4 - Beta` for the
+  pre-1.0 series).
 - Optional live-network verification against the intended release environment
   if external-service behavior differs from the public sample used in tests.
 

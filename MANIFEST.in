@@ -3,6 +3,8 @@
 
 include README.md
 include CHANGELOG.md
+include CONTRIBUTING.md
+include SECURITY.md
 include requirements.txt
 
 recursive-include src/mediaforge *.py

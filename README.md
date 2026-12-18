@@ -6,13 +6,14 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: pre-1.0 implementation and hardening complete; beta-quality portfolio release candidate.**
-> The repository contains an installable package and implemented core areas:
-> domain error management, cross-platform filename handling, media format
-> parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
-> engine, lossless FFmpeg merging/remuxing, FFprobe inspection and output
-> validation, a complete CLI exposing media information, downloading, and
-> lossless media processing, and structured progress reporting with a
+> **Project status: v1.0.0 stable release.**
+> MediaForge is a portfolio-quality cross-platform Python CLI media
+> downloader. The repository contains an installable package and implemented
+> core areas: domain error management, cross-platform filename handling,
+> media format parsing/selection, yt-dlp metadata extraction, a real yt-dlp
+> download engine, lossless FFmpeg merging/remuxing, FFprobe inspection and
+> output validation, a complete CLI exposing media information, downloading,
+> and lossless media processing, and structured progress reporting with a
 > transient Rich live display for interactive terminals. Non-interactive,
 > redirected, piped, and dumb-terminal executions remain static and print
 > only the existing summaries.
@@ -24,9 +25,9 @@ integrity validation — all from the terminal.
 > provide dynamic single-source version metadata, a `mediaforge` console
 > entry point, runtime and optional dependency declarations, source and wheel
 > distribution builds, clean-environment installation tests, cross-platform
-> CI configuration, and release preparation documentation. No public package
-> release, version tag, or GitHub Release has been published yet. MediaForge
-> is licensed under the MIT License.
+> CI configuration, and release preparation documentation. Releases are
+> published through GitHub Releases; no PyPI or other package-registry
+> distribution is provided. MediaForge is licensed under the MIT License.
 >
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
@@ -618,8 +619,10 @@ ffprobe -version
 
 ## Installation
 
-MediaForge is not yet published to PyPI. Install it from a built wheel or
-source distribution, or install a local checkout in editable mode.
+MediaForge is distributed through
+[GitHub Releases](https://github.com/taji-mohammadmahdi/MediaForge/releases)
+and is not published to PyPI. Install it from a built wheel or source
+distribution, or install a local checkout in editable mode.
 
 ### Install from a built distribution
 
@@ -631,9 +634,9 @@ source distribution into a clean virtual environment:
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge-0.1.0-py3-none-any.whl
+python -m pip install ./dist/mediaforge-1.0.0-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge-0.1.0.tar.gz
+# python -m pip install ./dist/mediaforge-1.0.0.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -736,10 +739,10 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge-0.1.0-py3-none-any.whl` — the pure-Python wheel containing
+- `dist/mediaforge-1.0.0-py3-none-any.whl` — the pure-Python wheel containing
   the `mediaforge` package and console entry point, excluding tests, caches,
   virtual environments, and local media.
-- `dist/mediaforge-0.1.0.tar.gz` — the source distribution containing the
+- `dist/mediaforge-1.0.0.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 With a fixed `SOURCE_DATE_EPOCH`, the wheel contents are reproducible in the
@@ -1538,22 +1541,27 @@ Known verification limits:
 
 ## Release preparation
 
-MediaForge is prepared for a versioned release but has not been published.
-Complete these manual steps before publishing a tag, GitHub Release, or package
-to PyPI:
+MediaForge v1.0.0 is the first stable release and is published as a GitHub
+Release with GitHub's automatically generated source archives. MediaForge is
+not published to PyPI or any other package registry.
+
+Release checklist:
 
 1. Confirm the MIT License and its package metadata are included in the
    release distributions, and verify the repository's license visibility.
 2. Update the single-source version in `src/mediaforge/__init__.py` (the build
-   backend reads it dynamically) and finalize the corresponding
-   `CHANGELOG.md` section. Keep `requirements.txt` in sync with the runtime
-   dependencies in `pyproject.toml`.
-3. Run the full deterministic test suite, the opt-in live-network tests if
-   network verification is desired, and the packaging installation tests:
+   backend reads it dynamically), finalize the corresponding `CHANGELOG.md`
+   entry, and keep `requirements.txt` in sync with the runtime dependencies in
+   `pyproject.toml`.
+3. Run the full deterministic test suite, the packaging installation tests,
+   Ruff, compile checks, and dependency checks:
    ```bash
    pytest -q
-   MEDIAFORGE_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
    MEDIAFORGE_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
+   MEDIAFORGE_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
+   python -m ruff check .
+   python -m compileall -q src tests
+   python -m pip check
    ```
 4. Build distributions and validate metadata:
    ```bash
@@ -1566,20 +1574,14 @@ to PyPI:
    confirm no local environments, caches, media, secrets, or build artifacts
    are staged for release.
 6. Confirm the GitHub Actions run for the release commit is green on every
-   matrix job and the build job. Only after approval and that green run,
-   create a version tag, publish a GitHub Release, and upload distributions
-   to the intended package registry. No tag, release, or PyPI publication is
-   created by the current repository or CI workflow.
+   matrix job and the build job.
+7. Only after local checks and that green run, create an annotated `v1.0.0` tag
+   on the exact verified commit and publish the GitHub Release. No PyPI upload
+   is performed.
 
-Unresolved release prerequisites:
-
-- Confirm repository license visibility and any remaining legal/author
-  metadata decisions.
-- Confirm the target version and status for the first public release (the
-  project currently declares `Development Status :: 4 - Beta` for the
-  pre-1.0 series).
-- Optional live-network verification against the intended release environment
-  if external-service behavior differs from the public sample used in tests.
+The v1.0.0 release uses the stable
+`Development Status :: 5 - Production/Stable` classifier. Routine CI does not
+publish packages, create tags, or create GitHub Releases.
 
 ## Development
 

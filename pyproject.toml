@@ -15,7 +15,7 @@ authors = [
 ]
 keywords = ["yt-dlp", "ffmpeg", "media", "downloader", "cli"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: End Users/Desktop",
     "Programming Language :: Python :: 3",

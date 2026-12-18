@@ -6,15 +6,16 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 6 command-line interface implemented.**
-> The repository contains an installable package scaffold and eight core
+> **Project status: Phase 7 rich progress and terminal UX implemented.**
+> The repository contains an installable package scaffold and nine core
 > areas: domain error management, cross-platform filename handling, media
 > format parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
 > engine, lossless FFmpeg merging/remuxing, FFprobe inspection and output
-> validation, and a complete CLI exposing media information, downloading, and
-> lossless media processing. Rich progress reporting and advanced terminal
-> progress displays are **not yet implemented** and remain planned for
-> Phase 7.
+> validation, a complete CLI exposing media information, downloading, and
+> lossless media processing, and structured progress reporting with a
+> transient Rich live display for interactive terminals. Non-interactive,
+> redirected, piped, and dumb-terminal executions remain static and print
+> only the existing summaries.
 
 ## Implemented components
 
@@ -132,7 +133,48 @@ component:
   `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
   `audio_path`, `needs_merge`, `is_audio_only`, and `total_bytes`.
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
-  MediaForge does not render a terminal progress display in this phase.
+  MediaForge does not render a terminal progress display in this module.
+- `progress_callback` accepts a callback receiving terminal-independent
+  `DownloadProgress` snapshots parsed from yt-dlp progress updates. It may be
+  used together with `progress_hook`, which still receives the raw yt-dlp
+  mapping unchanged. Snapshots never invent missing sizes, speeds, ETAs, or
+  percentages: unknown totals leave the fraction unknown, and estimated
+  totals are marked separately. Exceptions raised by `progress_callback` are
+  ignored so progress reporting cannot interrupt or fail a download.
+
+### Progress model and parsers (`mediaforge.progress`)
+
+This module is terminal-independent: it defines progress events, pure
+parsers, and formatting helpers without writing output or depending on Rich.
+
+- `DownloadProgress` / `parse_ytdlp_progress(data)` — normalized download
+  snapshots with `status` (`downloading`, `finished`, or `error`),
+  `downloaded_bytes`, exact `total_bytes`, `total_bytes_estimate`, `speed`
+  (bytes/s), `eta`, `elapsed`, `filename`, `format_id`, `title`,
+  `fragment_index`, `fragment_count`, and `message`. `fraction` and
+  `percentage` are computed only from reported values (clamped for display);
+  `expected_total_bytes` prefers an exact total over an estimate, and
+  `is_estimated_total` marks estimate-based progress. Non-mapping inputs,
+  missing/unknown statuses, invalid numeric values, negative values,
+  non-finite values, and booleans are ignored rather than fabricated, and
+  the input mapping is never mutated. A finished download reports a
+  complete fraction.
+- `ProcessingProgress` / `FFmpegProgressParser` — normalized FFmpeg
+  processing snapshots with `status` (`started`, `progress`, or `finished`),
+  `operation`, `out_time_seconds`, `duration_seconds`, `speed` (FFmpeg's
+  speed multiplier), and `total_size_bytes`, plus `fraction`, `percentage`,
+  `remaining_seconds`, and `eta_seconds` properties. The parser consumes
+  FFmpeg `-progress` key/value blocks terminated by `progress=continue` or
+  `progress=end`, understands `out_time_us` and `out_time_ms` as
+  microseconds, falls back to `out_time` clock values, ignores malformed
+  lines, unknown keys, and `N/A` values, and emits nothing for incomplete
+  blocks. Missing durations leave percentages unknown.
+- `format_bytes`, `format_duration`, `format_eta`, `format_percentage`,
+  `format_rate`, and `format_speed_multiplier` provide consistent human
+  labels for sizes, media times, ETAs, percentages, transfer rates, and
+  FFmpeg speed multipliers.
+- `DownloadProgressCallback` and `ProcessingProgressCallback` are the
+  callback types accepted by the downloader and FFmpeg APIs.
 
 ### FFprobe output validation (`mediaforge.validation`)
 
@@ -217,28 +259,28 @@ component:
   Every other or unknown combination falls back conservatively to MKV.
 - `merge_video_audio(video_path, audio_path, *, selection=None, container=None,
   output_dir=None, output_stem=None, ffmpeg_executable=None, timeout=None,
-  ffprobe_executable=None)` combines separate streams with FFmpeg stream copy
-  (`-map 0:v:0 -map 1:a:0 -c copy`). Output is never transcoded. Without an
-  explicit `container`, the supplied selection determines MP4 versus MKV;
-  without a selection, MP4-safe file extensions (`.mp4`, `.m4v`, `.mov`,
-  `.m4a`, `.aac`, `.mp3`) are used as a conservative fallback and everything
-  else uses MKV. The default output directory is the video's directory; when a
-  selection is present, a trailing `.f<format_id>` stream token is removed from
-  the default output stem.
+  ffprobe_executable=None, progress_callback=None)` combines separate streams
+  with FFmpeg stream copy (`-map 0:v:0 -map 1:a:0 -c copy`). Output is never
+  transcoded. Without an explicit `container`, the supplied selection
+  determines MP4 versus MKV; without a selection, MP4-safe file extensions
+  (`.mp4`, `.m4v`, `.mov`, `.m4a`, `.aac`, `.mp3`) are used as a conservative
+  fallback and everything else uses MKV. The default output directory is the
+  video's directory; when a selection is present, a trailing `.f<format_id>`
+  stream token is removed from the default output stem.
 - `remux_media(source_path, *, container, output_dir=None, output_stem=None,
-  ffmpeg_executable=None, timeout=None, ffprobe_executable=None)` copies all
-  streams (`-map 0 -c copy`) into an explicit `mp4` or `mkv` container.
-  Existing files are never overwritten; collisions receive ` (1)`, ` (2)`, and
-  so on.
+  ffmpeg_executable=None, timeout=None, ffprobe_executable=None,
+  progress_callback=None)` copies all streams (`-map 0 -c copy`) into an
+  explicit `mp4` or `mkv` container. Existing files are never overwritten;
+  collisions receive ` (1)`, ` (2)`, and so on.
 - `process_download(result, *, container=None, output_dir=None,
   output_stem=None, remove_sources=False, ffmpeg_executable=None, timeout=None,
-  ffprobe_executable=None)` connects processing to `DownloadResult`. Separate
-  video/audio downloads are merged, single files are remuxed only when an
-  explicit different `container` is requested, and otherwise a single file is
-  validated with FFprobe and returned unchanged without requiring FFmpeg.
-  Original downloaded files are preserved by default; setting
-  `remove_sources=True` removes them only after a new processed output has been
-  validated and published, including on merge or remux success.
+  ffprobe_executable=None, progress_callback=None)` connects processing to
+  `DownloadResult`. Separate video/audio downloads are merged, single files are
+  remuxed only when an explicit different `container` is requested, and
+  otherwise a single file is validated with FFprobe and returned unchanged
+  without requiring FFmpeg. Original downloaded files are preserved by default;
+  setting `remove_sources=True` removes them only after a new processed output
+  has been validated and published, including on merge or remux success.
 - `ProcessedMedia` is an immutable result with `path`, `container`, `size_bytes`,
   `operation` (`"merge"`, `"remux"`, or `"none"`), and `source_paths`.
 - Processing is lossless and container labels reflect the actual target
@@ -264,6 +306,24 @@ component:
   `PermissionDeniedError`, `FFmpegError`, and `FilenameError`. Optional
   `timeout`, when supplied, must be positive and finite and applies to both
   FFmpeg and FFprobe validation.
+- `progress_callback` receives `ProcessingProgress` snapshots (`started`,
+  `progress`, and `finished`) while FFmpeg runs. FFmpeg is invoked with
+  `-progress pipe:1` only when a callback is supplied; the lossless stream
+  copy arguments, output verification, FFprobe validation, and publication
+  behavior are unchanged. Total media duration is probed with FFprobe from the
+  source inputs on a best-effort basis before processing starts and is
+  reported as `None` when unavailable or when the probe fails. Progress
+  values such as processed media time, FFmpeg speed multiplier, and temporary
+  output size come directly from FFmpeg's progress blocks; missing values are
+  never fabricated. Validation-only `"none"` results do not invoke FFmpeg and
+  emit no processing progress. Callback exceptions are ignored so progress
+  reporting cannot disrupt processing or validation.
+- With a progress callback, FFmpeg stdout is parsed incrementally while
+  stderr is drained concurrently. Launch failures, nonzero exits, permission
+  and disk errors, and timeout failures preserve the existing domain error
+  mapping; a timeout kills the process, reports `returncode=None` with a
+  `TimeoutExpired` cause, and removes temporary output. Keyboard interrupts
+  terminate the running subprocess and clean up temporary artifacts.
 
 ### Command-line interface (`mediaforge.cli`)
 
@@ -294,13 +354,46 @@ component:
   for separate video/audio downloads. `process merge` and `process remux`
   report the published output path, operation, container, size, and source
   paths.
-- The CLI currently prints static result summaries only. Live progress bars,
-  percentages, speeds, and ETA updates remain reserved for Phase 7.
+- Interactive commands render a transient Rich live display on standard
+  error while work is in progress. `info` shows a `Fetching media
+  information` status; `download` progresses through fetching, downloading
+  each selected format, and processing or validation; `process merge` and
+  `process remux` show processing progress. The live display clears when the
+  operation ends, leaving the existing static summaries on standard output
+  and the existing `Error:`/`Interrupted.` messages on standard error.
+- The live display is enabled only when the progress console (standard error
+  in the CLI) is an interactive terminal and is not a dumb or unknown
+  terminal. Redirected, piped, non-interactive, `TERM=dumb`, and
+  `TERM=unknown` executions attach no progress callbacks, emit no live
+  display and no terminal control codes, and print only the existing static
+  output. A terminal without color support still renders the text and
+  progress bars without color styling.
+- Download rows show the format being downloaded (for example
+  `Downloading video f137` or `Downloading audio f140`), downloaded and
+  exact or estimated total sizes, percentage, transfer speed, ETA, fragment
+  counts when reported, elapsed time when no other metric is available, and
+  `Completed`/failure states. Unknown totals omit percentages and bars (an ETA
+  appears only if yt-dlp reports one) instead of inventing values; estimated
+  totals are marked with `~`.
+- Processing rows show `Merging video and audio` or `Remuxing media`,
+  processed media time and total duration when available, percentage,
+  FFmpeg speed multiplier, and `Completed` with duration and output size when
+  reported. When duration or progress information is unavailable, the row
+  shows only reported values (or `Starting...`/`Processing...`) and no
+  fabricated percentage. Completing processing hides completed download rows
+  and the stage status to keep the display focused.
+- On failure or Ctrl-C, unfinished live-display rows are marked `Failed` or
+  `Interrupted` before the transient display is cleared, then the existing
+  error or interrupt handling prints its concise message. Rendering,
+  callback, and Rich failures are isolated so they never abort or alter the
+  underlying extraction, download, processing, or validation workflow.
+- Fast operations clear the transient display immediately and leave only the
+  final summary, so no stale progress bars remain in the terminal scrollback.
 
 ## Main features
 
 The following capabilities summarize the project; status tags indicate what is
-available through the library and the CLI versus what is still planned.
+available through the library and the CLI.
 
 - **Media extraction (library and CLI implemented):** via the yt-dlp Python
   API, including available formats, title, duration, website details, codecs,
@@ -322,13 +415,17 @@ available through the library and the CLI versus what is still planned.
   validation, failure cleanup, and structured error mapping. Separate
   video/audio selections produce two verified files; `mediaforge download`
   merges them by default through the existing FFmpeg processing workflow
-  unless `--no-process` is specified.
+  unless `--no-process` is specified. An optional structured
+  `progress_callback` exposes normalized download progress without
+  interfering with downloads or FFprobe validation.
 - **FFmpeg integration (library and CLI implemented):** lossless merging and
   remuxing with stream copy, preferring MP4 when codecs are known to be
   compatible and falling back to MKV otherwise, exposed as
   `mediaforge process merge` and `mediaforge process remux`. No transcoding,
   no overwritten files, no mislabeled containers, and verified safe
-  publication.
+  publication. An optional `progress_callback` reports FFmpeg processing
+  media time, duration when available, speed, and output size from real
+  `-progress` output.
 - **Output validation (library and CLI implemented; integrated into download
   and processing workflows):** FFprobe inspection and verification of file
   existence, nonzero size, readable container, expected container, actual
@@ -337,10 +434,15 @@ available through the library and the CLI versus what is still planned.
   workflows pass the technical expectations available from source metadata and
   selected formats, and validation also covers single-file no-op processing
   results.
-- **Rich terminal progress UI (planned for Phase 7):** title, selected
-  quality, percentage, downloaded and total size, speed, ETA, and
-  completion/error states, driven by real download callbacks. The Phase 6 CLI
-  currently prints static metadata, format tables, and final summaries only.
+- **Rich terminal progress UX (library and CLI implemented):** an
+  interactive, transient live display on standard error shows extraction
+  stages, per-format download progress (downloaded/total size, percentage,
+  speed, ETA, fragments), and FFmpeg processing progress (processed media
+  time, duration, percentage, speed) with completion, failure, interruption,
+  and warning states. The display is driven by real yt-dlp and FFmpeg progress
+  data, never fabricates missing values, clears on completion, and falls
+  back to the existing static summaries in non-interactive, redirected,
+  piped, and dumb terminals.
 
 MediaForge does not attempt to bypass DRM or website access controls.
 
@@ -617,6 +719,53 @@ mediaforge process remux recording.mkv --container mp4 \
   --output-stem Recording --timeout 120
 ```
 
+### Progress reporting and terminal behavior
+
+When standard error is an interactive, non-dumb terminal, `mediaforge info`,
+`mediaforge download`, `mediaforge process merge`, and `mediaforge process
+remux` display a transient Rich live progress area on standard error:
+
+- The current stage is shown first (`Fetching media information`,
+  `Downloading media`, `Processing media`, or `Validating output`).
+- Each selected download format gets its own row with the format role and ID
+  (`Downloading video f137`, `Downloading audio f140`, or `Downloading f18`),
+  downloaded and total size, percentage, transfer speed, ETA, and fragment
+  counts when yt-dlp reports them. When only an estimated total is known,
+  sizes and percentages are marked with `~`. When no total is known, the row
+  shows the downloaded size without a percentage or bar; an ETA appears only
+  if yt-dlp reports one.
+- FFmpeg processing gets a row showing `Merging video and audio` or
+  `Remuxing media`, processed media time, total duration when FFprobe can
+  report it, percentage, and FFmpeg's speed multiplier. If duration or
+  progress information is unavailable, only reported values are shown.
+- Completed rows show `Completed` with the reported size or duration;
+  failures include a concise failure reason. On errors or Ctrl-C, unfinished
+  rows are marked `Failed` or `Interrupted` before the live area clears.
+- The live area is transient: when the command finishes it clears, and the
+  existing static result summary is printed to standard output (or the
+  existing `Error:`/`Interrupted.` message to standard error).
+
+Progress is attached to the library workflows only while the live display is
+enabled. Non-interactive execution, redirected or piped standard error,
+`TERM=dumb`, and `TERM=unknown` produce no live display, no progress
+callbacks, and no terminal control codes; only the existing static output is
+written. Redirecting standard output while standard error remains an
+interactive terminal still shows progress on standard error and writes the
+final summary to the redirected output. A terminal without color support
+still renders the text and bars without color styling. Very fast operations
+clear the transient display immediately, leaving only the final summary.
+
+```bash
+# In an interactive terminal: stage, per-format progress, processing, summary
+mediaforge download "https://example.com/video" --output ./downloads
+
+# Standard output redirected to a file; progress stays on the interactive stderr
+mediaforge download "https://example.com/video" >./summary.txt
+
+# Standard error redirected or piped: no live display, static output only
+mediaforge process merge video.mp4 audio.m4a 2>./process.log
+```
+
 ### Exit codes and error reporting
 
 | Exit code | Meaning |
@@ -633,8 +782,10 @@ printed to standard output; error messages are printed to standard error.
 
 ### Current CLI limitations
 
-- The CLI prints static metadata, format tables, and final summaries only.
-  Rich progress bars, percentages, speed, and ETA updates belong to Phase 7.
+- Live progress requires standard error to be an interactive, non-dumb
+  terminal. Redirected, piped, non-interactive, `TERM=dumb`, and
+  `TERM=unknown` runs print only static metadata, tables, and final
+  summaries, and progress is not written to log files.
 - Media processing is exposed as `process merge` and `process remux`.
   `process_download` is integrated into `download` and is not a separate CLI
   subcommand.
@@ -716,6 +867,56 @@ Merged and remuxed outputs are inspected by FFprobe before publication; on
 processing, validation, timeout, or interruption failures, no partial or
 unvalidated output is published and temporary files are removed.
 
+Structured progress is available directly from the library without any
+terminal rendering. Callback exceptions are ignored so progress reporting
+cannot interrupt downloads or processing:
+
+```python
+from mediaforge.downloader import download_media
+from mediaforge.ffmpeg import process_download
+from mediaforge.progress import DownloadProgress, ProcessingProgress
+
+
+def on_download(event: DownloadProgress) -> None:
+    if event.percentage is not None:
+        print(
+            event.format_id,
+            f"{event.percentage:.1f}%",
+            event.downloaded_bytes,
+            event.total_bytes_estimate or event.total_bytes,
+            event.speed,
+            event.eta,
+        )
+
+
+def on_processing(event: ProcessingProgress) -> None:
+    print(
+        event.status,
+        event.operation,
+        event.out_time_seconds,
+        event.duration_seconds,
+        event.speed,
+        event.total_size_bytes,
+    )
+
+
+download = download_media(
+    extraction,
+    selection,
+    output_dir="./downloads",
+    progress_callback=on_download,
+)
+processed = process_download(download, progress_callback=on_processing)
+```
+
+`download_media` keeps its existing raw `progress_hook` pass-through
+behavior; `progress_callback` can be used alone or alongside it.
+`process_download`, `merge_video_audio`, and `remux_media` emit processing
+progress only when FFmpeg actually runs, so validation-only `"none"` results
+emit no processing snapshots. `mediaforge.progress` supplies
+`parse_ytdlp_progress` and `FFmpegProgressParser` for consuming raw yt-dlp
+mappings or FFmpeg `-progress` output directly.
+
 ## Quality selection
 
 Quality selection is implemented in `mediaforge.formats` as a **maximum
@@ -783,7 +984,10 @@ and `--timeout` for `process` commands.
 
 Downloads require FFprobe and verify each output before returning success.
 FFmpeg processing requires both tools. Single-file no-op processing does not
-invoke FFmpeg, but it still validates the existing file with FFprobe.
+invoke FFmpeg, but it still validates the existing file with FFprobe. When a
+processing progress callback is supplied, FFprobe is also used for a
+best-effort duration probe before FFmpeg starts; if that probe fails or reports
+no duration, processing continues and progress is shown without a percentage.
 
 ## Troubleshooting
 
@@ -804,9 +1008,23 @@ invoke FFmpeg, but it still validates the existing file with FFprobe.
   printed to standard error as `Error: ...`; follow the message to correct
   the URL, format selection, output path, FFmpeg/FFprobe installation, or
   media validation failure.
-- **No progress bar during downloads** — the Phase 6 CLI reports final
-  results only; Rich progress bars and live percentage/speed/ETA updates are
-  planned for Phase 7.
+- **No live progress display** — live progress is shown only when standard
+  error is an interactive, non-dumb terminal. Redirected or piped standard
+  error, non-interactive execution, `TERM=dumb`, and `TERM=unknown` print only
+  the static result summaries. Operations that finish very quickly also clear
+  their transient display immediately, leaving only the summary. Run
+  `mediaforge download URL` in an interactive terminal to see the staged
+  progress display; final results and errors are always available without it.
+- **Processing progress has no percentage** — the total media duration is
+  probed with FFprobe on a best-effort basis. If FFprobe cannot report a
+  duration for the inputs, processing rows show the reported processed media
+  time and speed without inventing a percentage. Download progress percentages
+  are omitted when neither exact nor estimated totals are reported by yt-dlp.
+- **Progress values are missing or unusual** — MediaForge never fabricates
+  sizes, speeds, ETAs, or percentages. Missing, malformed, negative,
+  non-finite, or `N/A` values are ignored, and estimated download totals are
+  marked with `~`. The underlying download or processing operation is not
+  affected by progress rendering failures.
 - **`OutputValidationError`** — the output file was missing, empty, unreadable
   as media, had an unexpected container, lacked a required audio/video stream,
   contained an unwanted stream, or failed duration, resolution, codec, or
@@ -848,6 +1066,7 @@ MediaForge/
 │       ├── cli/
 │       │   ├── __init__.py
 │       │   ├── _common.py
+│       │   ├── _progress.py
 │       │   ├── download.py
 │       │   ├── info.py
 │       │   └── process.py
@@ -857,11 +1076,13 @@ MediaForge/
 │       ├── ffmpeg.py
 │       ├── filenames.py
 │       ├── formats.py
+│       ├── progress.py
 │       └── validation.py
 └── tests/
     ├── __init__.py
     ├── test_cli.py
     ├── test_cli_integration.py
+    ├── test_cli_progress.py
     ├── test_downloader.py
     ├── test_errors.py
     ├── test_extraction.py
@@ -869,14 +1090,18 @@ MediaForge/
     ├── test_ffmpeg_integration.py
     ├── test_filenames.py
     ├── test_formats.py
+    ├── test_progress.py
+    ├── test_progress_integration.py
+    ├── test_real_progress_integration.py
+    ├── test_terminal_progress.py
     ├── test_validation.py
     └── test_validation_metadata.py
 ```
 
-Planned module for a later phase (not yet created):
-
-- `progress.py` — Rich progress reporting and advanced terminal progress
-  displays (Phase 7)
+- `mediaforge.progress` contains terminal-independent event models, parsers,
+  and formatting helpers.
+- `mediaforge.cli._progress` contains the Rich terminal renderer used by the
+  CLI command handlers.
 
 ## Development
 
@@ -889,12 +1114,17 @@ pytest
 The test suite includes deterministic mocked CLI, download, FFmpeg, and
 FFprobe tests plus real local-media integration tests that generate fixtures
 with FFmpeg and verify results with FFprobe. CLI unit tests cover `info`,
-`download`, and `process` behavior with mocked library boundaries; CLI
-integration tests exercise `download` through a fake yt-dlp transport with
-real FFprobe validation and real FFmpeg merging, and `process merge`/`remux`
-against generated media fixtures. They do not require external websites or
-network access; real integration tests skip cleanly when FFmpeg, FFprobe, or
-required encoders are unavailable.
+`download`, and `process` behavior with mocked library boundaries;
+interactive CLI progress tests verify callbacks, stage transitions, per-format
+download rows, processing rows, failures, interruptions, and terminal
+capability gating; CLI integration tests exercise `download` through a fake
+yt-dlp transport with real FFprobe validation and real FFmpeg merging, and
+`process merge`/`remux` against generated media fixtures. Progress tests cover
+yt-dlp progress parsing, FFmpeg `-progress` parsing, unknown/malformed values,
+callback isolation, subprocess timeout and cleanup, and real FFmpeg progress
+callbacks through the library and CLI handlers. They do not require external
+websites or network access; real integration tests skip cleanly when FFmpeg,
+FFprobe, or required encoders are unavailable.
 
 ## License
 

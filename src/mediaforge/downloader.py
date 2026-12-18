@@ -6,7 +6,8 @@ downloaded individually: muxed or audio-only selections produce one file, while
 a separate video/audio selection produces two independent files that can be
 combined losslessly with :func:`mediaforge.ffmpeg.process_download`. Downloaded
 outputs are validated with FFprobe before success is reported. This module
-itself does not invoke FFmpeg or provide a terminal progress UI.
+itself does not invoke FFmpeg or render a terminal progress UI, but it can
+forward normalized progress snapshots through an optional callback.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from mediaforge.filenames import (
     sanitize_filename,
 )
 from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge.progress import DownloadProgressCallback, parse_ytdlp_progress
 from mediaforge.validation import find_ffprobe, validate_media
 
 __all__ = [
@@ -614,10 +616,26 @@ def _validate_path_arg(output_dir: object) -> Path:
         ) from exc
 
 
+def _make_progress_callback_hook(
+    callback: DownloadProgressCallback,
+) -> Callable[[Mapping[str, Any]], None]:
+    def hook(data: Mapping[str, Any]) -> None:
+        try:
+            event = parse_ytdlp_progress(data)
+            if event is not None:
+                callback(event)
+        except Exception:
+            # Progress reporting must never interfere with a download.
+            pass
+
+    return hook
+
+
 def _build_download_options(
     plan: _DownloadPlan,
     socket_timeout: float | None,
     progress_hook: Callable[[Mapping[str, Any]], Any] | None,
+    progress_callback: DownloadProgressCallback | None = None,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
@@ -643,8 +661,13 @@ def _build_download_options(
     }
     if socket_timeout is not None:
         options["socket_timeout"] = socket_timeout
+    hooks: list[Callable[[Mapping[str, Any]], Any]] = []
     if progress_hook is not None:
-        options["progress_hooks"] = [progress_hook]
+        hooks.append(progress_hook)
+    if progress_callback is not None:
+        hooks.append(_make_progress_callback_hook(progress_callback))
+    if hooks:
+        options["progress_hooks"] = hooks
     return options
 
 
@@ -835,8 +858,11 @@ def _execute_download(
     plan: _DownloadPlan,
     socket_timeout: float | None,
     progress_hook: Callable[[Mapping[str, Any]], Any] | None,
+    progress_callback: DownloadProgressCallback | None,
 ) -> Any:
-    options = _build_download_options(plan, socket_timeout, progress_hook)
+    options = _build_download_options(
+        plan, socket_timeout, progress_hook, progress_callback
+    )
     try:
         with YoutubeDL(options) as ydl:
             return ydl.extract_info(url, download=True)
@@ -1098,12 +1124,14 @@ def _validate_download_call(
     filename_stem: object,
     socket_timeout: object,
     progress_hook: object,
+    progress_callback: object,
 ) -> tuple[
     str,
     float | None,
     Path,
     str | None,
     Callable[[Mapping[str, Any]], Any] | None,
+    DownloadProgressCallback | None,
 ]:
     if not isinstance(extraction, ExtractionResult):
         raise TypeError("extraction must be an ExtractionResult")
@@ -1113,12 +1141,21 @@ def _validate_download_call(
         raise TypeError("filename_stem must be a string or None")
     if progress_hook is not None and not callable(progress_hook):
         raise TypeError("progress_hook must be callable or None")
+    if progress_callback is not None and not callable(progress_callback):
+        raise TypeError("progress_callback must be callable or None")
 
     directory = _validate_path_arg(output_dir)
     timeout = validate_socket_timeout(socket_timeout)
     url = validate_media_url(extraction.metadata.source_url)
     _validate_selection_against_extraction(extraction, selection)
-    return url, timeout, directory, filename_stem, progress_hook
+    return (
+        url,
+        timeout,
+        directory,
+        filename_stem,
+        progress_hook,
+        progress_callback,
+    )
 
 
 def download_media(
@@ -1129,6 +1166,7 @@ def download_media(
     filename_stem: str | None = None,
     socket_timeout: float | None = DEFAULT_SOCKET_TIMEOUT,
     progress_hook: Callable[[Mapping[str, Any]], Any] | None = None,
+    progress_callback: DownloadProgressCallback | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
 ) -> DownloadResult:
     """Download the selected formats using yt-dlp and validate the outputs.
@@ -1165,6 +1203,11 @@ def download_media(
         progress_hook: Optional callback passed through unchanged to yt-dlp's
             ``progress_hooks``. No terminal progress display is implemented
             here.
+        progress_callback: Optional callback receiving normalized
+            :class:`mediaforge.progress.DownloadProgress` snapshots for every
+            yt-dlp progress update. Exceptions raised by the callback are
+            ignored so progress reporting cannot interfere with the download.
+            It may be supplied together with ``progress_hook``.
         ffprobe_executable: Optional FFprobe name or path used to validate all
             downloaded outputs. Defaults to searching for ``"ffprobe"`` on
             ``PATH``.
@@ -1201,6 +1244,7 @@ def download_media(
         directory,
         validated_stem,
         validated_hook,
+        validated_callback,
     ) = _validate_download_call(
         extraction,
         selection,
@@ -1208,6 +1252,7 @@ def download_media(
         filename_stem,
         socket_timeout,
         progress_hook,
+        progress_callback,
     )
     ffprobe_path = find_ffprobe(ffprobe_executable)
 
@@ -1230,7 +1275,9 @@ def download_media(
                     f"{plan.artifact_prefix}"
                 )
             attempted_plans.append(plan)
-            info = _execute_download(url, plan, timeout, validated_hook)
+            info = _execute_download(
+                url, plan, timeout, validated_hook, validated_callback
+            )
             _validate_download_info(info, plan)
             output_path = _resolve_downloaded_path(info, plan, directory)
             downloaded_file = _verify_downloaded_file(

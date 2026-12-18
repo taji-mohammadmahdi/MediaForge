@@ -14,6 +14,7 @@ from mediaforge.cli._common import (
     format_size,
     positive_timeout,
 )
+from mediaforge.cli._progress import TerminalProgress
 from mediaforge.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
@@ -153,8 +154,16 @@ def render_media_info(result: ExtractionResult, console: Console) -> None:
     _render_formats(console, result.formats)
 
 
-def run(args: argparse.Namespace, console: Console) -> int:
+def run(
+    args: argparse.Namespace,
+    console: Console,
+    *,
+    progress_console: Console | None = None,
+) -> int:
     """Execute the ``info`` command."""
-    result = extract_media(args.url, socket_timeout=args.socket_timeout)
+    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    with reporter:
+        reporter.stage("Fetching media information")
+        result = extract_media(args.url, socket_timeout=args.socket_timeout)
     render_media_info(result, console)
     return EXIT_SUCCESS

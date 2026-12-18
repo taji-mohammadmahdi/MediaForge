@@ -14,6 +14,7 @@ from mediaforge.cli._common import (
     positive_timeout,
     processing_container,
 )
+from mediaforge.cli._progress import TerminalProgress
 from mediaforge.ffmpeg import (
     ProcessedMedia,
     merge_video_audio,
@@ -132,32 +133,51 @@ def render_processed_media(console: Console, processed: ProcessedMedia) -> None:
         console.print(f"Sources: {escape(sources)}")
 
 
-def run_merge(args: argparse.Namespace, console: Console) -> int:
+def run_merge(
+    args: argparse.Namespace,
+    console: Console,
+    *,
+    progress_console: Console | None = None,
+) -> int:
     """Execute ``mediaforge process merge``."""
-    processed = merge_video_audio(
-        args.video,
-        args.audio,
-        container=args.container,
-        output_dir=args.output,
-        output_stem=args.output_stem,
-        ffmpeg_executable=args.ffmpeg,
-        timeout=args.timeout,
-        ffprobe_executable=args.ffprobe,
-    )
+    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    merge_kwargs: dict[str, object] = {
+        "container": args.container,
+        "output_dir": args.output,
+        "output_stem": args.output_stem,
+        "ffmpeg_executable": args.ffmpeg,
+        "timeout": args.timeout,
+        "ffprobe_executable": args.ffprobe,
+    }
+    with reporter:
+        reporter.stage("Processing media")
+        if reporter.enabled:
+            merge_kwargs["progress_callback"] = reporter.processing_progress
+        processed = merge_video_audio(args.video, args.audio, **merge_kwargs)
     render_processed_media(console, processed)
     return EXIT_SUCCESS
 
 
-def run_remux(args: argparse.Namespace, console: Console) -> int:
+def run_remux(
+    args: argparse.Namespace,
+    console: Console,
+    *,
+    progress_console: Console | None = None,
+) -> int:
     """Execute ``mediaforge process remux``."""
-    processed = remux_media(
-        args.source,
-        container=args.container,
-        output_dir=args.output,
-        output_stem=args.output_stem,
-        ffmpeg_executable=args.ffmpeg,
-        timeout=args.timeout,
-        ffprobe_executable=args.ffprobe,
-    )
+    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    remux_kwargs: dict[str, object] = {
+        "container": args.container,
+        "output_dir": args.output,
+        "output_stem": args.output_stem,
+        "ffmpeg_executable": args.ffmpeg,
+        "timeout": args.timeout,
+        "ffprobe_executable": args.ffprobe,
+    }
+    with reporter:
+        reporter.stage("Processing media")
+        if reporter.enabled:
+            remux_kwargs["progress_callback"] = reporter.processing_progress
+        processed = remux_media(args.source, **remux_kwargs)
     render_processed_media(console, processed)
     return EXIT_SUCCESS

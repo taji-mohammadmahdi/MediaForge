@@ -14,6 +14,7 @@ from mediaforge.cli._common import (
     positive_timeout,
     processing_container,
 )
+from mediaforge.cli._progress import TerminalProgress
 from mediaforge.downloader import DownloadResult, download_media
 from mediaforge.errors import InvalidQualityError
 from mediaforge.extraction import (
@@ -180,38 +181,69 @@ def render_download_result(
         )
 
 
-def run(args: argparse.Namespace, console: Console) -> int:
+def run(
+    args: argparse.Namespace,
+    console: Console,
+    *,
+    progress_console: Console | None = None,
+) -> int:
     """Execute the ``download`` command."""
-    extraction = extract_media(args.url, socket_timeout=args.socket_timeout)
-    if args.format_spec is not None:
-        selection = select_formats_by_id(extraction.formats, args.format_spec)
-    else:
-        selection = select_format(extraction.formats, args.quality)
-
-    download = download_media(
-        extraction,
-        selection,
-        output_dir=args.output,
-        filename_stem=args.filename,
-        socket_timeout=args.socket_timeout,
-        ffprobe_executable=args.ffprobe,
-    )
-
-    processed: ProcessedMedia | None = None
-    should_process = not args.no_process and (
-        download.needs_merge or args.container is not None
-    )
-    if should_process:
-        processed = process_download(
-            download,
-            container=args.container,
-            output_dir=download.output_dir,
-            output_stem=args.filename,
-            remove_sources=args.remove_sources,
-            ffmpeg_executable=args.ffmpeg,
-            timeout=args.process_timeout,
-            ffprobe_executable=args.ffprobe,
+    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    with reporter:
+        reporter.stage("Fetching media information")
+        extraction = extract_media(
+            args.url, socket_timeout=args.socket_timeout
         )
+        if args.format_spec is not None:
+            selection = select_formats_by_id(
+                extraction.formats, args.format_spec
+            )
+        else:
+            selection = select_format(extraction.formats, args.quality)
+        reporter.set_formats(selection.formats)
+
+        reporter.stage("Downloading media")
+        download_kwargs: dict[str, object] = {
+            "output_dir": args.output,
+            "filename_stem": args.filename,
+            "socket_timeout": args.socket_timeout,
+            "ffprobe_executable": args.ffprobe,
+        }
+        if reporter.enabled:
+            download_kwargs["progress_callback"] = (
+                reporter.download_progress
+            )
+        download = download_media(extraction, selection, **download_kwargs)
+
+        processed: ProcessedMedia | None = None
+        should_process = not args.no_process and (
+            download.needs_merge or args.container is not None
+        )
+        if should_process:
+            current_container = (
+                download.primary_path.suffix.lstrip(".").lower() or None
+            )
+            if (
+                download.needs_merge
+                or args.container != current_container
+            ):
+                reporter.stage("Processing media")
+            else:
+                reporter.stage("Validating output")
+            process_kwargs: dict[str, object] = {
+                "container": args.container,
+                "output_dir": download.output_dir,
+                "output_stem": args.filename,
+                "remove_sources": args.remove_sources,
+                "ffmpeg_executable": args.ffmpeg,
+                "timeout": args.process_timeout,
+                "ffprobe_executable": args.ffprobe,
+            }
+            if reporter.enabled:
+                process_kwargs["progress_callback"] = (
+                    reporter.processing_progress
+                )
+            processed = process_download(download, **process_kwargs)
 
     render_download_result(
         console,

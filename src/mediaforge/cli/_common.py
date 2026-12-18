@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import math
 
+from mediaforge.progress import format_bytes, format_duration as _format_duration
+
 EXIT_SUCCESS = 0
 """Exit code for a successful command."""
 
@@ -50,28 +52,12 @@ def processing_container(value: str) -> str:
 
 def format_size(size_bytes: int | None) -> str:
     """Return a human-readable binary size label."""
-    if size_bytes is None:
-        return "unknown"
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    value = float(size_bytes)
-    for unit in ("KiB", "MiB", "GiB", "TiB", "PiB"):
-        value /= 1024.0
-        if value < 1024.0 or unit == "PiB":
-            return f"{value:.1f} {unit}"
-    return f"{value:.1f} PiB"
+    return format_bytes(size_bytes)
 
 
 def format_duration(seconds: float | None) -> str | None:
     """Return an ``H:MM:SS`` or ``M:SS`` label, or ``None`` when unknown."""
-    if seconds is None:
-        return None
-    total_seconds = int(seconds)
-    hours, remainder = divmod(total_seconds, 3600)
-    minutes, secs = divmod(remainder, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
+    return _format_duration(seconds)
 
 
 def operation_label(operation: str) -> str:

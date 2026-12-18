@@ -2,8 +2,10 @@
 
 This module locates and invokes FFmpeg to combine separately downloaded video
 and audio streams and to remux media into a compatible container without
-re-encoding. It performs lossless stream copies only, renders no progress UI,
-and validates every processed output with FFprobe before publication.
+re-encoding. It performs lossless stream copies only, renders no terminal
+progress UI, validates every processed output with FFprobe before
+publication, and can report normalized processing progress through an
+optional callback.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -38,6 +41,11 @@ from mediaforge.filenames import (
     sanitize_filename,
 )
 from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge.progress import (
+    FFmpegProgressParser,
+    ProcessingProgress,
+    ProcessingProgressCallback,
+)
 from mediaforge.validation import inspect_media, validate_media
 
 __all__ = [
@@ -580,11 +588,228 @@ def _raise_classified_ffmpeg_failure(
     raise error
 
 
+def _validate_progress_callback(
+    progress_callback: ProcessingProgressCallback | None,
+) -> ProcessingProgressCallback | None:
+    if progress_callback is not None and not callable(progress_callback):
+        raise TypeError("progress_callback must be callable or None")
+    return progress_callback
+
+
+def _notify_processing_progress(
+    callback: ProcessingProgressCallback,
+    event: ProcessingProgress,
+) -> None:
+    try:
+        callback(event)
+    except Exception:
+        # Progress reporting must never interfere with media processing.
+        pass
+
+
+def _probe_processing_duration(
+    source_paths: Sequence[Path],
+    ffprobe_executable: str | os.PathLike[str] | None,
+    timeout: float | None,
+) -> float | None:
+    """Best-effort source duration probe used only for progress reporting."""
+    for source in source_paths:
+        try:
+            inspection = inspect_media(
+                source,
+                ffprobe_executable=ffprobe_executable,
+                timeout=timeout,
+            )
+        except Exception:
+            continue
+        duration = getattr(inspection, "duration", None)
+        if isinstance(duration, bool) or not isinstance(
+            duration, (int, float)
+        ):
+            continue
+        value = float(duration)
+        if math.isfinite(value) and value > 0:
+            return value
+    return None
+
+
+def _translate_launch_error(
+    exc: OSError, executable: Path, command: list[str]
+) -> MediaForgeError:
+    if isinstance(exc, FileNotFoundError):
+        return FFmpegNotFoundError(
+            f"FFmpeg executable could not be started: {executable}"
+        )
+    if isinstance(exc, PermissionError):
+        return PermissionDeniedError(
+            f"Unable to execute FFmpeg executable: {executable}"
+        )
+    mapped = _filesystem_error(
+        exc, f"Unable to execute FFmpeg executable {executable}"
+    )
+    if isinstance(mapped, (DiskSpaceError, PermissionDeniedError)):
+        return mapped
+    return FFmpegExecutionError(str(mapped), command=command)
+
+
+def _drain_stream(stream: Any, chunks: list[str]) -> None:
+    if stream is None:
+        return
+    try:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            chunks.append(_coerce_text(chunk))
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _kill_process_quietly(process: subprocess.Popen[str]) -> None:
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _run_ffmpeg_with_progress(
+    executable: Path,
+    arguments: Sequence[str],
+    timeout: float | None,
+    *,
+    progress_callback: ProcessingProgressCallback,
+    duration_seconds: float | None,
+    operation: str | None,
+) -> None:
+    command = [str(executable), *arguments]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except OSError as exc:
+        raise _translate_launch_error(exc, executable, command) from exc
+
+    stderr_chunks: list[str] = []
+    stdout_parts: list[str] = []
+    stderr_thread = threading.Thread(
+        target=_drain_stream,
+        args=(process.stderr, stderr_chunks),
+        name="mediaforge-ffmpeg-stderr",
+        daemon=True,
+    )
+    stderr_thread.start()
+    parser = FFmpegProgressParser(
+        operation=operation,
+        duration_seconds=duration_seconds,
+    )
+    timed_out = threading.Event()
+    timer: threading.Timer | None = None
+    if timeout is not None:
+
+        def kill_on_timeout() -> None:
+            timed_out.set()
+            _kill_process_quietly(process)
+
+        timer = threading.Timer(timeout, kill_on_timeout)
+        timer.daemon = True
+        timer.start()
+
+    returncode: int | None = None
+    try:
+        try:
+            stdout_stream = process.stdout
+            if stdout_stream is not None:
+                for line in stdout_stream:
+                    event = parser.feed_line(line)
+                    if event is not None:
+                        _notify_processing_progress(progress_callback, event)
+                    elif "=" not in line and line.strip():
+                        if len(stdout_parts) < 50:
+                            stdout_parts.append(line)
+            returncode = process.wait()
+        except BaseException:
+            _kill_process_quietly(process)
+            try:
+                process.wait(timeout=5.0)
+            except Exception:
+                pass
+            raise
+    finally:
+        if timer is not None:
+            timer.cancel()
+        stdout_stream = getattr(process, "stdout", None)
+        if stdout_stream is not None:
+            try:
+                stdout_stream.close()
+            except (OSError, ValueError):
+                pass
+        stderr_thread.join(timeout=5.0)
+
+    stderr = "".join(stderr_chunks)
+    stdout_text = "".join(stdout_parts)
+    if timed_out.is_set() and returncode != 0:
+        diagnostic = _clean_diagnostic(stderr or stdout_text)
+        if timeout is None:
+            message = "FFmpeg timed out"
+        else:
+            message = f"FFmpeg timed out after {timeout:g} seconds"
+        if diagnostic:
+            message = f"{message}: {diagnostic}"
+        timeout_error = subprocess.TimeoutExpired(
+            command,
+            timeout if timeout is not None else 0.0,
+            output=stdout_text or None,
+            stderr=stderr or None,
+        )
+        raise FFmpegExecutionError(
+            message,
+            command=command,
+            returncode=None,
+            stderr=stderr or None,
+        ) from timeout_error
+    if returncode != 0:
+        diagnostic_source = stderr or stdout_text
+        diagnostic = _clean_diagnostic(diagnostic_source)
+        suffix = f": {diagnostic}" if diagnostic else ""
+        error = FFmpegExecutionError(
+            f"FFmpeg failed with exit code {returncode}{suffix}",
+            command=command,
+            returncode=returncode,
+            stderr=stderr or None,
+        )
+        _raise_classified_ffmpeg_failure(diagnostic_source, error)
+
+
 def _run_ffmpeg(
     executable: Path,
     arguments: Sequence[str],
     timeout: float | None,
+    *,
+    progress_callback: ProcessingProgressCallback | None = None,
+    duration_seconds: float | None = None,
+    operation: str | None = None,
 ) -> None:
+    if progress_callback is not None:
+        _run_ffmpeg_with_progress(
+            executable,
+            arguments,
+            timeout,
+            progress_callback=progress_callback,
+            duration_seconds=duration_seconds,
+            operation=operation,
+        )
+        return
     command = [str(executable), *arguments]
     try:
         completed = subprocess.run(
@@ -612,23 +837,8 @@ def _run_ffmpeg(
             returncode=None,
             stderr=stderr or None,
         ) from exc
-    except FileNotFoundError as exc:
-        raise FFmpegNotFoundError(
-            f"FFmpeg executable could not be started: {executable}"
-        ) from exc
-    except PermissionError as exc:
-        raise PermissionDeniedError(
-            f"Unable to execute FFmpeg executable: {executable}"
-        ) from exc
     except OSError as exc:
-        mapped = _filesystem_error(
-            exc, f"Unable to execute FFmpeg executable {executable}"
-        )
-        if isinstance(mapped, (DiskSpaceError, PermissionDeniedError)):
-            raise mapped from exc
-        raise FFmpegExecutionError(
-            str(mapped), command=command
-        ) from exc
+        raise _translate_launch_error(exc, executable, command) from exc
 
     stderr = _coerce_text(getattr(completed, "stderr", None))
     stdout = _coerce_text(getattr(completed, "stdout", None))
@@ -708,15 +918,36 @@ def _process_to_output(
     source_paths: tuple[Path, ...],
     ffprobe_executable: str | os.PathLike[str] | None,
     selection: FormatSelection | None = None,
+    progress_callback: ProcessingProgressCallback | None = None,
 ) -> ProcessedMedia:
+    duration_seconds: float | None = None
+    if progress_callback is not None:
+        duration_seconds = _probe_processing_duration(
+            source_paths, ffprobe_executable, timeout
+        )
+        _notify_processing_progress(
+            progress_callback,
+            ProcessingProgress(
+                status="started",
+                operation=operation,
+                duration_seconds=duration_seconds,
+            ),
+        )
     temp_path = _create_temp_output(directory, container)
     try:
-        arguments = [
-            *_FFMPEG_BASE_ARGUMENTS,
-            *input_arguments,
-            str(temp_path),
-        ]
-        _run_ffmpeg(ffmpeg_path, arguments, timeout)
+        arguments = [*_FFMPEG_BASE_ARGUMENTS]
+        if progress_callback is not None:
+            arguments.extend(("-progress", "pipe:1"))
+        arguments.extend(input_arguments)
+        arguments.append(str(temp_path))
+        _run_ffmpeg(
+            ffmpeg_path,
+            arguments,
+            timeout,
+            progress_callback=progress_callback,
+            duration_seconds=duration_seconds,
+            operation=operation,
+        )
         size = _verify_temp_output(temp_path, directory)
         _validate_temp_output(
             temp_path=temp_path,
@@ -770,6 +1001,7 @@ def merge_video_audio(
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
+    progress_callback: ProcessingProgressCallback | None = None,
 ) -> ProcessedMedia:
     """Combine separate video and audio files without re-encoding.
 
@@ -805,6 +1037,12 @@ def merge_video_audio(
             seconds.
         ffprobe_executable: Optional FFprobe name or path. Defaults to
             searching for ``"ffprobe"`` on ``PATH``.
+        progress_callback: Optional callback receiving normalized
+            :class:`mediaforge.progress.ProcessingProgress` snapshots while
+            FFmpeg runs. Total media duration is probed from the inputs on a
+            best-effort basis for progress percentage; missing durations are
+            reported as ``None``. Callback exceptions are ignored so progress
+            reporting cannot interrupt processing.
 
     Returns:
         A :class:`ProcessedMedia` result describing the merged file.
@@ -826,6 +1064,7 @@ def merge_video_audio(
     """
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
+    validated_progress = _validate_progress_callback(progress_callback)
     if selection is not None:
         if not isinstance(selection, FormatSelection):
             raise TypeError("selection must be a FormatSelection or None")
@@ -883,6 +1122,7 @@ def merge_video_audio(
         source_paths=(video, audio),
         ffprobe_executable=ffprobe_executable,
         selection=selection,
+        progress_callback=validated_progress,
     )
 
 
@@ -895,6 +1135,7 @@ def remux_media(
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
+    progress_callback: ProcessingProgressCallback | None = None,
 ) -> ProcessedMedia:
     """Remux a media file into another container without re-encoding.
 
@@ -918,6 +1159,12 @@ def remux_media(
             seconds.
         ffprobe_executable: Optional FFprobe name or path. Defaults to
             searching for ``"ffprobe"`` on ``PATH``.
+        progress_callback: Optional callback receiving normalized
+            :class:`mediaforge.progress.ProcessingProgress` snapshots while
+            FFmpeg runs. Total media duration is probed from the source on a
+            best-effort basis for progress percentage; missing durations are
+            reported as ``None``. Callback exceptions are ignored so progress
+            reporting cannot interrupt processing.
 
     Returns:
         A :class:`ProcessedMedia` result describing the remuxed file.
@@ -940,6 +1187,7 @@ def remux_media(
     """
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
+    validated_progress = _validate_progress_callback(progress_callback)
     target_container = _validate_container(container)
     source = _validate_input_file(source_path, "source_path")
     directory = _resolve_output_directory(output_dir, source.parent)
@@ -965,6 +1213,7 @@ def remux_media(
         operation="remux",
         source_paths=(source,),
         ffprobe_executable=ffprobe_executable,
+        progress_callback=validated_progress,
     )
 
 
@@ -1084,6 +1333,7 @@ def process_download(
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
+    progress_callback: ProcessingProgressCallback | None = None,
 ) -> ProcessedMedia:
     """Process and validate the media files from a download result.
 
@@ -1117,6 +1367,11 @@ def process_download(
             seconds.
         ffprobe_executable: Optional FFprobe name or path. Defaults to
             searching for ``"ffprobe"`` on ``PATH``.
+        progress_callback: Optional callback receiving normalized
+            :class:`mediaforge.progress.ProcessingProgress` snapshots while
+            FFmpeg merges or remuxes media. Validation-only ``"none"``
+            results do not invoke FFmpeg and therefore emit no processing
+            progress. Callback exceptions are ignored.
 
     Returns:
         A :class:`ProcessedMedia` result describing the validated final output.
@@ -1142,6 +1397,7 @@ def process_download(
         raise TypeError("remove_sources must be a boolean")
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
+    validated_progress = _validate_progress_callback(progress_callback)
     if output_dir is not None and not isinstance(
         output_dir, (str, os.PathLike)
     ):
@@ -1173,6 +1429,7 @@ def process_download(
             ffmpeg_executable=ffmpeg_executable,
             timeout=validated_timeout,
             ffprobe_executable=ffprobe_executable,
+            progress_callback=validated_progress,
         )
         if remove_sources:
             _remove_sources(processed.source_paths, processed.path)
@@ -1217,6 +1474,7 @@ def process_download(
         ffmpeg_executable=ffmpeg_executable,
         timeout=validated_timeout,
         ffprobe_executable=ffprobe_executable,
+        progress_callback=validated_progress,
     )
     if remove_sources:
         _remove_sources(processed.source_paths, processed.path)

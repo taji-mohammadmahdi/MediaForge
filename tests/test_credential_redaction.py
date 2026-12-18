@@ -31,7 +31,6 @@ from mediaforge.errors import (
     InvalidMediaFormatError,
     InvalidURLError,
     NetworkError,
-    UnsupportedURLError,
 )
 from mediaforge.extraction import (
     ExtractionResult,

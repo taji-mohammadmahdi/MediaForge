@@ -753,6 +753,9 @@ and exercises installed `info`, `download`, `process merge`, and
 
 The GitHub Actions workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
+- **Lint job:** Ubuntu with Python 3.11 installs the development dependencies
+  and runs `python -m ruff check .` with the Ruff configuration from
+  `pyproject.toml`.
 - **Tests matrix:** Ubuntu, macOS, and Windows runners across Python 3.11,
   3.12, 3.13, and 3.14. Each job installs FFmpeg and FFprobe, installs the
   package in editable mode with `.[dev]`, checks dependency consistency with
@@ -1546,6 +1549,7 @@ Unresolved release prerequisites:
 ```bash
 source .venv/bin/activate
 python -m pip install -e ".[dev]"
+python -m ruff check .
 pytest
 ```
 

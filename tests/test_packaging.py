@@ -152,6 +152,7 @@ class TestPackagingConfiguration:
         optional = project["optional-dependencies"]
         assert "pytest>=8.0.0" in optional["dev"]
         assert "build>=1.0.0" in optional["dev"]
+        assert any(dep.startswith("ruff") for dep in optional["dev"])
         assert "build>=1.0.0" in optional["release"]
         assert "twine>=5.0.0" in optional["release"]
         urls = project["urls"]
@@ -320,6 +321,7 @@ class TestPackagingConfiguration:
             "choco install ffmpeg",
             'python -m pip install -e ".[dev]"',
             "python -m pip check",
+            "python -m ruff check .",
             "python -m pytest -q",
             "python -m build",
             "python -m twine check dist/*",
@@ -345,6 +347,7 @@ class TestPackagingConfiguration:
             "Release preparation",
             "python -m build",
             "python -m twine check dist/*",
+            "python -m ruff check .",
             "MEDIAFORGE_PACKAGING_TESTS=1",
             "MEDIAFORGE_NETWORK_TESTS=1",
         ):

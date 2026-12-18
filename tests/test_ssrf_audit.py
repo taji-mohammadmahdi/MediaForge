@@ -34,7 +34,6 @@ from mediaforge._network import (
     SecureYoutubeDL,
     is_restricted_address,
     validate_proxy_url,
-    validate_public_url,
 )
 from mediaforge.cli import build_parser
 from mediaforge.errors import InvalidURLError, NetworkError

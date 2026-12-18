@@ -32,7 +32,6 @@ from mediaforge.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
     DownloadError,
-    FilenameError,
     FormatUnavailableError,
     InterruptedDownloadError,
     InvalidURLError,
@@ -2050,7 +2049,6 @@ class TestConcurrentDownloads:
         selection = select_format(extraction.formats, "720p")
         started = threading.Event()
         release = threading.Event()
-        local = threading.local()
         workspaces: dict[str, Path] = {}
         outcomes: dict[str, tuple[str, Any]] = {}
         lock = threading.Lock()

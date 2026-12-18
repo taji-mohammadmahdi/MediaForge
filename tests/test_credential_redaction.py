@@ -271,13 +271,47 @@ class TestURLValidationAndProxyRedaction:
                 f"rtmpt:// {USER_SECRET}:{PASS_SECRET}@example.com/watch"
                 f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
             ),
+            (
+                f"rtmpt:{USER_SECRET}:{PASS_SECRET}@example.com/watch"
+                f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+            ),
+            (
+                f"custom:{USER_SECRET}:{PASS_SECRET}@example.com/watch"
+                f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
+            ),
         ):
             with pytest.raises(InvalidURLError) as excinfo:
                 extraction_module.validate_media_url(url)
             message = str(excinfo.value)
             assert_no_secrets(message)
             assert "example.com" in message
+            assert "***@example.com" in message
             assert "token=***" in message
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            (
+                f"rtsp:{USER_SECRET}:{PASS_SECRET}@example.com:8554/stream"
+                f"?token={TOKEN_SECRET}",
+                "rtsp:***@example.com:8554/stream?token=***",
+            ),
+            (
+                f"custom:{USER_SECRET}:{PASS_SECRET}@[2001:db8::1]:8443/play"
+                f"?token={TOKEN_SECRET}",
+                "custom:***@[2001:db8::1]:8443/play?token=***",
+            ),
+        ],
+    )
+    def test_unsupported_opaque_scheme_direct_redaction(
+        self,
+        url: str,
+        expected: str,
+    ) -> None:
+        redacted = _redact.redact_sensitive_text(url)
+
+        assert_no_secrets(redacted)
+        assert redacted == expected
 
     def test_unsupported_scheme_direct_redaction_handles_encodings_and_ipv6(
         self,
@@ -355,6 +389,39 @@ class TestURLValidationAndProxyRedaction:
         assert "note:/plain/value" in redacted
         assert "token=***" in redacted
         assert_no_secrets(redacted)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                f"Authorization: Bearer {TOKEN_SECRET}",
+                "Authorization: Bearer ***",
+            ),
+            (
+                f"Proxy-Authorization: Basic {PROXY_SECRET}",
+                "Proxy-Authorization: Basic ***",
+            ),
+            (
+                f'Authorization: Digest username="{USER_SECRET}", '
+                f'response="{PASS_SECRET}"',
+                "Authorization: Digest ***",
+            ),
+            (
+                f"Authorization: AWS4-HMAC-SHA256 "
+                f"Credential={USER_SECRET}/scope, Signature={PASS_SECRET}",
+                "Authorization: AWS4-HMAC-SHA256 ***",
+            ),
+        ],
+    )
+    def test_authorization_header_credentials_are_redacted(
+        self,
+        text: str,
+        expected: str,
+    ) -> None:
+        redacted = _redact.redact_sensitive_text(text)
+
+        assert_no_secrets(redacted)
+        assert redacted == expected
 
 
 class TestExtractionDownloadRedaction:
@@ -585,6 +652,24 @@ class TestExtractionDownloadRedaction:
         assert "note:" in text
         assert "token=***" in text
         assert 'password="***"' in text
+
+    def test_authorization_header_in_error_message_is_redacted(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        message = f"request failed Authorization: Bearer {TOKEN_SECRET}"
+        _install_fake_ytdlp(
+            monkeypatch,
+            extraction_module,
+            error=RuntimeError(message),
+        )
+
+        with pytest.raises(Exception) as excinfo:
+            extraction_module.extract_media("https://example.com/ok")
+
+        text = str(excinfo.value)
+        assert_no_secrets(text)
+        assert "Authorization: Bearer ***" in text
 
     def test_nested_and_encoded_url_secrets_are_redacted(
         self,
@@ -1078,6 +1163,33 @@ class TestFFmpegFFprobeSubprocessRedaction:
         assert completed.stderr is not None
         assert_no_secrets(completed.stderr)
         assert_no_secrets(repr(completed.args))
+        assert "example.com" in completed.stderr
+        assert "token=***" in completed.stderr
+
+    def test_bounded_stderr_redacts_url_split_across_retention_boundary(
+        self,
+    ) -> None:
+        url = (
+            f"https://{USER_SECRET}:{PASS_SECRET}@example.com/play"
+            f"?token={TOKEN_SECRET}"
+        )
+        prefix_len = _subprocess.DEFAULT_DIAGNOSTIC_LIMIT // 2 - 8
+        total_len = _subprocess.DEFAULT_DIAGNOSTIC_LIMIT + 1
+        suffix_len = total_len - prefix_len - len(url)
+        code = (
+            "import sys\n"
+            f"sys.stderr.write('x' * {prefix_len} + {url!r} "
+            f"+ 'y' * {suffix_len})\n"
+        )
+        completed = _subprocess.run_bounded_subprocess(
+            [sys.executable, "-c", code],
+            timeout=5.0,
+        )
+
+        assert completed.returncode == 0
+        assert completed.stderr is not None
+        assert "truncated" in completed.stderr
+        assert_no_secrets(completed.stderr)
         assert "example.com" in completed.stderr
         assert "token=***" in completed.stderr
 

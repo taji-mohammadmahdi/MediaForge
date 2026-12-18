@@ -25,10 +25,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from yt_dlp import YoutubeDL
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
+from mediaforge._network import SecureYoutubeDL as YoutubeDL
 from mediaforge.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
@@ -751,6 +751,7 @@ def _build_download_options(
         "nopart": False,
         "continuedl": True,
         "fixup": "never",
+        "external_downloader": {"default": "native"},
         "writesubtitles": False,
         "writeautomaticsub": False,
         "writeinfojson": False,

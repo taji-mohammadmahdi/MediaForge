@@ -1,0 +1,513 @@
+"""SSRF protection for MediaForge network access.
+
+Only HTTP and HTTPS destinations on public network addresses are allowed.
+The policy rejects loopback, private, link-local, unique-local, unspecified,
+reserved, multicast, and IPv4-mapped/6to4/Teredo IPv6 addresses that embed
+restricted IPv4 destinations. Hostnames are resolved and validated at the
+actual socket connection boundary, then the connection is pinned to a vetted
+address to avoid DNS rebinding between validation and connection creation.
+Redirect destinations are validated before each redirect is followed.
+"""
+
+from __future__ import annotations
+
+import functools
+import http.client
+import ipaddress
+import socket
+import urllib.parse
+import urllib.request
+from collections.abc import Mapping
+from typing import Any
+
+from yt_dlp import YoutubeDL
+from yt_dlp.networking._helper import create_connection as _ytdlp_create_connection
+from yt_dlp.networking._urllib import (
+    HTTPHandler as _YtDlpHTTPHandler,
+    ProxyHandler as _YtDlpProxyHandler,
+    RedirectHandler as _YtDlpRedirectHandler,
+    UrllibRH as _BaseUrllibRH,
+)
+from yt_dlp.networking.exceptions import RequestError
+from yt_dlp.utils.networking import select_proxy
+
+from mediaforge.errors import InvalidURLError
+
+_HOSTNAME_MAX_LENGTH = 253
+_UNICODE_DOTS = str.maketrans(
+    {"\u3002": ".", "\uff0e": ".", "\uff61": "."}
+)
+_LOCALHOST_NAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+    }
+)
+_INTERNAL_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".localdomain",
+    ".internal",
+    ".lan",
+    ".home",
+    ".corp",
+    ".intranet",
+)
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_NAT64_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+class RestrictedNetworkError(RequestError):
+    """Raised when yt-dlp attempts to access a restricted network destination."""
+
+
+def _normalize_hostname(hostname: str) -> str:
+    return hostname.strip().translate(_UNICODE_DOTS).lower().rstrip(".")
+
+
+def _is_localhost_name(hostname: str) -> bool:
+    normalized = _normalize_hostname(hostname)
+    return normalized in _LOCALHOST_NAMES or normalized.endswith(
+        _INTERNAL_SUFFIXES
+    )
+
+
+def parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse standard or legacy numeric IPv4/IPv6 host representations."""
+    candidate = hostname.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate)
+    except ValueError:
+        pass
+    if ":" in candidate:
+        return None
+    trimmed = candidate.rstrip(".")
+    if not trimmed:
+        return None
+    try:
+        packed = socket.inet_aton(trimmed)
+    except OSError:
+        return None
+    return ipaddress.IPv4Address(packed)
+
+
+def is_restricted_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """Return True when an address is not a suitable public web destination."""
+    if isinstance(address, ipaddress.IPv6Address):
+        mapped = address.ipv4_mapped
+        if mapped is not None and is_restricted_address(mapped):
+            return True
+        six_to_four = address.sixtofour
+        if six_to_four is not None and is_restricted_address(six_to_four):
+            return True
+        teredo = address.teredo
+        if teredo is not None and (
+            is_restricted_address(teredo[0])
+            or is_restricted_address(teredo[1])
+        ):
+            return True
+        if address in _NAT64_NETWORK:
+            embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+            if is_restricted_address(embedded):
+                return True
+    return (
+        address.is_multicast
+        or address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_reserved
+        or not address.is_global
+    )
+
+
+def _validate_public_hostname(
+    hostname: str,
+    url: str,
+    *,
+    error_type: type[Exception] = InvalidURLError,
+) -> str:
+    def fail(detail: str) -> Exception:
+        return error_type(f"Invalid or restricted media URL ({detail}): {url!r}")
+
+    if not hostname:
+        raise fail("missing host")
+    if "%" in hostname:
+        raise fail("encoded or scoped hostnames are not supported")
+    normalized = _normalize_hostname(hostname)
+    if (
+        hostname.endswith("..")
+        or not normalized
+        or normalized.startswith(".")
+        or ".." in normalized
+        or len(normalized) > _HOSTNAME_MAX_LENGTH
+    ):
+        raise fail("malformed hostname")
+    if _is_localhost_name(normalized):
+        raise fail("localhost destinations are not public")
+    address = parse_ip_literal(normalized)
+    if address is not None and is_restricted_address(address):
+        raise fail(f"address {address} is not a public network destination")
+    return normalized
+
+
+def _validate_http_url(url: object) -> str:
+    if not isinstance(url, str):
+        raise InvalidURLError("Media URL must be a string")
+    candidate = url.strip()
+    if not candidate:
+        raise InvalidURLError("Media URL must not be empty")
+    if any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127
+        for char in candidate
+    ):
+        raise InvalidURLError(f"Invalid media URL: {url!r}")
+    if "\\" in candidate:
+        raise InvalidURLError(f"Invalid media URL: {url!r}")
+
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise InvalidURLError(f"Invalid media URL: {url!r}") from exc
+
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise InvalidURLError(
+            f"Unsupported URL scheme in {url!r}; only http and https are supported"
+        )
+    if not hostname:
+        raise InvalidURLError(f"Invalid media URL (missing host): {url!r}")
+    if port == 0:
+        raise InvalidURLError(f"Invalid media URL (port 0): {url!r}")
+    _validate_public_hostname(hostname, candidate)
+    return candidate
+
+
+def validate_public_url(url: object) -> str:
+    """Validate and normalize a user-supplied HTTP(S) URL for public access."""
+    return _validate_http_url(url)
+
+
+def validate_transport_url(url: str, *, allow_data: bool = False) -> str:
+    """Validate a URL used by yt-dlp's network layer or a redirect."""
+    if allow_data and isinstance(url, str):
+        try:
+            if urllib.parse.urlsplit(url).scheme.lower() == "data":
+                return url
+        except ValueError:
+            pass
+    try:
+        return _validate_http_url(url)
+    except InvalidURLError as exc:
+        raise RestrictedNetworkError(str(exc)) from exc
+
+
+def resolve_and_validate_host(
+    hostname: str,
+    port: int | None,
+    *,
+    original_url: str | None = None,
+) -> list[tuple[Any, ...]]:
+    """Resolve a hostname and require every result to be a public address."""
+    host = hostname.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host:
+        raise RestrictedNetworkError(
+            f"Blocked network destination (missing host){_url_suffix(original_url)}"
+        )
+    if "%" in host:
+        raise RestrictedNetworkError(
+            f"Blocked network destination: scoped or encoded host {hostname!r}"
+            f"{_url_suffix(original_url)}"
+        )
+    normalized_host = _normalize_hostname(host)
+    if _is_localhost_name(normalized_host):
+        raise RestrictedNetworkError(
+            f"Blocked network destination: localhost host {hostname!r}"
+            f"{_url_suffix(original_url)}"
+        )
+    literal = parse_ip_literal(normalized_host)
+    if literal is not None:
+        if is_restricted_address(literal):
+            raise RestrictedNetworkError(
+                f"Blocked network destination: host {hostname!r} uses non-public "
+                f"address {literal}{_url_suffix(original_url)}"
+            )
+        host = str(literal)
+    else:
+        host = normalized_host
+    try:
+        results = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise RestrictedNetworkError(
+            f"Could not resolve network destination {hostname!r}"
+            f"{_url_suffix(original_url)}: {exc}"
+        ) from exc
+    if not results:
+        raise RestrictedNetworkError(
+            f"Could not resolve network destination {hostname!r}"
+            f"{_url_suffix(original_url)}: no addresses returned"
+        )
+
+    validated: list[tuple[Any, ...]] = []
+    for info in results:
+        sockaddr = info[4] if len(info) > 4 else ()
+        if not sockaddr:
+            raise RestrictedNetworkError(
+                f"Could not resolve network destination {hostname!r}"
+                f"{_url_suffix(original_url)}: invalid address information"
+            )
+        raw_address = str(sockaddr[0])
+        if "%" in raw_address:
+            raw_address = raw_address.split("%", 1)[0]
+        try:
+            address = ipaddress.ip_address(raw_address)
+        except ValueError as exc:
+            raise RestrictedNetworkError(
+                f"Could not resolve network destination {hostname!r}"
+                f"{_url_suffix(original_url)}: invalid address {sockaddr[0]!r}"
+            ) from exc
+        if is_restricted_address(address):
+            raise RestrictedNetworkError(
+                f"Blocked network destination: host {hostname!r} resolved to "
+                f"non-public address {address}{_url_suffix(original_url)}"
+            )
+        validated.append(info)
+    return validated
+
+
+def _url_suffix(url: str | None) -> str:
+    return f" for {url!r}" if url else ""
+
+
+def _proxy_endpoints(proxies: Mapping[str, str]) -> frozenset[tuple[str, int]]:
+    endpoints: set[tuple[str, int]] = set()
+    for key, value in proxies.items():
+        if key == "no" or not isinstance(value, str) or not value:
+            continue
+        try:
+            parsed = urllib.parse.urlsplit(value)
+            hostname = parsed.hostname
+            port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme.lower())
+        except ValueError:
+            continue
+        if hostname and port is not None:
+            endpoints.add((_normalize_hostname(hostname), int(port)))
+    return frozenset(endpoints)
+
+
+def _guarded_create_connection(
+    address: tuple[str, int | None],
+    timeout: float | object = socket._GLOBAL_DEFAULT_TIMEOUT,
+    source_address: tuple[str, int] | None = None,
+    *,
+    proxy_endpoints: frozenset[tuple[str, int]] = frozenset(),
+) -> socket.socket:
+    host, port = address
+    normalized_host = _normalize_hostname(str(host).strip("[]"))
+    try:
+        port_value = int(port) if port is not None else None
+    except (TypeError, ValueError):
+        port_value = None
+    if (
+        proxy_endpoints
+        and port_value is not None
+        and (normalized_host, port_value) in proxy_endpoints
+    ):
+        return _ytdlp_create_connection(address, timeout, source_address)
+
+    infos = resolve_and_validate_host(str(host), port)
+    if source_address is not None:
+        source_host = str(source_address[0])
+        family = socket.AF_INET6 if ":" in source_host else socket.AF_INET
+        infos = [info for info in infos if info[0] == family]
+        if not infos:
+            raise OSError(
+                f"No remote IPv{6 if family == socket.AF_INET6 else 4} "
+                f"addresses available for connect"
+            )
+
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        sock: socket.socket | None = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            try:
+                if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(timeout)  # type: ignore[arg-type]
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                return sock
+            except BaseException:
+                sock.close()
+                raise
+        except OSError as exc:
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+    raise OSError("Unable to connect to network destination")
+
+
+def _create_guarded_http_connection(
+    http_class: type[http.client.HTTPConnection],
+    source_address: str | None,
+    proxy_endpoints: frozenset[tuple[str, int]],
+    *args: Any,
+    **kwargs: Any,
+) -> http.client.HTTPConnection:
+    connection = http_class(*args, **kwargs)
+    connection._create_connection = functools.partial(  # type: ignore[method-assign]
+        _guarded_create_connection,
+        proxy_endpoints=proxy_endpoints,
+    )
+    if source_address is not None:
+        connection.source_address = (source_address, 0)
+    return connection
+
+
+class _RestrictedHTTPHandler(_YtDlpHTTPHandler):
+    def __init__(
+        self,
+        *args: Any,
+        proxy_endpoints: frozenset[tuple[str, int]] = frozenset(),
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._proxy_endpoints = proxy_endpoints
+
+    def http_open(self, req: Any) -> Any:
+        conn_class = self._make_conn_class(http.client.HTTPConnection, req)
+        return self.do_open(
+            functools.partial(
+                _create_guarded_http_connection,
+                conn_class,
+                self._source_address,
+                self._proxy_endpoints,
+            ),
+            req,
+        )
+
+    def https_open(self, req: Any) -> Any:
+        conn_class = self._make_conn_class(http.client.HTTPSConnection, req)
+        return self.do_open(
+            functools.partial(
+                _create_guarded_http_connection,
+                conn_class,
+                self._source_address,
+                self._proxy_endpoints,
+            ),
+            req,
+            context=self._context,
+        )
+
+
+class _RestrictedRedirectHandler(_YtDlpRedirectHandler):
+    def __init__(self, proxies: Mapping[str, str]) -> None:
+        super().__init__()
+        self._proxies = dict(proxies)
+
+    def redirect_request(
+        self,
+        req: Any,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Any:
+        resolved = urllib.parse.urljoin(req.get_full_url(), newurl)
+        validate_transport_url(resolved)
+        if select_proxy(resolved, self._proxies) is not None:
+            try:
+                parsed = urllib.parse.urlsplit(resolved)
+                hostname = parsed.hostname
+                port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme.lower())
+            except ValueError as exc:
+                raise RestrictedNetworkError(
+                    f"Invalid redirect URL {resolved!r}: {exc}"
+                ) from exc
+            if hostname:
+                resolve_and_validate_host(
+                    hostname, port, original_url=resolved
+                )
+        return super().redirect_request(
+            req, fp, code, msg, headers, newurl
+        )
+
+
+class UrllibRH(_BaseUrllibRH):
+    """yt-dlp HTTP handler enforcing public destinations and safe redirects."""
+
+    _SUPPORTED_URL_SCHEMES = ("http", "https", "data")
+    RH_NAME = "urllib"
+
+    def _create_instance(
+        self,
+        proxies: Mapping[str, str],
+        cookiejar: Any,
+        legacy_ssl_support: bool | None = None,
+    ) -> Any:
+        proxy_endpoints = _proxy_endpoints(proxies)
+        opener = urllib.request.OpenerDirector()
+        handlers = [
+            _YtDlpProxyHandler(proxies),
+            _RestrictedHTTPHandler(
+                debuglevel=int(bool(self.verbose)),
+                context=self._make_sslcontext(
+                    legacy_ssl_support=legacy_ssl_support
+                ),
+                source_address=self.source_address,
+                proxy_endpoints=proxy_endpoints,
+            ),
+            urllib.request.HTTPCookieProcessor(cookiejar),
+            urllib.request.DataHandler(),
+            urllib.request.UnknownHandler(),
+            urllib.request.HTTPDefaultErrorHandler(),
+            urllib.request.HTTPErrorProcessor(),
+            _RestrictedRedirectHandler(proxies),
+        ]
+        for handler in handlers:
+            opener.add_handler(handler)
+        opener.addheaders = []
+        return opener
+
+    def _send(self, request: Any) -> Any:
+        validate_transport_url(request.url, allow_data=True)
+        proxies = self._get_proxies(request)
+        if select_proxy(request.url, proxies) is not None:
+            try:
+                parsed = urllib.parse.urlsplit(request.url)
+                hostname = parsed.hostname
+                port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme.lower())
+            except ValueError as exc:
+                raise RestrictedNetworkError(
+                    f"Invalid network URL {request.url!r}: {exc}"
+                ) from exc
+            if hostname:
+                resolve_and_validate_host(
+                    hostname, port, original_url=request.url
+                )
+        return super()._send(request)
+
+
+class SecureYoutubeDL(YoutubeDL):
+    """YoutubeDL subclass using the public-destination-only request handler."""
+
+    def build_request_director(
+        self, handlers: Any, preferences: Any = None
+    ) -> Any:
+        return super().build_request_director(
+            [UrllibRH], preferences
+        )

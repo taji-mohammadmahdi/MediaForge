@@ -16,9 +16,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
-from urllib.parse import urlsplit
 
-from yt_dlp import YoutubeDL
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import (
     GeoRestrictedError,
@@ -26,6 +24,8 @@ from yt_dlp.utils import (
     UserNotLive,
 )
 
+from mediaforge._network import SecureYoutubeDL as YoutubeDL
+from mediaforge._network import validate_public_url
 from mediaforge.errors import (
     AuthenticationRequiredError,
     ExtractionError,
@@ -328,33 +328,7 @@ class ExtractionResult:
 
 def validate_media_url(url: object) -> str:
     """Validate and normalize a media URL for extraction or downloading."""
-    if not isinstance(url, str):
-        raise InvalidURLError("Media URL must be a string")
-    candidate = url.strip()
-    if not candidate:
-        raise InvalidURLError("Media URL must not be empty")
-    if any(
-        char.isspace() or ord(char) < 32 or ord(char) == 127
-        for char in candidate
-    ):
-        raise InvalidURLError(f"Invalid media URL: {url!r}")
-
-    try:
-        parsed = urlsplit(candidate)
-        # Accessing port validates numeric range and format.
-        _ = parsed.port
-        hostname = parsed.hostname
-    except ValueError as exc:
-        raise InvalidURLError(f"Invalid media URL: {url!r}") from exc
-
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        raise InvalidURLError(
-            f"Unsupported URL scheme in {url!r}; only http and https are supported"
-        )
-    if not hostname:
-        raise InvalidURLError(f"Invalid media URL (missing host): {url!r}")
-    return candidate
+    return validate_public_url(url)
 
 
 def validate_socket_timeout(socket_timeout: object) -> float | None:

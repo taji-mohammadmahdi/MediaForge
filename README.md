@@ -101,7 +101,12 @@ component:
 - `extract_media(url, *, socket_timeout=30.0)` — validates an HTTP(S) URL, runs
   yt-dlp metadata extraction with downloading disabled, and returns an
   `ExtractionResult`. Playlists and multi-item results are rejected with
-  `UnsupportedURLError`.
+  `UnsupportedURLError`. Only public network destinations are allowed:
+  loopback, private, link-local, unique-local, unspecified, reserved,
+  multicast, IPv4-mapped/6to4/Teredo/NAT64 restricted IPv6 addresses, and
+  localhost/internal hostnames are rejected, and hostnames are resolved and
+  validated (with all DNS answers required to be public) at the request
+  boundary. Redirect destinations are validated before being followed.
 - `ExtractionResult` — exposes immutable `MediaMetadata` and normalized
   `MediaFormat` entries ready for the existing selection functions, plus
   `has_formats`.
@@ -123,7 +128,10 @@ component:
   `ffprobe_executable`. It requires a selection produced from the supplied
   extraction result, creates the destination directory when needed, checks
   write access, preflights known-size disk requirements, and locates FFprobe
-  before starting any download.
+  before starting any download. Downloads use the same public-destination-only
+  request handler as extraction, including redirect and extractor-generated
+  manifest/segment URL validation, and prefer yt-dlp's native downloaders so
+  standard download traffic stays in-process under that policy.
 - A single muxed or audio-only format produces one file. A separate
   video-plus-audio selection downloads two independent files named with a
   `.f<format_id>` stream token. Pass the resulting `DownloadResult` to
@@ -1293,6 +1301,13 @@ no duration, processing continues and progress is shown without a percentage.
 - **Authentication required** — MediaForge does not bypass logins or DRM.
 - **Interrupted download** — re-run the command; resumable downloads are used
   where the source supports them.
+- **Restricted network destination** — MediaForge only accesses public HTTP(S)
+  destinations. URLs using loopback, private, link-local, unique-local,
+  unspecified, reserved, multicast, or IPv4-mapped/6to4/Teredo/NAT64
+  restricted addresses, `localhost`/internal hostnames, or encoded host
+  representations are rejected, as are hostnames or redirects that resolve to
+  non-public addresses. Use a public URL or a proxy/VPN route with public DNS
+  answers as appropriate.
 - **Permission or disk space errors** — ensure the output directory is writable
   and has enough free space for the estimated media size.
 
@@ -1313,6 +1328,7 @@ MediaForge/
 │   └── mediaforge/
 │       ├── __init__.py
 │       ├── __main__.py
+│       ├── _network.py
 │       ├── cli/
 │       │   ├── __init__.py
 │       │   ├── _common.py
@@ -1347,6 +1363,7 @@ MediaForge/
     ├── test_progress.py
     ├── test_progress_integration.py
     ├── test_real_progress_integration.py
+    ├── test_ssrf.py
     ├── test_terminal_progress.py
     ├── test_validation.py
     └── test_validation_metadata.py

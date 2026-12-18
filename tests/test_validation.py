@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import subprocess
+import tempfile
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -1677,8 +1678,11 @@ class TestFFmpegValidationIntegration:
         assert observed_exists == [True]
         assert len(workflow.validate_calls) == 1
         validated_path, kwargs = workflow.validate_calls[0]
-        assert validated_path.parent.parent == output_dir.resolve()
-        assert validated_path.parent.name.startswith(".mediaforge-")
+        workspace = validated_path.parent
+        root = workspace.parent
+        assert root.parent == Path(tempfile.gettempdir()).resolve()
+        assert root.name.startswith(".mediaforge-")
+        assert workspace.name.startswith(".mediaforge-")
         assert validated_path.name.startswith(".mediaforge-")
         assert validated_path.suffix == f".{expected_container}"
         assert validated_path != processed.path

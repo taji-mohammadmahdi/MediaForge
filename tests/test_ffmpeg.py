@@ -6,6 +6,7 @@ import errno
 import os
 import stat
 import subprocess
+import tempfile
 import unicodedata
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -283,6 +284,20 @@ def merge_inputs(tmp_path: Path) -> tuple[Path, Path, Path]:
         b"audio source bytes",
     )
     return video, audio, tmp_path / "output"
+
+
+@pytest.fixture
+def private_temp_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    base = tmp_path / "private-temp"
+    base.mkdir(mode=0o700)
+    if os.name != "nt":
+        os.chmod(base, 0o700)
+    monkeypatch.setattr(
+        ffmpeg_module.tempfile, "gettempdir", lambda: str(base)
+    )
+    return base.resolve()
 
 
 class TestFindFFmpeg:
@@ -683,8 +698,11 @@ class TestMergeExecution:
             "-c",
             "copy",
         ]
-        assert temp_path.parent.parent == output_dir.resolve()
-        assert temp_path.parent.name.startswith(".mediaforge-")
+        workspace = temp_path.parent
+        root = workspace.parent
+        assert root.parent == Path(tempfile.gettempdir()).resolve()
+        assert root.name.startswith(".mediaforge-")
+        assert workspace.name.startswith(".mediaforge-")
         assert temp_path.name.startswith(".mediaforge-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
@@ -1661,8 +1679,11 @@ class TestRemuxMedia:
             "-c",
             "copy",
         ]
-        assert temp_path.parent.parent == output_dir.resolve()
-        assert temp_path.parent.name.startswith(".mediaforge-")
+        workspace = temp_path.parent
+        root = workspace.parent
+        assert root.parent == Path(tempfile.gettempdir()).resolve()
+        assert root.name.startswith(".mediaforge-")
+        assert workspace.name.startswith(".mediaforge-")
         assert temp_path.name.startswith(".mediaforge-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
@@ -1709,9 +1730,12 @@ class TestRemuxMedia:
         assert result.operation == "remux"
         assert result.container == "mp4"
         assert source.read_bytes() == b"source mp4"
-        assert fake.commands[0][-1].startswith(
-            str(tmp_path.resolve() / ".mediaforge-")
+        temp_path = Path(fake.commands[0][-1])
+        assert temp_path.parent.parent.parent == (
+            Path(tempfile.gettempdir()).resolve()
         )
+        assert not temp_path.is_relative_to(tmp_path.resolve())
+        assert temp_path.name.startswith(".mediaforge-")
 
     def test_sanitizes_explicit_output_stem(
         self,
@@ -2222,24 +2246,35 @@ class TestFFmpegTemporaryOutputSecurity:
         self,
         monkeypatch: pytest.MonkeyPatch,
         merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
     ) -> None:
         video, audio, output_dir = merge_inputs
-        observed: list[tuple[Path, Path]] = []
+        output_dir = output_dir.resolve()
+        observed: list[tuple[Path, Path, Path]] = []
 
         def runner(
             fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
         ) -> subprocess.CompletedProcess[str]:
             temp_path = Path(command[-1])
             workspace = temp_path.parent
-            observed.append((workspace, temp_path))
-            assert workspace != output_dir.resolve()
-            assert workspace.parent == output_dir.resolve()
+            root = workspace.parent
+            observed.append((root, workspace, temp_path))
+            assert root.parent == private_temp_base
+            assert root.name.startswith(".mediaforge-")
             assert workspace.name.startswith(".mediaforge-")
+            assert root.is_dir()
             assert workspace.is_dir()
+            assert not workspace.is_relative_to(output_dir)
+            assert output_dir.exists()
+            assert not list(output_dir.glob(".mediaforge-*"))
             assert temp_path.name.startswith(".mediaforge-")
             assert temp_path.suffix == ".mp4"
             if os.name == "posix":
+                assert stat.S_IMODE(root.stat().st_mode) == 0o700
                 assert stat.S_IMODE(workspace.stat().st_mode) == 0o700
+                assert root.stat().st_uid == os.geteuid()
+                assert workspace.stat().st_uid == os.geteuid()
+                assert stat.S_IMODE(temp_path.stat().st_mode) & 0o077 == 0
             temp_path.write_bytes(b"processed media bytes")
             return subprocess.CompletedProcess(
                 command, 0, stdout="", stderr=""
@@ -2250,13 +2285,15 @@ class TestFFmpegTemporaryOutputSecurity:
         result = merge_call(video, audio, output_dir)
 
         assert len(observed) == 1
-        workspace, temp_path = observed[0]
+        root, workspace, temp_path = observed[0]
         assert result.path == output_dir.resolve() / "Example Video.mp4"
         assert result.path.read_bytes() == b"processed media bytes"
+        assert not root.exists()
         assert not workspace.exists()
         assert not temp_path.exists()
         assert list(output_dir.iterdir()) == [result.path]
         assert not list(output_dir.glob(".mediaforge-*"))
+        assert list(private_temp_base.iterdir()) == []
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
 
@@ -2265,6 +2302,7 @@ class TestFFmpegTemporaryOutputSecurity:
         monkeypatch: pytest.MonkeyPatch,
         merge_inputs: tuple[Path, Path, Path],
         tmp_path: Path,
+        private_temp_base: Path,
     ) -> None:
         video, audio, output_dir = merge_inputs
         output_dir = output_dir.resolve()
@@ -2274,19 +2312,24 @@ class TestFFmpegTemporaryOutputSecurity:
         user_file = output_dir / "user-notes.txt"
         user_file.write_bytes(b"user content")
         public_links: list[Path] = []
+        observed_roots: list[Path] = []
 
         def runner(
             fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
         ) -> subprocess.CompletedProcess[str]:
             temp_path = Path(command[-1])
+            root = temp_path.parent.parent
+            observed_roots.append(root)
+            assert root.parent == private_temp_base
             public_entry = output_dir / temp_path.name
-            if public_entry == temp_path:
-                temp_path.unlink()
+            assert public_entry != temp_path
+            assert not public_entry.exists()
             try:
                 public_entry.symlink_to(outside)
             except (OSError, NotImplementedError):
                 pytest.skip("Symbolic links are not supported")
             public_links.append(public_entry)
+            assert root.is_dir()
             temp_path.write_bytes(b"processed media bytes")
             return subprocess.CompletedProcess(
                 command, 0, stdout="", stderr=""
@@ -2306,16 +2349,170 @@ class TestFFmpegTemporaryOutputSecurity:
             user_file,
             public_links[0],
         }
-        assert not [
-            entry
-            for entry in output_dir.iterdir()
-            if entry.name.startswith(".mediaforge-") and entry.is_dir()
-        ]
+        assert len(observed_roots) == 1
+        assert not observed_roots[0].exists()
+        assert list(private_temp_base.iterdir()) == []
+
+    def test_public_workspace_replacement_cannot_redirect_ffmpeg_output(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        tmp_path: Path,
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        outside = tmp_path.resolve() / "outside-victim.bin"
+        outside.write_bytes(b"outside victim content")
+        user_file = output_dir / "user-notes.txt"
+        user_file.write_bytes(b"user content")
+        replacement_workspace = tmp_path.resolve() / "attacker-workspace"
+        replacement_workspace.mkdir()
+        observed: list[tuple[Path, Path, Path]] = []
+        public_links: list[Path] = []
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            workspace = temp_path.parent
+            root = workspace.parent
+            observed.append((root, workspace, temp_path))
+            assert root.parent == private_temp_base
+            assert not workspace.is_relative_to(output_dir)
+            public_workspace_entry = output_dir / workspace.name
+            assert not public_workspace_entry.exists()
+            assert not public_workspace_entry.is_symlink()
+            try:
+                (replacement_workspace / temp_path.name).symlink_to(outside)
+                public_workspace_entry.symlink_to(replacement_workspace)
+            except (OSError, NotImplementedError):
+                pytest.skip("Symbolic links are not supported")
+            public_links.append(public_workspace_entry)
+            assert workspace.is_dir()
+            assert root.is_dir()
+            assert public_workspace_entry.resolve() == (
+                replacement_workspace.resolve()
+            )
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert outside.read_bytes() == b"outside victim content"
+        assert user_file.read_bytes() == b"user content"
+        assert result.path.read_bytes() == b"processed media bytes"
+        assert len(observed) == 1
+        root, workspace, temp_path = observed[0]
+        assert not root.exists()
+        assert not workspace.exists()
+        assert not temp_path.exists()
+        assert len(public_links) == 1
+        assert public_links[0].is_symlink()
+        assert set(output_dir.iterdir()) == {
+            result.path,
+            user_file,
+            public_links[0],
+        }
+        assert list(private_temp_base.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX permission semantics required"
+    )
+    def test_insecure_temp_base_is_rejected_on_posix(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        base = tmp_path.resolve() / "shared-temp"
+        base.mkdir()
+        os.chmod(base, 0o777)
+        monkeypatch.setattr(
+            ffmpeg_module.tempfile, "gettempdir", lambda: str(base)
+        )
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        with pytest.raises(PermissionDeniedError, match="not protected"):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+        assert list(base.iterdir()) == []
+        assert list(output_dir.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX permission semantics required"
+    )
+    def test_private_directory_secure_failure_cleans_root(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        def fail_chmod(path: object, mode: int) -> None:
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(ffmpeg_module.os, "chmod", fail_chmod)
+
+        with pytest.raises(
+            PermissionDeniedError,
+            match="Unable to secure temporary output directory",
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert fake.commands == []
+        assert list(private_temp_base.iterdir()) == []
+        assert list(output_dir.iterdir()) == []
+
+    def test_workspace_creation_failure_cleans_private_parent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        real_mkdtemp = ffmpeg_module.tempfile.mkdtemp
+        calls = 0
+
+        def fail_second(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise PermissionError(
+                    errno.EACCES, "Permission denied"
+                )
+            return real_mkdtemp(*args, **kwargs)
+
+        monkeypatch.setattr(
+            ffmpeg_module.tempfile, "mkdtemp", fail_second
+        )
+        fake = install_fake_ffmpeg(monkeypatch)
+
+        with pytest.raises(
+            PermissionDeniedError,
+            match="Unable to create temporary output workspace",
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert calls == 2
+        assert fake.commands == []
+        assert list(private_temp_base.iterdir()) == []
+        assert list(output_dir.iterdir()) == []
 
     def test_validation_failure_cleans_private_workspace_without_publishing(
         self,
         monkeypatch: pytest.MonkeyPatch,
         merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
     ) -> None:
         video, audio, output_dir = merge_inputs
         output_dir = output_dir.resolve()
@@ -2336,6 +2533,7 @@ class TestFFmpegTemporaryOutputSecurity:
 
         assert keep.read_bytes() == b"keep me"
         assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
 
@@ -2344,6 +2542,7 @@ class TestFFmpegTemporaryOutputSecurity:
         self,
         monkeypatch: pytest.MonkeyPatch,
         merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
         mode: str,
     ) -> None:
         video, audio, output_dir = merge_inputs
@@ -2377,6 +2576,7 @@ class TestFFmpegTemporaryOutputSecurity:
         assert keep.read_bytes() == b"keep me"
         assert list(output_dir.iterdir()) == [keep]
         assert not list(output_dir.glob(".mediaforge-*"))
+        assert list(private_temp_base.iterdir()) == []
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
 
@@ -2384,20 +2584,26 @@ class TestFFmpegTemporaryOutputSecurity:
         self,
         monkeypatch: pytest.MonkeyPatch,
         merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
     ) -> None:
         video, audio, output_dir = merge_inputs
         output_dir = output_dir.resolve()
         output_dir.mkdir()
         keep = output_dir / "keep.txt"
         keep.write_bytes(b"keep me")
-        install_fake_ffmpeg(
-            monkeypatch,
-            runner=completed_runner(
-                returncode=1,
-                stderr="processing failed",
-                content=b"partial output",
-            ),
-        )
+        observed_roots: list[Path] = []
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            observed_roots.append(temp_path.parent.parent)
+            temp_path.write_bytes(b"partial output")
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="processing failed"
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
         cleanup_error = PermissionError(
             errno.EACCES, "cleanup denied"
         )
@@ -2417,14 +2623,11 @@ class TestFFmpegTemporaryOutputSecurity:
         notes = getattr(excinfo.value, "__notes__", ())
         assert any("cleanup" in note.lower() for note in notes)
         assert any("cleanup denied" in note.lower() for note in notes)
-        entries = set(output_dir.iterdir())
-        assert keep in entries
-        workspace_dirs = [
-            entry
-            for entry in entries
-            if entry.name.startswith(".mediaforge-") and entry.is_dir()
-        ]
-        assert len(workspace_dirs) == 1
+        assert list(output_dir.iterdir()) == [keep]
+        assert len(observed_roots) == 1
+        assert observed_roots[0].parent == private_temp_base
+        assert observed_roots[0].exists()
+        assert list(private_temp_base.iterdir()) == [observed_roots[0]]
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
 
@@ -2432,13 +2635,24 @@ class TestFFmpegTemporaryOutputSecurity:
         self,
         monkeypatch: pytest.MonkeyPatch,
         merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
     ) -> None:
         video, audio, output_dir = merge_inputs
         output_dir = output_dir.resolve()
         output_dir.mkdir()
-        install_fake_ffmpeg(
-            monkeypatch, content=b"processed media bytes"
-        )
+        observed_roots: list[Path] = []
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            observed_roots.append(temp_path.parent.parent)
+            temp_path.write_bytes(b"processed media bytes")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
         cleanup_error = PermissionError(
             errno.EACCES, "cleanup denied"
         )
@@ -2456,14 +2670,222 @@ class TestFFmpegTemporaryOutputSecurity:
         assert excinfo.value.__cause__ is cleanup_error
         final = output_dir / "Example Video.mp4"
         assert final.read_bytes() == b"processed media bytes"
-        entries = set(output_dir.iterdir())
-        assert final in entries
-        workspace_dirs = [
-            entry
-            for entry in entries
-            if entry.name.startswith(".mediaforge-") and entry.is_dir()
-        ]
-        assert len(workspace_dirs) == 1
+        assert list(output_dir.iterdir()) == [final]
+        assert len(observed_roots) == 1
+        assert observed_roots[0].parent == private_temp_base
+        assert observed_roots[0].exists()
+        assert list(private_temp_base.iterdir()) == [observed_roots[0]]
+
+    def test_cross_filesystem_publication_stages_and_publishes_atomically(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        observed_temp_paths: list[Path] = []
+        content = b"cross filesystem media bytes"
+
+        def runner(
+            fake: FakeFFmpeg, command: list[str], kwargs: dict[str, Any]
+        ) -> subprocess.CompletedProcess[str]:
+            temp_path = Path(command[-1])
+            observed_temp_paths.append(temp_path)
+            temp_path.write_bytes(content)
+            return subprocess.CompletedProcess(
+                command, 0, stdout="", stderr=""
+            )
+
+        install_fake_ffmpeg(monkeypatch, runner=runner)
+        monkeypatch.setattr(
+            ffmpeg_module,
+            "_same_filesystem",
+            lambda source, destination: False,
+        )
+        replace_calls: list[tuple[Path, Path]] = []
+        real_replace = ffmpeg_module.os.replace
+
+        def record_replace(source: object, destination: object) -> None:
+            replace_calls.append((Path(source), Path(destination)))
+            real_replace(source, destination)
+
+        monkeypatch.setattr(ffmpeg_module.os, "replace", record_replace)
+
+        result = merge_call(video, audio, output_dir)
+
+        assert result.path.read_bytes() == content
+        assert keep.read_bytes() == b"keep me"
+        assert len(observed_temp_paths) == 1
+        assert len(replace_calls) == 1
+        staging_path, candidate = replace_calls[0]
+        assert staging_path.parent == output_dir
+        assert staging_path != observed_temp_paths[0]
+        assert staging_path.name.startswith(".mediaforge-stage-")
+        assert staging_path.suffix == ".mp4"
+        assert candidate == result.path
+        assert not staging_path.exists()
+        assert not observed_temp_paths[0].exists()
+        assert set(output_dir.iterdir()) == {keep, result.path}
+        assert list(private_temp_base.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("error", "expected_type"),
+        [
+            (
+                OSError(errno.ENOSPC, "No space left on device"),
+                DiskSpaceError,
+            ),
+            (
+                PermissionError(errno.EACCES, "Permission denied"),
+                PermissionDeniedError,
+            ),
+            (OSError(errno.EIO, "I/O error"), FFmpegError),
+        ],
+    )
+    def test_cross_filesystem_replace_failure_cleans_staging_and_workspace(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+        error: OSError,
+        expected_type: type[Exception],
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        install_fake_ffmpeg(
+            monkeypatch, content=b"cross filesystem media bytes"
+        )
+        monkeypatch.setattr(
+            ffmpeg_module,
+            "_same_filesystem",
+            lambda source, destination: False,
+        )
+        replaced_sources: list[Path] = []
+
+        def fail_replace(source: object, destination: object) -> None:
+            replaced_sources.append(Path(source))
+            raise error
+
+        monkeypatch.setattr(ffmpeg_module.os, "replace", fail_replace)
+
+        with pytest.raises(
+            expected_type, match="Unable to finalize processed output"
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert len(replaced_sources) == 1
+        staging_path = replaced_sources[0]
+        assert staging_path.parent == output_dir
+        assert staging_path.name.startswith(".mediaforge-stage-")
+        assert not staging_path.exists()
+        assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_cross_filesystem_staging_failure_cleans_staging_and_workspace(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        install_fake_ffmpeg(
+            monkeypatch, content=b"cross filesystem media bytes"
+        )
+        monkeypatch.setattr(
+            ffmpeg_module,
+            "_same_filesystem",
+            lambda source, destination: False,
+        )
+
+        def fail_copy(*args: Any, **kwargs: Any) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(
+            ffmpeg_module.shutil, "copyfileobj", fail_copy
+        )
+
+        with pytest.raises(
+            DiskSpaceError, match="Unable to stage processed output"
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
+
+    def test_cross_filesystem_replaced_staging_file_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        merge_inputs: tuple[Path, Path, Path],
+        private_temp_base: Path,
+    ) -> None:
+        video, audio, output_dir = merge_inputs
+        output_dir = output_dir.resolve()
+        output_dir.mkdir()
+        keep = output_dir / "keep.txt"
+        keep.write_bytes(b"keep me")
+        install_fake_ffmpeg(
+            monkeypatch, content=b"cross filesystem media bytes"
+        )
+        monkeypatch.setattr(
+            ffmpeg_module,
+            "_same_filesystem",
+            lambda source, destination: False,
+        )
+        real_stage = ffmpeg_module._stage_output_for_publication
+        staged_paths: list[Path] = []
+
+        def record_stage(
+            *args: Any, **kwargs: Any
+        ) -> tuple[Path, tuple[int, int, int]]:
+            staging_path, identity = real_stage(*args, **kwargs)
+            staged_paths.append(staging_path)
+            return staging_path, identity
+
+        monkeypatch.setattr(
+            ffmpeg_module, "_stage_output_for_publication", record_stage
+        )
+        real_occupied = ffmpeg_module._entry_name_occupied
+        tampered = False
+
+        def tamper_occupied(directory: Path, filename: str) -> bool:
+            nonlocal tampered
+            if staged_paths and not tampered:
+                staging_path = staged_paths[0]
+                staging_path.unlink()
+                staging_path.write_bytes(b"tampered staged output")
+                tampered = True
+            return real_occupied(directory, filename)
+
+        monkeypatch.setattr(
+            ffmpeg_module, "_entry_name_occupied", tamper_occupied
+        )
+
+        with pytest.raises(
+            FFmpegError,
+            match="Publication staging file was replaced before publication",
+        ):
+            merge_call(video, audio, output_dir)
+
+        assert tampered is True
+        assert list(output_dir.iterdir()) == [keep]
+        assert list(private_temp_base.iterdir()) == []
+        assert video.read_bytes() == b"video source bytes"
+        assert audio.read_bytes() == b"audio source bytes"
 
     @pytest.mark.parametrize(
         ("error", "expected_type"),

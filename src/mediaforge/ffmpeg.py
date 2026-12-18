@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -62,6 +63,7 @@ ProcessingOperation = Literal["merge", "remux", "none"]
 _MAX_FILENAME_ATTEMPTS = 1000
 _FORMAT_TOKEN_MAX_BYTES = 40
 _TRANSIENT_OUTPUT_PREFIX = ".mediaforge-"
+_PUBLICATION_STAGING_PREFIX = ".mediaforge-stage-"
 _DIAGNOSTIC_LIMIT = 2000
 
 _SUPPORTED_CONTAINERS = frozenset({"mp4", "mkv"})
@@ -461,18 +463,28 @@ def _remove_owned_file(path: Path) -> list[OSError]:
     return []
 
 
-def _cleanup_temp_workspace(workspace: Path) -> list[OSError]:
+def _remove_owned_tree(path: Path) -> list[OSError]:
     errors: list[OSError] = []
     try:
-        if workspace.is_symlink():
-            workspace.unlink()
-        elif workspace.exists():
-            shutil.rmtree(workspace)
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path)
     except FileNotFoundError:
         pass
     except OSError as exc:
         errors.append(exc)
     return errors
+
+
+@dataclass(frozen=True, slots=True)
+class _TempWorkspace:
+    root: Path
+    workspace: Path
+
+
+def _cleanup_temp_workspace(workspace: _TempWorkspace) -> list[OSError]:
+    return _remove_owned_tree(workspace.root)
 
 
 def _cleanup_error_text(error: BaseException) -> str:
@@ -506,31 +518,114 @@ def _remove_sources(paths: Sequence[Path], protected: Path) -> None:
             _unlink_best_effort(path)
 
 
-def _create_temp_workspace(directory: Path) -> Path:
+def _trusted_temp_base() -> Path:
+    try:
+        base = Path(tempfile.gettempdir()).resolve()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, "Unable to resolve temporary output base directory"
+        ) from exc
+    if os.name == "nt":
+        return base
+    try:
+        info = base.stat()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect temporary output base directory {base}"
+        ) from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise PermissionDeniedError(
+            f"Temporary output base is not a directory: {base}"
+        )
+    if not os.access(base, os.W_OK | os.X_OK):
+        raise PermissionDeniedError(
+            f"Temporary output base directory is not writable: {base}"
+        )
+    euid_getter = getattr(os, "geteuid", None)
+    if euid_getter is not None:
+        euid = euid_getter()
+        mode = stat.S_IMODE(info.st_mode)
+        sticky = bool(mode & stat.S_ISVTX)
+        if info.st_uid == euid:
+            protected = (mode & 0o022) == 0 or sticky
+        else:
+            protected = info.st_uid == 0 and sticky
+        if not protected:
+            raise PermissionDeniedError(
+                f"Temporary output base directory {base} is not protected "
+                "from other users by ownership, permissions, or sticky bit"
+            )
+    return base
+
+
+def _verify_private_directory(path: Path) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect temporary output directory {path}"
+        ) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise FFmpegError(
+            f"Temporary output path is not a private directory: {path}"
+        )
+    euid_getter = getattr(os, "geteuid", None)
+    if os.name != "nt" and euid_getter is not None:
+        if info.st_uid != euid_getter():
+            raise PermissionDeniedError(
+                f"Temporary output directory is not owned by the current "
+                f"user: {path}"
+            )
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise PermissionDeniedError(
+                f"Temporary output directory is accessible to other users: "
+                f"{path}"
+            )
+
+
+def _create_private_directory(parent: Path, context: str) -> Path:
     try:
         raw_path = tempfile.mkdtemp(
             prefix=_TRANSIENT_OUTPUT_PREFIX,
-            dir=str(directory),
+            dir=str(parent),
         )
     except OSError as exc:
-        raise _filesystem_error(
-            exc,
-            f"Unable to create temporary output directory in {directory}",
-        ) from exc
+        raise _filesystem_error(exc, context) from exc
 
-    workspace = Path(raw_path)
-    if os.name != "nt":
-        try:
-            os.chmod(workspace, 0o700)
-        except OSError as exc:
-            cleanup_errors = _cleanup_temp_workspace(workspace)
-            mapped = _filesystem_error(
-                exc,
-                f"Unable to secure temporary output directory {workspace}",
-            )
-            _add_cleanup_notes(mapped, cleanup_errors)
-            raise mapped from exc
-    return workspace
+    directory = Path(raw_path)
+    try:
+        if os.name != "nt":
+            try:
+                os.chmod(directory, 0o700)
+            except OSError as exc:
+                raise _filesystem_error(
+                    exc,
+                    f"Unable to secure temporary output directory {directory}",
+                ) from exc
+        _verify_private_directory(directory)
+    except BaseException as exc:
+        cleanup_errors = _remove_owned_tree(directory)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
+    return directory
+
+
+def _create_temp_workspace() -> _TempWorkspace:
+    base = _trusted_temp_base()
+    root = _create_private_directory(
+        base,
+        f"Unable to create temporary output directory in {base}",
+    )
+    try:
+        workspace = _create_private_directory(
+            root,
+            f"Unable to create temporary output workspace in {root}",
+        )
+    except BaseException as exc:
+        cleanup_errors = _remove_owned_tree(root)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
+    return _TempWorkspace(root=root, workspace=workspace)
 
 
 def _create_temp_output(workspace: Path, container: str) -> Path:
@@ -593,11 +688,123 @@ def _verify_temp_output(temp_path: Path, workspace: Path) -> int:
     return size
 
 
+def _same_filesystem(source: Path, destination: Path) -> bool:
+    if os.name == "nt":
+        source_drive = os.path.splitdrive(str(source))[0].casefold()
+        destination_drive = os.path.splitdrive(
+            str(destination)
+        )[0].casefold()
+        if (
+            source_drive
+            and destination_drive
+            and source_drive != destination_drive
+        ):
+            return False
+    try:
+        source_device = os.stat(source).st_dev
+        destination_device = os.stat(destination).st_dev
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to compare filesystems for {destination}"
+        ) from exc
+    return source_device == destination_device
+
+
+def _verify_staged_file(
+    path: Path, expected_identity: tuple[int, int, int]
+) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect publication staging file {path}"
+        ) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise FFmpegError(
+            f"Publication staging file is not a regular file: {path}"
+        )
+    identity = (info.st_dev, info.st_ino, info.st_size)
+    if identity != expected_identity:
+        raise FFmpegError(
+            f"Publication staging file was replaced before publication: "
+            f"{path}"
+        )
+
+
+def _stage_output_for_publication(
+    temp_path: Path,
+    directory: Path,
+    container: str,
+    expected_size: int,
+) -> tuple[Path, tuple[int, int, int]]:
+    try:
+        file_descriptor, raw_path = tempfile.mkstemp(
+            prefix=_PUBLICATION_STAGING_PREFIX,
+            suffix=f".{container}",
+            dir=str(directory),
+        )
+    except OSError as exc:
+        raise _filesystem_error(
+            exc,
+            f"Unable to create publication staging file in {directory}",
+        ) from exc
+
+    staging_path = Path(raw_path)
+    try:
+        destination_file = os.fdopen(file_descriptor, "wb")
+    except OSError as exc:
+        cleanup_errors: list[OSError] = []
+        try:
+            os.close(file_descriptor)
+        except OSError as close_error:
+            cleanup_errors.append(close_error)
+        cleanup_errors.extend(_remove_owned_file(staging_path))
+        mapped = _filesystem_error(
+            exc,
+            f"Unable to prepare publication staging file {staging_path}",
+        )
+        _add_cleanup_notes(mapped, cleanup_errors)
+        raise mapped from exc
+
+    try:
+        with destination_file:
+            with open(temp_path, "rb") as source_file:
+                shutil.copyfileobj(
+                    source_file,
+                    destination_file,
+                    length=1024 * 1024,
+                )
+            destination_file.flush()
+            info = os.fstat(destination_file.fileno())
+        if info.st_size != expected_size:
+            raise FFmpegError(
+                f"Publication staging file size mismatch: expected "
+                f"{expected_size} bytes, got {info.st_size} bytes"
+            )
+        identity = (info.st_dev, info.st_ino, info.st_size)
+        _verify_staged_file(staging_path, identity)
+    except OSError as exc:
+        cleanup_errors = _remove_owned_file(staging_path)
+        mapped = _filesystem_error(
+            exc,
+            f"Unable to stage processed output in {directory}",
+        )
+        _add_cleanup_notes(mapped, cleanup_errors)
+        raise mapped from exc
+    except BaseException as exc:
+        cleanup_errors = _remove_owned_file(staging_path)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
+    return staging_path, identity
+
+
 def _publish_output(
     temp_path: Path,
     directory: Path,
     stem: str,
     container: str,
+    *,
+    expected_identity: tuple[int, int, int] | None = None,
 ) -> Path:
     suffix = f".{container}"
     max_stem_bytes = MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
@@ -633,6 +840,8 @@ def _publish_output(
             _add_cleanup_notes(mapped, cleanup_errors)
             raise mapped from exc
         try:
+            if expected_identity is not None:
+                _verify_staged_file(temp_path, expected_identity)
             os.replace(temp_path, candidate)
         except OSError as exc:
             cleanup_errors = _remove_owned_file(candidate)
@@ -641,6 +850,10 @@ def _publish_output(
             )
             _add_cleanup_notes(mapped, cleanup_errors)
             raise mapped from exc
+        except BaseException as exc:
+            cleanup_errors = _remove_owned_file(candidate)
+            _add_cleanup_notes(exc, cleanup_errors)
+            raise
         return candidate
 
     raise FilenameError(
@@ -1015,9 +1228,10 @@ def _process_to_output(
                 duration_seconds=duration_seconds,
             ),
         )
-    workspace = _create_temp_workspace(directory)
+    workspace = _create_temp_workspace()
+    staged_path: Path | None = None
     try:
-        temp_path = _create_temp_output(workspace, container)
+        temp_path = _create_temp_output(workspace.workspace, container)
     except BaseException as exc:
         cleanup_errors = _cleanup_temp_workspace(workspace)
         _add_cleanup_notes(exc, cleanup_errors)
@@ -1036,7 +1250,7 @@ def _process_to_output(
             duration_seconds=duration_seconds,
             operation=operation,
         )
-        size = _verify_temp_output(temp_path, workspace)
+        size = _verify_temp_output(temp_path, workspace.workspace)
         _validate_temp_output(
             temp_path=temp_path,
             container=container,
@@ -1046,9 +1260,27 @@ def _process_to_output(
             timeout=timeout,
             selection=selection,
         )
-        final_path = _publish_output(temp_path, directory, stem, container)
+        publish_source = temp_path
+        staged_identity: tuple[int, int, int] | None = None
+        if not _same_filesystem(workspace.workspace, directory):
+            staged_path, staged_identity = _stage_output_for_publication(
+                temp_path,
+                directory,
+                container,
+                size,
+            )
+            publish_source = staged_path
+        final_path = _publish_output(
+            publish_source,
+            directory,
+            stem,
+            container,
+            expected_identity=staged_identity,
+        )
     except BaseException as exc:
         cleanup_errors = _cleanup_temp_workspace(workspace)
+        if staged_path is not None:
+            cleanup_errors.extend(_remove_owned_file(staged_path))
         _add_cleanup_notes(exc, cleanup_errors)
         raise
 
@@ -1110,13 +1342,14 @@ def merge_video_audio(
     used. If no selection is supplied, file extensions are used as a
     conservative fallback.
 
-    The output is written inside an operation-private temporary directory in
-    the destination directory, verified as a non-empty regular file, and
-    validated with FFprobe as media in the target container containing both
-    video and audio, plus the selected resolution and stream codec
-    expectations when available, before it is published under a new,
-    collision-free name. Pre-existing files are never overwritten, and
-    temporary, unvalidated, or failed output artifacts are removed.
+    The output is written inside an operation-private temporary workspace
+    under a trusted private temporary directory outside the destination
+    directory, verified as a non-empty regular file, and validated with
+    FFprobe as media in the target container containing both video and audio,
+    plus the selected resolution and stream codec expectations when available,
+    before it is published under a new, collision-free name. Pre-existing
+    files are never overwritten, and temporary, unvalidated, or failed output
+    artifacts are removed.
 
     Args:
         video_path: Path to the video input file.
@@ -1239,12 +1472,12 @@ def remux_media(
     """Remux a media file into another container without re-encoding.
 
     All streams from the source are copied with FFmpeg (``-c copy``). The
-    output is written inside an operation-private temporary directory in the
-    destination directory and validated with FFprobe to confirm that it is
-    valid media in the requested container and preserves the source video and
-    audio stream layout, duration, resolution, and codecs when reported,
-    before it is published under a collision-free name. Existing files are
-    never overwritten.
+    output is written inside an operation-private temporary workspace under a
+    trusted private temporary directory outside the destination directory and
+    validated with FFprobe to confirm that it is valid media in the requested
+    container and preserves the source video and audio stream layout,
+    duration, resolution, and codecs when reported, before it is published
+    under a collision-free name. Existing files are never overwritten.
 
     Args:
         source_path: Path to the input media file.

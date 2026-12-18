@@ -316,19 +316,26 @@ parsers, and formatting helpers without writing output or depending on Rich.
   only `mp4` and `mkv` outputs are supported, and unsupported containers raise
   `FFmpegError`.
 - FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside an
-  operation-private temporary directory in the destination directory (mode
-  `0700` on POSIX). Success requires exit code zero and a non-empty, regular,
-  non-symlink output inside that directory. Before publication, FFprobe must
+  operation-private workspace under a trusted private temporary directory
+  outside the destination directory. On POSIX, the temporary base must be
+  private to the user or sticky and owned by root/current user, and the
+  operation root and workspace are verified as current-user owned with mode
+  `0700`. On Windows, the workspace inherits the temporary directory's
+  per-user ACLs. Success requires exit code zero and a non-empty, regular,
+  non-symlink output inside that workspace. Before publication, FFprobe must
   confirm the actual target container and expected stream layout:
   merged outputs require both video and audio, and remuxed outputs must
   preserve the source's playable video and audio stream counts. Merged outputs
   are additionally checked against the selected video resolution and stream
   codecs, and remuxed outputs are checked against the source's duration,
   resolution, and codecs when reported. Publication uses an exclusive
-  placeholder and atomic `os.replace`; existing files, sidecars, case
-  variants, and Unicode-equivalent names are treated as occupied. Temporary or
-  unvalidated files are removed after validation failures, failures, timeouts,
-  and interruptions.
+  placeholder and atomic `os.replace`; when the private workspace and the
+  destination are on different filesystems, a fully written exclusive staging
+  file in the destination directory is identity-checked and atomically
+  replace-published. Existing files, sidecars, case variants, and
+  Unicode-equivalent names are treated as occupied. Temporary or unvalidated
+  files are removed after validation failures, failures, timeouts, and
+  interruptions.
 - FFmpeg, FFprobe, and validation failures are mapped to structured domain
   errors: `FFmpegNotFoundError`, `FFmpegExecutionError` (with `command`,
   `returncode`, and `stderr`), `OutputValidationError`, `DiskSpaceError`,
@@ -1151,14 +1158,22 @@ transcoding:
   FFmpeg, and FFmpeg failure prevents publication.
 - Existing files are never overwritten. Processed output names are sanitized
   and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
-- Temporary output lives inside an operation-private temporary directory in
-  the destination directory as `.mediaforge-*.{mp4|mkv}` and is published
-  only after FFprobe verifies its actual container and expected stream layout.
-  The private directory isolates temporary output from unrelated public
-  directory entries, so a symlink placed in the public output directory does
-  not redirect FFmpeg's output path. Failed, invalid, timed-out, or
-  interrupted operations clean up only their own temporary artifacts and
-  preserve original sources.
+- Temporary output lives inside an operation-private workspace under a trusted
+  private temporary root outside the destination directory as
+  `.mediaforge-*.{mp4|mkv}` and is published only after FFprobe verifies its
+  actual container and expected stream layout. Because the private root and
+  workspace are not entries in the public output directory, an attacker with
+  write access to that directory cannot rename or replace the workspace to
+  redirect FFmpeg's output; symlinks or replacement directories planted in the
+  public output directory do not affect the FFmpeg output path. Same-filesystem
+  publication remains an atomic `os.replace`; cross-filesystem publication
+  stages a verified copy in the destination directory and publishes it
+  atomically. Failed, invalid, timed-out, or interrupted operations clean up
+  only their own temporary artifacts and preserve original sources.
+  Protection from other users depends on the operating system's private
+  temporary directory semantics (POSIX ownership/permission/sticky checks or
+  Windows per-user temporary ACLs); processes running as the same user and
+  elevated/root principals are outside the boundary.
 
 ## FFmpeg and FFprobe requirements
 

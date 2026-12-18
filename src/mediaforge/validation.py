@@ -1,0 +1,1541 @@
+"""FFprobe media inspection and output validation for MediaForge.
+
+This module locates FFprobe, inspects media files by parsing FFprobe JSON
+output, normalizes technical metadata, and validates that an output file exists
+as a readable, non-empty regular media file with the expected container,
+stream layout, duration, resolution, codecs, and optional bitrate range. It
+does not modify, move, or delete media files; callers remain responsible for
+their own cleanup policies.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from mediaforge.errors import (
+    DiskSpaceError,
+    FFmpegExecutionError,
+    FFmpegNotFoundError,
+    InvalidMediaFormatError,
+    MediaNotFoundError,
+    OutputValidationError,
+    PermissionDeniedError,
+)
+
+__all__ = [
+    "DEFAULT_DURATION_TOLERANCE",
+    "MediaInspection",
+    "MediaMetadata",
+    "MediaStream",
+    "ValidatedMedia",
+    "find_ffprobe",
+    "inspect_media",
+    "validate_media",
+]
+
+DEFAULT_DURATION_TOLERANCE = 1.0
+"""Default duration tolerance in seconds for output validation."""
+
+_DIAGNOSTIC_LIMIT = 2000
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+_DISK_ERRNOS = frozenset(
+    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+)
+_PERMISSION_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
+)
+_DISK_WINERRORS = frozenset({39, 112})
+_PERMISSION_WINERRORS = frozenset({5})
+
+_DISK_PATTERNS = (
+    "no space left on device",
+    "disk quota exceeded",
+    "not enough disk space",
+    "insufficient disk space",
+    "not enough space",
+    "disk full",
+    "no space available",
+)
+
+_PERMISSION_PATTERNS = (
+    "permission denied",
+    "operation not permitted",
+    "read-only file system",
+    "read only file system",
+    "access is denied",
+)
+
+_INVALID_MEDIA_PATTERNS = (
+    "invalid data found",
+    "invalid data",
+    "bad media",
+    "corrupt",
+    "moov atom not found",
+    "header missing",
+    "end of file",
+    "truncated",
+    "could not find codec parameters",
+    "error while decoding",
+    "invalid nal",
+    "unreadable",
+    "not a media",
+)
+
+_MP4_FAMILY_TOKENS = frozenset(
+    {
+        "mp4",
+        "m4v",
+        "m4a",
+        "m4b",
+        "mov",
+        "3gp",
+        "3g2",
+        "mj2",
+        "f4v",
+        "psp",
+        "ism",
+        "ismv",
+        "isma",
+    }
+)
+_MATROSKA_FAMILY_TOKENS = frozenset({"matroska", "webm"})
+_MPEGTS_FAMILY_TOKENS = frozenset({"mpegts"})
+
+_CONTAINER_EXPECTATION_TOKENS: dict[str, frozenset[str]] = {
+    **{token: _MP4_FAMILY_TOKENS for token in _MP4_FAMILY_TOKENS},
+    **{
+        token: _MATROSKA_FAMILY_TOKENS
+        for token in (
+            "mkv",
+            "matroska",
+            "mka",
+            "mk3d",
+            "mks",
+            "webm",
+            "weba",
+        )
+    },
+    "mp3": frozenset({"mp3"}),
+    "aac": frozenset({"aac"}),
+    "ogg": frozenset({"ogg"}),
+    "oga": frozenset({"ogg"}),
+    "ogv": frozenset({"ogg"}),
+    "opus": frozenset({"ogg"}),
+    "flac": frozenset({"flac"}),
+    "wav": frozenset({"wav"}),
+    "ts": _MPEGTS_FAMILY_TOKENS,
+    "m2ts": _MPEGTS_FAMILY_TOKENS,
+    "mts": _MPEGTS_FAMILY_TOKENS,
+    "flv": frozenset({"flv"}),
+    "avi": frozenset({"avi"}),
+}
+
+_CODEC_ALIASES: dict[str, str] = {
+    "avc": "h264",
+    "avc1": "h264",
+    "avc3": "h264",
+    "x264": "h264",
+    "h264": "h264",
+    "hevc": "hevc",
+    "h265": "hevc",
+    "hvc1": "hevc",
+    "hev1": "hevc",
+    "x265": "hevc",
+    "av1": "av1",
+    "av01": "av1",
+    "vp8": "vp8",
+    "vp9": "vp9",
+    "mpeg4": "mpeg4",
+    "mp4v": "mpeg4",
+    "xvid": "mpeg4",
+    "divx": "mpeg4",
+    "mpeg2": "mpeg2video",
+    "mpeg2video": "mpeg2video",
+    "mjpeg": "mjpeg",
+    "theora": "theora",
+    "prores": "prores",
+    "vc1": "vc1",
+    "wmv3": "wmv3",
+    "aac": "aac",
+    "aac_latm": "aac",
+    "mp4a": "aac",
+    "he-aac": "aac",
+    "mp3": "mp3",
+    "mp3float": "mp3",
+    "libmp3lame": "mp3",
+    "opus": "opus",
+    "libopus": "opus",
+    "vorbis": "vorbis",
+    "flac": "flac",
+    "ac3": "ac3",
+    "eac3": "eac3",
+    "ec-3": "eac3",
+    "alac": "alac",
+    "dts": "dts",
+    "truehd": "truehd",
+    "wmav2": "wmav2",
+    "pcm_s16le": "pcm_s16le",
+    "pcm_s24le": "pcm_s24le",
+    "pcm_s32le": "pcm_s32le",
+    "pcm_f32le": "pcm_f32le",
+    "pcm_f64le": "pcm_f64le",
+    "pcm_u8": "pcm_u8",
+    "pcm_s16be": "pcm_s16be",
+    "pcm_s24be": "pcm_s24be",
+    "pcm_f32be": "pcm_f32be",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MediaStream:
+    """Normalized description of one stream reported by FFprobe.
+
+    Attributes:
+        index: Stream index reported by FFprobe.
+        codec_type: Lowercase stream type such as ``"video"`` or ``"audio"``.
+        codec_name: Short codec name, if reported.
+        codec_long_name: Descriptive codec name, if reported.
+        width: Video width in pixels, if reported.
+        height: Video height in pixels, if reported.
+        pix_fmt: Video pixel format, if reported.
+        sample_rate: Audio sample rate in Hz, if reported.
+        channels: Audio channel count, if reported.
+        duration: Stream duration in seconds, if reported positively.
+        attached_pic: Whether the stream is embedded cover art or artwork
+            rather than a playable video stream.
+        bit_rate: Stream bitrate in bits per second, if reported positively.
+    """
+
+    index: int
+    codec_type: str
+    codec_name: str | None = None
+    codec_long_name: str | None = None
+    width: int | None = None
+    height: int | None = None
+    pix_fmt: str | None = None
+    sample_rate: int | None = None
+    channels: int | None = None
+    duration: float | None = None
+    attached_pic: bool = False
+    bit_rate: int | None = None
+
+    @property
+    def is_video(self) -> bool:
+        """Whether the stream is a playable video stream."""
+        return self.codec_type == "video" and not self.attached_pic
+
+    @property
+    def is_audio(self) -> bool:
+        """Whether the stream is an audio stream."""
+        return self.codec_type == "audio"
+
+
+@dataclass(frozen=True, slots=True)
+class MediaMetadata:
+    """Normalized technical metadata for a media file inspected by FFprobe.
+
+    This is the public metadata model returned by :func:`inspect_media`
+    (through :class:`MediaInspection`, its backwards-compatible alias) and
+    exposed by :class:`ValidatedMedia`. All summary fields are optional so a
+    metadata object can also be constructed for expectations or reference
+    comparisons; missing values are represented as ``None`` rather than
+    fabricated.
+
+    Attributes:
+        path: Absolute path of the inspected regular file.
+        format_name: Raw FFprobe ``format_name`` value.
+        format_long_name: Descriptive format name, if reported.
+        container: Canonical container label. MP4-compatible demuxers are
+            labeled ``"mp4"``, Matroska/WebM demuxers are labeled ``"mkv"``,
+            and other formats use their first FFprobe format token.
+        duration: Container duration in seconds, if reported positively.
+        size_bytes: Actual inspected file size in bytes.
+        streams: All normalized streams in FFprobe order.
+        width: Width of the primary playable video stream, if reported.
+        height: Height of the primary playable video stream, if reported.
+        video_codec: Codec name of the primary playable video stream.
+        audio_codec: Codec name of the primary audio stream.
+        bitrate: Container bitrate in bits per second, if reported.
+    """
+
+    path: Path | None = None
+    format_name: str | None = None
+    format_long_name: str | None = None
+    container: str | None = None
+    duration: float | None = None
+    size_bytes: int | None = None
+    streams: tuple[MediaStream, ...] = ()
+    width: int | None = None
+    height: int | None = None
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    bitrate: int | None = None
+
+    def __post_init__(self) -> None:
+        video = self.primary_video_stream
+        if video is not None:
+            if self.width is None and video.width is not None:
+                object.__setattr__(self, "width", video.width)
+            if self.height is None and video.height is not None:
+                object.__setattr__(self, "height", video.height)
+            if self.video_codec is None and video.codec_name is not None:
+                object.__setattr__(self, "video_codec", video.codec_name)
+        audio = self.primary_audio_stream
+        if (
+            audio is not None
+            and self.audio_codec is None
+            and audio.codec_name is not None
+        ):
+            object.__setattr__(self, "audio_codec", audio.codec_name)
+
+    @property
+    def format_names(self) -> tuple[str, ...]:
+        """Lowercase comma-separated FFprobe format names."""
+        return _format_tokens(self.format_name or "")
+
+    @property
+    def video_streams(self) -> tuple[MediaStream, ...]:
+        """Playable video streams, excluding attached cover artwork."""
+        return tuple(stream for stream in self.streams if stream.is_video)
+
+    @property
+    def audio_streams(self) -> tuple[MediaStream, ...]:
+        """Audio streams reported by FFprobe."""
+        return tuple(stream for stream in self.streams if stream.is_audio)
+
+    @property
+    def primary_video_stream(self) -> MediaStream | None:
+        """First playable video stream, or ``None`` when absent."""
+        streams = self.video_streams
+        return streams[0] if streams else None
+
+    @property
+    def primary_audio_stream(self) -> MediaStream | None:
+        """First audio stream, or ``None`` when absent."""
+        streams = self.audio_streams
+        return streams[0] if streams else None
+
+    @property
+    def has_video(self) -> bool:
+        """Whether at least one playable video stream is present."""
+        return bool(self.video_streams)
+
+    @property
+    def has_audio(self) -> bool:
+        """Whether at least one audio stream is present."""
+        return bool(self.audio_streams)
+
+    @property
+    def resolution(self) -> tuple[int, int] | None:
+        """``(width, height)`` of the primary video stream, if both known."""
+        if self.width is not None and self.height is not None:
+            return (self.width, self.height)
+        return None
+
+    @property
+    def bit_rate(self) -> int | None:
+        """Alias for :attr:`bitrate` in bits per second."""
+        return self.bitrate
+
+
+# ``MediaInspection`` is the original public name of the normalized inspection
+# model. Keeping it as an alias preserves existing imports and isinstance
+# checks while ``MediaMetadata`` is the documented metadata interface.
+MediaInspection = MediaMetadata
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedMedia:
+    """Result of successfully validating a media output file."""
+
+    inspection: MediaInspection
+
+    @property
+    def metadata(self) -> MediaMetadata:
+        """Normalized technical metadata of the validated file."""
+        return self.inspection
+
+    @property
+    def path(self) -> Path:
+        """Absolute path of the validated file."""
+        return self.inspection.path  # type: ignore[return-value]
+
+    @property
+    def format_name(self) -> str:
+        """Raw FFprobe format name of the validated file."""
+        return self.inspection.format_name  # type: ignore[return-value]
+
+    @property
+    def format_long_name(self) -> str | None:
+        """Descriptive FFprobe format name, if reported."""
+        return self.inspection.format_long_name
+
+    @property
+    def container(self) -> str:
+        """Canonical container label detected by FFprobe."""
+        return self.inspection.container  # type: ignore[return-value]
+
+    @property
+    def duration(self) -> float | None:
+        """Container duration in seconds, if reported positively."""
+        return self.inspection.duration
+
+    @property
+    def size_bytes(self) -> int:
+        """Actual validated file size in bytes."""
+        return self.inspection.size_bytes  # type: ignore[return-value]
+
+    @property
+    def streams(self) -> tuple[MediaStream, ...]:
+        """All streams reported for the validated file."""
+        return self.inspection.streams
+
+    @property
+    def video_streams(self) -> tuple[MediaStream, ...]:
+        """Playable video streams in the validated file."""
+        return self.inspection.video_streams
+
+    @property
+    def audio_streams(self) -> tuple[MediaStream, ...]:
+        """Audio streams in the validated file."""
+        return self.inspection.audio_streams
+
+    @property
+    def primary_video_stream(self) -> MediaStream | None:
+        """First playable video stream, if present."""
+        return self.inspection.primary_video_stream
+
+    @property
+    def primary_audio_stream(self) -> MediaStream | None:
+        """First audio stream, if present."""
+        return self.inspection.primary_audio_stream
+
+    @property
+    def has_video(self) -> bool:
+        """Whether the validated file contains playable video."""
+        return self.inspection.has_video
+
+    @property
+    def has_audio(self) -> bool:
+        """Whether the validated file contains audio."""
+        return self.inspection.has_audio
+
+    @property
+    def width(self) -> int | None:
+        """Width of the primary playable video stream, if known."""
+        return self.inspection.width
+
+    @property
+    def height(self) -> int | None:
+        """Height of the primary playable video stream, if known."""
+        return self.inspection.height
+
+    @property
+    def video_codec(self) -> str | None:
+        """Codec name of the primary playable video stream, if reported."""
+        return self.inspection.video_codec
+
+    @property
+    def audio_codec(self) -> str | None:
+        """Codec name of the primary audio stream, if reported."""
+        return self.inspection.audio_codec
+
+    @property
+    def resolution(self) -> tuple[int, int] | None:
+        """``(width, height)`` of the primary video stream, if known."""
+        return self.inspection.resolution
+
+    @property
+    def bitrate(self) -> int | None:
+        """Container bitrate in bits per second, if reported."""
+        return self.inspection.bitrate
+
+    @property
+    def bit_rate(self) -> int | None:
+        """Alias for :attr:`bitrate` in bits per second."""
+        return self.inspection.bitrate
+
+
+def find_ffprobe(
+    executable: str | os.PathLike[str] | None = None,
+) -> Path:
+    """Locate a usable FFprobe executable.
+
+    Args:
+        executable: Optional executable name or path. When omitted,
+            ``"ffprobe"`` is searched on ``PATH``.
+
+    Returns:
+        Absolute path to the located executable.
+
+    Raises:
+        TypeError: If ``executable`` is not a string or path-like object.
+        FFmpegNotFoundError: If the executable cannot be found.
+    """
+    if executable is None:
+        requested = "ffprobe"
+    elif isinstance(executable, (str, os.PathLike)):
+        requested = os.fspath(executable)
+    else:
+        raise TypeError(
+            "ffprobe executable must be a string, path-like object, or None"
+        )
+
+    if not requested.strip():
+        raise FFmpegNotFoundError(
+            "FFprobe executable not found: an empty executable name was "
+            "supplied"
+        )
+
+    located = shutil.which(requested)
+    if located is None:
+        raise FFmpegNotFoundError(
+            f"FFprobe executable not found: {requested!r}. Install FFmpeg "
+            "(including FFprobe) and ensure it is available on PATH, or "
+            "supply an explicit executable path."
+        )
+
+    path = Path(located)
+    if not path.is_file():
+        raise FFmpegNotFoundError(
+            f"FFprobe executable not found: {located!r} is not a file"
+        )
+    return path.resolve()
+
+
+def _validate_timeout(timeout: object) -> float | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise TypeError("timeout must be a positive number or None")
+    try:
+        value = float(timeout)
+    except OverflowError as exc:
+        raise ValueError("timeout must be positive and finite") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("timeout must be positive and finite")
+    return value
+
+
+def _validate_expected_container(expected_container: object) -> str | None:
+    if expected_container is None:
+        return None
+    if not isinstance(expected_container, str):
+        raise TypeError("expected_container must be a string or None")
+    normalized = expected_container.strip().lower().lstrip(".")
+    if not normalized:
+        raise ValueError("expected_container must be a non-empty string")
+    return normalized
+
+
+def _validate_expectation(value: object, name: str) -> bool | None:
+    if value is None or isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be a boolean or None")
+
+
+def _validate_expected_duration(value: object) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("expected_duration must be a positive number or None")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(
+            "expected_duration must be a positive finite number or None"
+        ) from exc
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(
+            "expected_duration must be a positive finite number or None"
+        )
+    return number
+
+
+def _validate_duration_tolerance(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("duration_tolerance must be a non-negative number")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(
+            "duration_tolerance must be a non-negative finite number"
+        ) from exc
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(
+            "duration_tolerance must be a non-negative finite number"
+        )
+    return number
+
+
+def _validate_expected_dimension(value: object, name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a positive integer or None")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{name} must be a positive integer or None")
+    number = int(value)
+    if number <= 0:
+        raise ValueError(f"{name} must be a positive integer or None")
+    return number
+
+
+def _validate_expected_resolution(
+    value: object,
+) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, (tuple, list)):
+        raise TypeError(
+            "expected_resolution must be a (width, height) pair or None"
+        )
+    if len(value) != 2:
+        raise ValueError(
+            "expected_resolution must contain exactly width and height"
+        )
+    width = _validate_expected_dimension(
+        value[0], "expected_resolution width"
+    )
+    height = _validate_expected_dimension(
+        value[1], "expected_resolution height"
+    )
+    if width is None or height is None:
+        raise ValueError(
+            "expected_resolution must contain positive integer dimensions"
+        )
+    return width, height
+
+
+def _validate_bitrate_bound(value: object, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a positive number or None")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(
+            f"{name} must be a positive finite number or None"
+        ) from exc
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"{name} must be a positive finite number or None")
+    return number
+
+
+def _validate_expected_codec(value: object, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or None")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        raise ValueError(f"{name} must be a non-empty string")
+    return cleaned
+
+
+def _validate_expected_metadata(value: object) -> object | None:
+    if value is None:
+        return None
+    if isinstance(value, MediaMetadata):
+        return value
+    if isinstance(value, (str, bytes, bytearray, int, float, bool)):
+        raise TypeError(
+            "expected_metadata must be a MediaMetadata object or None"
+        )
+    if any(
+        hasattr(value, attribute)
+        for attribute in ("duration", "width", "height")
+    ):
+        return value
+    raise TypeError(
+        "expected_metadata must be a MediaMetadata object or None"
+    )
+
+
+def _metadata_value(metadata: object | None, attribute: str) -> object | None:
+    if metadata is None:
+        return None
+    return getattr(metadata, attribute, None)
+
+
+def _clean_diagnostic(text: str) -> str:
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    lines = [
+        " ".join(line.split())
+        for line in cleaned.splitlines()
+        if line.strip()
+    ]
+    result = "\n".join(lines)
+    if len(result) > _DIAGNOSTIC_LIMIT:
+        result = result[: _DIAGNOSTIC_LIMIT - 3].rstrip() + "..."
+    return result
+
+
+def _coerce_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _os_error_kind(exc: OSError) -> type[Exception] | None:
+    code = getattr(exc, "errno", None)
+    winerror = getattr(exc, "winerror", None)
+    message = " ".join(_clean_diagnostic(str(exc)).lower().split())
+    if (
+        code in _DISK_ERRNOS
+        or winerror in _DISK_WINERRORS
+        or any(pattern in message for pattern in _DISK_PATTERNS)
+    ):
+        return DiskSpaceError
+    if (
+        code in _PERMISSION_ERRNOS
+        or winerror in _PERMISSION_WINERRORS
+        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
+    ):
+        return PermissionDeniedError
+    return None
+
+
+def _filesystem_error(exc: OSError, context: str) -> Exception:
+    detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
+    message = f"{context}: {detail}"
+    kind = _os_error_kind(exc)
+    if kind is DiskSpaceError:
+        return DiskSpaceError(message)
+    if kind is PermissionDeniedError:
+        return PermissionDeniedError(message)
+    return OutputValidationError(message)
+
+
+def _inspect_output_path(path: object) -> tuple[Path, int]:
+    if not isinstance(path, (str, os.PathLike)):
+        raise TypeError("path must be a string or path-like object")
+    candidate = Path(path).expanduser()
+    try:
+        if candidate.is_symlink():
+            raise OutputValidationError(
+                f"Output media path must not be a symbolic link: {candidate}"
+            )
+        exists = candidate.exists()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect output media path {candidate}"
+        ) from exc
+    if not exists:
+        raise MediaNotFoundError(
+            f"Output media file does not exist: {candidate}"
+        )
+    try:
+        is_file = candidate.is_file()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect output media path {candidate}"
+        ) from exc
+    if not is_file:
+        raise MediaNotFoundError(
+            f"Output media path is not a regular file: {candidate}"
+        )
+    if not os.access(candidate, os.R_OK):
+        raise PermissionDeniedError(
+            f"Output media file is not readable: {candidate}"
+        )
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        if isinstance(exc, OSError):
+            raise _filesystem_error(
+                exc, f"Unable to resolve output media path {candidate}"
+            ) from exc
+        raise OutputValidationError(
+            f"Unable to resolve output media path {candidate}: {exc}"
+        ) from exc
+    try:
+        size = resolved.stat().st_size
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect output media file {resolved}"
+        ) from exc
+    if size <= 0:
+        raise InvalidMediaFormatError(
+            f"Output media file is empty: {resolved}"
+        )
+    return resolved, size
+
+
+def _classify_probe_failure(
+    diagnostic: str,
+    error: FFmpegExecutionError,
+) -> None:
+    cleaned = _ANSI_ESCAPE_RE.sub("", diagnostic)
+    analysis = " ".join(cleaned.lower().split())
+    detail = _clean_diagnostic(diagnostic)
+    if any(pattern in analysis for pattern in _DISK_PATTERNS):
+        message = "FFprobe could not inspect media because disk space is insufficient"
+        if detail:
+            message = f"{message}: {detail}"
+        raise DiskSpaceError(message) from error
+    if any(pattern in analysis for pattern in _PERMISSION_PATTERNS):
+        message = "FFprobe could not inspect media because of a permission error"
+        if detail:
+            message = f"{message}: {detail}"
+        raise PermissionDeniedError(message) from error
+    if any(pattern in analysis for pattern in _INVALID_MEDIA_PATTERNS):
+        raise InvalidMediaFormatError(
+            str(error),
+            command=error.command,
+            returncode=error.returncode,
+            stderr=error.stderr,
+        ) from error
+    raise error
+
+
+def _run_ffprobe(
+    executable: Path,
+    path: Path,
+    timeout: float | None,
+) -> str:
+    command = [
+        str(executable),
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-show_error",
+        str(path),
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stderr = _coerce_text(getattr(exc, "stderr", None))
+        stdout = _coerce_text(getattr(exc, "stdout", None))
+        diagnostic = _clean_diagnostic(stderr or stdout)
+        if timeout is None:
+            message = "FFprobe timed out"
+        else:
+            message = f"FFprobe timed out after {timeout:g} seconds"
+        if diagnostic:
+            message = f"{message}: {diagnostic}"
+        raise FFmpegExecutionError(
+            message,
+            command=command,
+            returncode=None,
+            stderr=stderr or None,
+        ) from exc
+    except FileNotFoundError as exc:
+        raise FFmpegNotFoundError(
+            f"FFprobe executable could not be started: {executable}"
+        ) from exc
+    except PermissionError as exc:
+        raise PermissionDeniedError(
+            f"Unable to execute FFprobe executable: {executable}"
+        ) from exc
+    except OSError as exc:
+        mapped = _filesystem_error(
+            exc, f"Unable to execute FFprobe executable {executable}"
+        )
+        if isinstance(mapped, (DiskSpaceError, PermissionDeniedError)):
+            raise mapped from exc
+        raise FFmpegExecutionError(
+            str(mapped), command=command
+        ) from exc
+
+    stderr = _coerce_text(getattr(completed, "stderr", None))
+    stdout = _coerce_text(getattr(completed, "stdout", None))
+    returncode = getattr(completed, "returncode", None)
+    if returncode != 0:
+        diagnostic_source = stderr or stdout
+        diagnostic = _clean_diagnostic(diagnostic_source)
+        suffix = f": {diagnostic}" if diagnostic else ""
+        error = FFmpegExecutionError(
+            f"FFprobe failed with exit code {returncode}{suffix}",
+            command=command,
+            returncode=returncode,
+            stderr=stderr or None,
+        )
+        _classify_probe_failure(diagnostic_source, error)
+    return stdout
+
+
+def _format_tokens(format_name: str) -> tuple[str, ...]:
+    return tuple(
+        token
+        for token in (
+            part.strip().lower() for part in format_name.split(",")
+        )
+        if token
+    )
+
+
+def _detect_container(format_tokens: tuple[str, ...]) -> str:
+    if "matroska" in format_tokens or "webm" in format_tokens:
+        return "mkv"
+    if any(token in _MP4_FAMILY_TOKENS for token in format_tokens):
+        return "mp4"
+    return format_tokens[0]
+
+
+def _clean_optional_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _parse_optional_positive_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, float):
+        if not math.isfinite(value) or value <= 0 or not value.is_integer():
+            return None
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isdigit():
+            parsed = int(stripped)
+            return parsed if parsed > 0 else None
+    return None
+
+
+def _parse_optional_positive_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            number = float(value.strip())
+        else:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _invalid_probe_payload(
+    path: Path, detail: str
+) -> InvalidMediaFormatError:
+    return InvalidMediaFormatError(
+        f"FFprobe returned invalid inspection data for {path}: {detail}"
+    )
+
+
+def _parse_stream(
+    raw: object, path: Path
+) -> MediaStream:
+    if not isinstance(raw, Mapping):
+        raise _invalid_probe_payload(path, "stream entry is not an object")
+    raw_index = raw.get("index")
+    if (
+        isinstance(raw_index, bool)
+        or not isinstance(raw_index, int)
+        or raw_index < 0
+    ):
+        raise _invalid_probe_payload(
+            path, "stream is missing a valid non-negative integer index"
+        )
+    raw_type = raw.get("codec_type")
+    if not isinstance(raw_type, str) or not raw_type.strip():
+        raise _invalid_probe_payload(
+            path, f"stream {raw_index} is missing a valid codec_type"
+        )
+    cleanup_name = _clean_optional_text
+    disposition = raw.get("disposition")
+    attached_pic = False
+    if isinstance(disposition, Mapping):
+        flag = disposition.get("attached_pic")
+        attached_pic = flag is True or flag == 1 or flag == "1"
+    return MediaStream(
+        index=raw_index,
+        codec_type=raw_type.strip().lower(),
+        codec_name=cleanup_name(raw.get("codec_name")),
+        codec_long_name=cleanup_name(raw.get("codec_long_name")),
+        width=_parse_optional_positive_int(raw.get("width")),
+        height=_parse_optional_positive_int(raw.get("height")),
+        pix_fmt=cleanup_name(raw.get("pix_fmt")),
+        sample_rate=_parse_optional_positive_int(raw.get("sample_rate")),
+        channels=_parse_optional_positive_int(raw.get("channels")),
+        duration=_parse_optional_positive_float(raw.get("duration")),
+        attached_pic=attached_pic,
+        bit_rate=_parse_optional_positive_int(raw.get("bit_rate")),
+    )
+
+
+def _parse_probe_output(
+    stdout: str,
+    path: Path,
+    size_bytes: int,
+) -> MediaMetadata:
+    if not stdout.strip():
+        raise InvalidMediaFormatError(
+            f"FFprobe returned no inspection output for {path}"
+        )
+    try:
+        payload = json.loads(stdout)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise InvalidMediaFormatError(
+            f"FFprobe returned malformed JSON for {path}: {exc}"
+        ) from exc
+    if not isinstance(payload, Mapping):
+        raise _invalid_probe_payload(path, "top-level result is not an object")
+    error_info = payload.get("error")
+    if error_info:
+        if isinstance(error_info, Mapping):
+            detail = _clean_optional_text(error_info.get("string")) or str(
+                dict(error_info)
+            )
+        else:
+            detail = str(error_info)
+        raise InvalidMediaFormatError(
+            f"FFprobe reported an error for {path}: {_clean_diagnostic(detail)}"
+        )
+
+    format_info = payload.get("format")
+    if not isinstance(format_info, Mapping):
+        raise _invalid_probe_payload(path, "missing or invalid 'format' object")
+    raw_format_name = format_info.get("format_name")
+    if not isinstance(raw_format_name, str) or not raw_format_name.strip():
+        raise _invalid_probe_payload(
+            path, "missing or invalid format name"
+        )
+    format_name = raw_format_name.strip()
+    format_tokens = _format_tokens(format_name)
+    if not format_tokens:
+        raise _invalid_probe_payload(path, "format name contains no tokens")
+
+    raw_streams = payload.get("streams")
+    if not isinstance(raw_streams, list):
+        raise _invalid_probe_payload(path, "missing or invalid 'streams' list")
+    streams = tuple(_parse_stream(raw, path) for raw in raw_streams)
+    primary_video = next(
+        (stream for stream in streams if stream.is_video), None
+    )
+    primary_audio = next(
+        (stream for stream in streams if stream.is_audio), None
+    )
+    bitrate = _parse_optional_positive_int(format_info.get("bit_rate"))
+    if bitrate is None:
+        stream_bitrates = [
+            stream.bit_rate
+            for stream in streams
+            if stream.bit_rate is not None
+        ]
+        if stream_bitrates:
+            bitrate = sum(stream_bitrates)
+    return MediaMetadata(
+        path=path,
+        format_name=format_name,
+        format_long_name=_clean_optional_text(
+            format_info.get("format_long_name")
+        ),
+        container=_detect_container(format_tokens),
+        duration=_parse_optional_positive_float(format_info.get("duration")),
+        size_bytes=size_bytes,
+        streams=streams,
+        width=(
+            primary_video.width if primary_video is not None else None
+        ),
+        height=(
+            primary_video.height if primary_video is not None else None
+        ),
+        video_codec=(
+            primary_video.codec_name if primary_video is not None else None
+        ),
+        audio_codec=(
+            primary_audio.codec_name if primary_audio is not None else None
+        ),
+        bitrate=bitrate,
+    )
+
+
+def inspect_media(
+    path: str | os.PathLike[str],
+    *,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+) -> MediaMetadata:
+    """Inspect a media file with FFprobe and normalize its metadata.
+
+    Args:
+        path: Path to an existing, readable, non-empty regular media file.
+        ffprobe_executable: Optional FFprobe name or path. Defaults to
+            searching for ``"ffprobe"`` on ``PATH``.
+        timeout: Optional positive FFprobe execution timeout in seconds.
+
+    Returns:
+        A structured :class:`MediaMetadata` (also exported as
+        :class:`MediaInspection`) with actual container, stream, duration,
+        resolution, codec, and bitrate information reported by FFprobe.
+
+    Raises:
+        TypeError: If an argument has an invalid type.
+        ValueError: If ``timeout`` is not positive and finite.
+        MediaNotFoundError: If the file does not exist or is not a regular
+            file.
+        InvalidMediaFormatError: If the file is empty or FFprobe output is
+            missing, malformed, or structurally invalid.
+        PermissionDeniedError: If the file or executable is not accessible.
+        DiskSpaceError: If FFprobe reports insufficient disk space.
+        FFmpegNotFoundError: If FFprobe cannot be located or started.
+        FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
+        OutputValidationError: For other output validation failures.
+    """
+    validated_timeout = _validate_timeout(timeout)
+    inspected_path, size_bytes = _inspect_output_path(path)
+    ffprobe_path = find_ffprobe(ffprobe_executable)
+    stdout = _run_ffprobe(ffprobe_path, inspected_path, validated_timeout)
+    return _parse_probe_output(stdout, inspected_path, size_bytes)
+
+
+def _container_matches(
+    inspection: MediaMetadata, expected_container: str
+) -> bool:
+    accepted_tokens = _CONTAINER_EXPECTATION_TOKENS.get(
+        expected_container, frozenset({expected_container})
+    )
+    return bool(accepted_tokens.intersection(inspection.format_names))
+
+
+def _validate_expectations(
+    inspection: MediaMetadata,
+    expected_container: str | None,
+    expect_video: bool | None,
+    expect_audio: bool | None,
+) -> None:
+    path = inspection.path
+    if expected_container is not None and not _container_matches(
+        inspection, expected_container
+    ):
+        raise OutputValidationError(
+            f"Output media container mismatch for {path}: expected "
+            f"{expected_container!r}, but FFprobe reported "
+            f"{inspection.format_name!r} (detected {inspection.container!r})"
+        )
+    video_present = inspection.has_video
+    audio_present = inspection.has_audio
+    if expect_video is not None and video_present != expect_video:
+        state = (
+            "missing an expected video stream"
+            if expect_video
+            else "contains an unexpected video stream"
+        )
+        raise OutputValidationError(f"Output media is {state}: {path}")
+    if expect_audio is not None and audio_present != expect_audio:
+        state = (
+            "missing an expected audio stream"
+            if expect_audio
+            else "contains an unexpected audio stream"
+        )
+        raise OutputValidationError(f"Output media is {state}: {path}")
+    if not video_present and not audio_present:
+        raise InvalidMediaFormatError(
+            f"Output media contains no audio or video streams: {path}"
+        )
+
+
+def _effective_duration(metadata: MediaMetadata) -> float | None:
+    if metadata.duration is not None:
+        return metadata.duration
+    durations = [
+        stream.duration
+        for stream in (*metadata.video_streams, *metadata.audio_streams)
+        if stream.duration is not None
+    ]
+    if not durations:
+        return None
+    return max(durations)
+
+
+def _effective_bitrate(metadata: MediaMetadata) -> int | None:
+    if metadata.bitrate is not None:
+        return metadata.bitrate
+    duration = _effective_duration(metadata)
+    if (
+        duration is not None
+        and duration > 0
+        and metadata.size_bytes is not None
+        and metadata.size_bytes > 0
+    ):
+        derived = round(metadata.size_bytes * 8 / duration)
+        if derived > 0:
+            return derived
+    stream_bitrates = [
+        stream.bit_rate
+        for stream in (*metadata.video_streams, *metadata.audio_streams)
+        if stream.bit_rate is not None
+    ]
+    if stream_bitrates:
+        return sum(stream_bitrates)
+    return None
+
+
+def _codec_token(codec: str) -> str:
+    return codec.strip().lower().split(".", 1)[0].strip()
+
+
+def _canonical_codec(codec: str) -> str:
+    token = _codec_token(codec)
+    return _CODEC_ALIASES.get(token, token)
+
+
+def _codec_is_absent(expected: str) -> bool:
+    return expected.strip().lower() == "none"
+
+
+def _dimensions_label(width: int | None, height: int | None) -> str:
+    if width is None and height is None:
+        return "unknown resolution"
+    width_text = str(width) if width is not None else "?"
+    height_text = str(height) if height is not None else "?"
+    return f"{width_text}x{height_text}"
+
+
+def _bitrate_label(value: float) -> str:
+    if value.is_integer():
+        return str(int(value))
+    return f"{value:g}"
+
+
+def _validate_video_codec(
+    metadata: MediaMetadata,
+    path: Path | None,
+    expected: str,
+) -> None:
+    if _codec_is_absent(expected):
+        if metadata.has_video:
+            raise OutputValidationError(
+                f"Output media contains an unexpected video stream for "
+                f"codec 'none': {path}"
+            )
+        return
+    if not metadata.has_video:
+        raise OutputValidationError(
+            f"Output media is missing an expected video stream for codec "
+            f"validation: {path}"
+        )
+    actual = metadata.video_codec
+    if actual is None:
+        raise OutputValidationError(
+            f"Output media video codec could not be determined for {path}: "
+            f"expected {expected!r}"
+        )
+    if _canonical_codec(actual) != _canonical_codec(expected):
+        raise OutputValidationError(
+            f"Output media video codec mismatch for {path}: expected "
+            f"{expected!r}, but FFprobe reported {actual!r}"
+        )
+
+
+def _validate_audio_codec(
+    metadata: MediaMetadata,
+    path: Path | None,
+    expected: str,
+) -> None:
+    if _codec_is_absent(expected):
+        if metadata.has_audio:
+            raise OutputValidationError(
+                f"Output media contains an unexpected audio stream for "
+                f"codec 'none': {path}"
+            )
+        return
+    if not metadata.has_audio:
+        raise OutputValidationError(
+            f"Output media is missing an expected audio stream for codec "
+            f"validation: {path}"
+        )
+    actual = metadata.audio_codec
+    if actual is None:
+        raise OutputValidationError(
+            f"Output media audio codec could not be determined for {path}: "
+            f"expected {expected!r}"
+        )
+    if _canonical_codec(actual) != _canonical_codec(expected):
+        raise OutputValidationError(
+            f"Output media audio codec mismatch for {path}: expected "
+            f"{expected!r}, but FFprobe reported {actual!r}"
+        )
+
+
+def _validate_technical_expectations(
+    metadata: MediaMetadata,
+    *,
+    expected_duration: float | None,
+    duration_tolerance: float,
+    expected_width: int | None,
+    expected_height: int | None,
+    expected_video_codec: str | None,
+    expected_audio_codec: str | None,
+    min_bitrate: float | None,
+    max_bitrate: float | None,
+) -> None:
+    path = metadata.path
+    if expected_duration is not None:
+        actual_duration = _effective_duration(metadata)
+        if actual_duration is None:
+            raise OutputValidationError(
+                f"Output media duration could not be determined for {path}: "
+                f"expected {expected_duration:g} seconds"
+            )
+        difference = abs(actual_duration - expected_duration)
+        if difference > duration_tolerance + 1e-9:
+            raise OutputValidationError(
+                f"Output media duration mismatch for {path}: expected "
+                f"{expected_duration:g} seconds (tolerance "
+                f"{duration_tolerance:g} seconds), but FFprobe reported "
+                f"{actual_duration:g} seconds"
+            )
+    if expected_width is not None or expected_height is not None:
+        if not metadata.has_video:
+            raise OutputValidationError(
+                f"Output media is missing an expected video stream for "
+                f"resolution validation: {path}"
+            )
+        width_mismatch = (
+            expected_width is not None
+            and metadata.width != expected_width
+        )
+        height_mismatch = (
+            expected_height is not None
+            and metadata.height != expected_height
+        )
+        if width_mismatch or height_mismatch:
+            expected_label = _dimensions_label(
+                expected_width, expected_height
+            )
+            actual_label = _dimensions_label(
+                metadata.width, metadata.height
+            )
+            raise OutputValidationError(
+                f"Output media resolution mismatch for {path}: expected "
+                f"{expected_label}, but FFprobe reported {actual_label}"
+            )
+    if expected_video_codec is not None:
+        _validate_video_codec(metadata, path, expected_video_codec)
+    if expected_audio_codec is not None:
+        _validate_audio_codec(metadata, path, expected_audio_codec)
+    if min_bitrate is not None or max_bitrate is not None:
+        actual_bitrate = _effective_bitrate(metadata)
+        if actual_bitrate is None:
+            raise OutputValidationError(
+                f"Output media bitrate could not be determined for {path}"
+            )
+        if min_bitrate is not None and actual_bitrate < min_bitrate:
+            raise OutputValidationError(
+                f"Output media bitrate is below the minimum for {path}: "
+                f"{actual_bitrate} bps < {_bitrate_label(min_bitrate)} bps"
+            )
+        if max_bitrate is not None and actual_bitrate > max_bitrate:
+            raise OutputValidationError(
+                f"Output media bitrate is above the maximum for {path}: "
+                f"{actual_bitrate} bps > {_bitrate_label(max_bitrate)} bps"
+            )
+
+
+def validate_media(
+    path: str | os.PathLike[str],
+    *,
+    expected_container: str | None = None,
+    expect_video: bool | None = None,
+    expect_audio: bool | None = None,
+    expected_duration: float | None = None,
+    duration_tolerance: float = DEFAULT_DURATION_TOLERANCE,
+    expected_width: int | None = None,
+    expected_height: int | None = None,
+    expected_resolution: tuple[int, int] | None = None,
+    expected_video_codec: str | None = None,
+    expected_audio_codec: str | None = None,
+    min_bitrate: float | None = None,
+    max_bitrate: float | None = None,
+    expected_metadata: MediaMetadata | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+) -> ValidatedMedia:
+    """Validate a media output file using FFprobe.
+
+    The file must be a readable, non-empty regular file. FFprobe must report
+    a valid format and at least one playable video or audio stream. Optional
+    expectations let callers require or forbid video/audio streams, require a
+    container compatible with the expected label, and verify technical
+    properties of the generated media without re-encoding it.
+
+    Duration is compared against ``expected_duration`` with a default
+    tolerance of :data:`DEFAULT_DURATION_TOLERANCE` (one second). Resolution
+    is compared exactly when ``expected_width`` and/or ``expected_height``
+    (or ``expected_resolution``) are supplied. Codec expectations accept
+    common FFprobe and yt-dlp aliases such as ``"avc1.640028"`` for ``h264``
+    and ``"mp4a.40.2"`` for ``aac``; ``"none"`` requires the stream to be
+    absent. Bitrate bounds are in bits per second and are optional. Any kind
+    of expectation derived from ``expected_metadata`` is used only when the
+    corresponding explicit argument is omitted.
+
+    Args:
+        path: Path to the output media file to validate.
+        expected_container: Optional expected container label such as
+            ``"mp4"``, ``"mkv"``, or an extension-derived media label.
+        expect_video: ``True`` requires at least one playable video stream,
+            ``False`` forbids playable video streams, and ``None`` imposes no
+            requirement. Embedded cover artwork is not treated as video.
+        expect_audio: ``True`` requires at least one audio stream, ``False``
+            forbids audio streams, and ``None`` imposes no requirement.
+        expected_duration: Optional expected duration in seconds.
+        duration_tolerance: Non-negative duration tolerance in seconds.
+            Defaults to one second.
+        expected_width: Optional exact expected width of the primary video
+            stream in pixels.
+        expected_height: Optional exact expected height of the primary video
+            stream in pixels.
+        expected_resolution: Optional exact ``(width, height)`` pair as an
+            alternative to separate dimensions.
+        expected_video_codec: Optional expected video codec name or alias.
+        expected_audio_codec: Optional expected audio codec name or alias.
+        min_bitrate: Optional minimum overall bitrate in bits per second.
+        max_bitrate: Optional maximum overall bitrate in bits per second.
+        expected_metadata: Optional reference metadata object providing
+            expected duration, dimensions, and/or codec values when explicit
+            arguments are omitted. Validation metadata, extracted source
+            metadata, or any compatible object with those attributes is
+            accepted.
+        ffprobe_executable: Optional FFprobe name or path.
+        timeout: Optional positive FFprobe execution timeout in seconds.
+
+    Returns:
+        A :class:`ValidatedMedia` result containing the normalized metadata.
+
+    Raises:
+        TypeError: If an argument has an invalid type.
+        ValueError: If an argument value is invalid or conflicting.
+        MediaNotFoundError: If the file does not exist or is not a regular
+            file.
+        InvalidMediaFormatError: If the file is empty, FFprobe output is
+            malformed or invalid, or no playable audio/video streams exist.
+        PermissionDeniedError: If the file or executable is not accessible.
+        DiskSpaceError: If FFprobe reports insufficient disk space.
+        FFmpegNotFoundError: If FFprobe cannot be located or started.
+        FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
+        OutputValidationError: If the file fails a container, stream,
+            duration, resolution, codec, or bitrate expectation.
+    """
+    validated_container = _validate_expected_container(expected_container)
+    validated_expect_video = _validate_expectation(expect_video, "expect_video")
+    validated_expect_audio = _validate_expectation(expect_audio, "expect_audio")
+    validated_metadata = _validate_expected_metadata(expected_metadata)
+    validated_duration = _validate_expected_duration(
+        expected_duration
+        if expected_duration is not None
+        else _metadata_value(validated_metadata, "duration")
+    )
+    validated_tolerance = _validate_duration_tolerance(duration_tolerance)
+    validated_resolution = _validate_expected_resolution(expected_resolution)
+    validated_width = _validate_expected_dimension(
+        expected_width, "expected_width"
+    )
+    validated_height = _validate_expected_dimension(
+        expected_height, "expected_height"
+    )
+    if validated_resolution is not None:
+        resolution_width, resolution_height = validated_resolution
+        if (
+            validated_width is not None
+            and validated_width != resolution_width
+        ):
+            raise ValueError(
+                "expected_width conflicts with expected_resolution"
+            )
+        if (
+            validated_height is not None
+            and validated_height != resolution_height
+        ):
+            raise ValueError(
+                "expected_height conflicts with expected_resolution"
+            )
+        if validated_width is None:
+            validated_width = resolution_width
+        if validated_height is None:
+            validated_height = resolution_height
+    if validated_width is None:
+        validated_width = _validate_expected_dimension(
+            _metadata_value(validated_metadata, "width"),
+            "expected_width",
+        )
+    if validated_height is None:
+        validated_height = _validate_expected_dimension(
+            _metadata_value(validated_metadata, "height"),
+            "expected_height",
+        )
+    validated_video_codec = _validate_expected_codec(
+        expected_video_codec
+        if expected_video_codec is not None
+        else _metadata_value(validated_metadata, "video_codec"),
+        "expected_video_codec",
+    )
+    validated_audio_codec = _validate_expected_codec(
+        expected_audio_codec
+        if expected_audio_codec is not None
+        else _metadata_value(validated_metadata, "audio_codec"),
+        "expected_audio_codec",
+    )
+    validated_min_bitrate = _validate_bitrate_bound(
+        min_bitrate, "min_bitrate"
+    )
+    validated_max_bitrate = _validate_bitrate_bound(
+        max_bitrate, "max_bitrate"
+    )
+    if (
+        validated_min_bitrate is not None
+        and validated_max_bitrate is not None
+        and validated_min_bitrate > validated_max_bitrate
+    ):
+        raise ValueError("min_bitrate must not exceed max_bitrate")
+
+    inspection = inspect_media(
+        path,
+        ffprobe_executable=ffprobe_executable,
+        timeout=timeout,
+    )
+    _validate_expectations(
+        inspection,
+        validated_container,
+        validated_expect_video,
+        validated_expect_audio,
+    )
+    _validate_technical_expectations(
+        inspection,
+        expected_duration=validated_duration,
+        duration_tolerance=validated_tolerance,
+        expected_width=validated_width,
+        expected_height=validated_height,
+        expected_video_codec=validated_video_codec,
+        expected_audio_codec=validated_audio_codec,
+        min_bitrate=validated_min_bitrate,
+        max_bitrate=validated_max_bitrate,
+    )
+    return ValidatedMedia(inspection=inspection)

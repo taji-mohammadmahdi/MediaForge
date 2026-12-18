@@ -169,6 +169,16 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
             return type(self).handler(self, url, download)
 
     monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
+    monkeypatch.setattr(
+        downloader_module,
+        "find_ffprobe",
+        lambda executable=None: Path("/fake/tools/ffprobe"),
+    )
+    monkeypatch.setattr(
+        downloader_module,
+        "validate_media",
+        lambda *args, **kwargs: None,
+    )
 
     def configure(
         *,

@@ -2,8 +2,8 @@
 
 This module locates and invokes FFmpeg to combine separately downloaded video
 and audio streams and to remux media into a compatible container without
-re-encoding. It performs lossless stream copies only; it does not transcode,
-render progress UI, or provide FFprobe output validation.
+re-encoding. It performs lossless stream copies only, renders no progress UI,
+and validates every processed output with FFprobe before publication.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from mediaforge.errors import (
     FFmpegNotFoundError,
     FilenameError,
     MediaForgeError,
+    OutputValidationError,
     PermissionDeniedError,
 )
 from mediaforge.filenames import (
@@ -37,6 +38,7 @@ from mediaforge.filenames import (
     sanitize_filename,
 )
 from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge.validation import inspect_media, validate_media
 
 __all__ = [
     "ProcessedMedia",
@@ -644,6 +646,56 @@ def _run_ffmpeg(
         _raise_classified_ffmpeg_failure(diagnostic_source, error)
 
 
+def _validate_temp_output(
+    *,
+    temp_path: Path,
+    container: str,
+    operation: Literal["merge", "remux"],
+    source_paths: tuple[Path, ...],
+    ffprobe_executable: str | os.PathLike[str] | None,
+    timeout: float | None,
+    selection: FormatSelection | None = None,
+) -> None:
+    if operation == "merge":
+        validate_media(
+            temp_path,
+            expected_container=container,
+            expect_video=True,
+            expect_audio=True,
+            ffprobe_executable=ffprobe_executable,
+            timeout=timeout,
+            **_merge_technical_expectations(selection),
+        )
+        return
+
+    source_inspection = inspect_media(
+        source_paths[0],
+        ffprobe_executable=ffprobe_executable,
+        timeout=timeout,
+    )
+    validated = validate_media(
+        temp_path,
+        expected_container=container,
+        expect_video=source_inspection.has_video,
+        expect_audio=source_inspection.has_audio,
+        ffprobe_executable=ffprobe_executable,
+        timeout=timeout,
+        **_source_technical_expectations(source_inspection),
+    )
+    if (
+        len(validated.video_streams) != len(source_inspection.video_streams)
+        or len(validated.audio_streams) != len(source_inspection.audio_streams)
+    ):
+        raise OutputValidationError(
+            f"Remuxed output stream layout does not match source "
+            f"{source_paths[0]}: expected "
+            f"{len(source_inspection.video_streams)} video and "
+            f"{len(source_inspection.audio_streams)} audio streams, got "
+            f"{len(validated.video_streams)} video and "
+            f"{len(validated.audio_streams)} audio streams in {temp_path}"
+        )
+
+
 def _process_to_output(
     *,
     ffmpeg_path: Path,
@@ -654,6 +706,8 @@ def _process_to_output(
     timeout: float | None,
     operation: Literal["merge", "remux"],
     source_paths: tuple[Path, ...],
+    ffprobe_executable: str | os.PathLike[str] | None,
+    selection: FormatSelection | None = None,
 ) -> ProcessedMedia:
     temp_path = _create_temp_output(directory, container)
     try:
@@ -664,6 +718,15 @@ def _process_to_output(
         ]
         _run_ffmpeg(ffmpeg_path, arguments, timeout)
         size = _verify_temp_output(temp_path, directory)
+        _validate_temp_output(
+            temp_path=temp_path,
+            container=container,
+            operation=operation,
+            source_paths=source_paths,
+            ffprobe_executable=ffprobe_executable,
+            timeout=timeout,
+            selection=selection,
+        )
         final_path = _publish_output(temp_path, directory, stem, container)
     except BaseException:
         _unlink_best_effort(temp_path)
@@ -706,6 +769,7 @@ def merge_video_audio(
     output_stem: str | None = None,
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
 ) -> ProcessedMedia:
     """Combine separate video and audio files without re-encoding.
 
@@ -715,10 +779,13 @@ def merge_video_audio(
     used. If no selection is supplied, file extensions are used as a
     conservative fallback.
 
-    The output is written to a temporary file in the destination directory and
-    published under a new, collision-free name only after FFmpeg succeeds and
-    produces a non-empty regular file. Pre-existing files are never
-    overwritten, and temporary or failed output artifacts are removed.
+    The output is written to a temporary file in the destination directory,
+    verified as a non-empty regular file, and validated with FFprobe as media
+    in the target container containing both video and audio, plus the selected
+    resolution and stream codec expectations when available, before it is
+    published under a new, collision-free name. Pre-existing files are never
+    overwritten, and temporary, unvalidated, or failed output artifacts are
+    removed.
 
     Args:
         video_path: Path to the video input file.
@@ -734,7 +801,10 @@ def merge_video_audio(
             when a selection is available.
         ffmpeg_executable: Optional FFmpeg name or path. Defaults to searching
             for ``"ffmpeg"`` on ``PATH``.
-        timeout: Optional positive FFmpeg execution timeout in seconds.
+        timeout: Optional positive FFmpeg and FFprobe validation timeout in
+            seconds.
+        ffprobe_executable: Optional FFprobe name or path. Defaults to
+            searching for ``"ffprobe"`` on ``PATH``.
 
     Returns:
         A :class:`ProcessedMedia` result describing the merged file.
@@ -742,8 +812,11 @@ def merge_video_audio(
     Raises:
         TypeError: If an argument has an invalid type.
         ValueError: If ``timeout`` is not positive and finite.
-        FFmpegNotFoundError: If FFmpeg cannot be located or started.
-        FFmpegExecutionError: If FFmpeg exits unsuccessfully.
+        FFmpegNotFoundError: If FFmpeg or FFprobe cannot be located or started.
+        FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
+            times out.
+        OutputValidationError: If the produced output is not valid media in
+            the requested container with both video and audio streams.
         FFmpegError: If inputs, selection, containers, outputs, or FFmpeg
             results are invalid.
         PermissionDeniedError: If a required file or directory is not
@@ -808,6 +881,8 @@ def merge_video_audio(
         timeout=validated_timeout,
         operation="merge",
         source_paths=(video, audio),
+        ffprobe_executable=ffprobe_executable,
+        selection=selection,
     )
 
 
@@ -819,12 +894,16 @@ def remux_media(
     output_stem: str | None = None,
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
 ) -> ProcessedMedia:
     """Remux a media file into another container without re-encoding.
 
     All streams from the source are copied with FFmpeg (``-c copy``). The
-    result is published under a collision-free name after successful
-    processing; existing files are never overwritten.
+    temporary output is validated with FFprobe to confirm that it is valid
+    media in the requested container and preserves the source video and audio
+    stream layout, duration, resolution, and codecs when reported, before it
+    is published under a collision-free name. Existing files are never
+    overwritten.
 
     Args:
         source_path: Path to the input media file.
@@ -835,7 +914,10 @@ def remux_media(
             filename stem.
         ffmpeg_executable: Optional FFmpeg name or path. Defaults to searching
             for ``"ffmpeg"`` on ``PATH``.
-        timeout: Optional positive FFmpeg execution timeout in seconds.
+        timeout: Optional positive FFmpeg and FFprobe validation timeout in
+            seconds.
+        ffprobe_executable: Optional FFprobe name or path. Defaults to
+            searching for ``"ffprobe"`` on ``PATH``.
 
     Returns:
         A :class:`ProcessedMedia` result describing the remuxed file.
@@ -843,8 +925,12 @@ def remux_media(
     Raises:
         TypeError: If an argument has an invalid type.
         ValueError: If ``timeout`` is not positive and finite.
-        FFmpegNotFoundError: If FFmpeg cannot be located or started.
-        FFmpegExecutionError: If FFmpeg exits unsuccessfully.
+        FFmpegNotFoundError: If FFmpeg or FFprobe cannot be located or started.
+        FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
+            times out.
+        OutputValidationError: If the produced output is not valid media in
+            the requested container or does not preserve the source stream
+            layout.
         FFmpegError: If inputs, containers, outputs, or FFmpeg results are
             invalid.
         PermissionDeniedError: If a required file or directory is not
@@ -878,6 +964,7 @@ def remux_media(
         timeout=validated_timeout,
         operation="remux",
         source_paths=(source,),
+        ffprobe_executable=ffprobe_executable,
     )
 
 
@@ -895,6 +982,98 @@ def _file_size(path: Path) -> int:
         ) from exc
 
 
+def _codec_expectation(codec: str | None) -> bool | None:
+    if codec is None:
+        return None
+    normalized = codec.strip().lower()
+    if not normalized:
+        return None
+    return normalized != "none"
+
+
+def _codec_name_expectation(codec: str | None) -> str | None:
+    if codec is None:
+        return None
+    normalized = codec.strip().lower()
+    return normalized or None
+
+
+def _format_technical_expectations(
+    fmt: MediaFormat | None,
+) -> dict[str, Any]:
+    if fmt is None:
+        return {}
+    expectations: dict[str, Any] = {}
+    if fmt.width is not None:
+        expectations["expected_width"] = fmt.width
+    if fmt.height is not None:
+        expectations["expected_height"] = fmt.height
+    video_codec = _codec_name_expectation(fmt.vcodec)
+    if video_codec is not None:
+        expectations["expected_video_codec"] = video_codec
+    audio_codec = _codec_name_expectation(fmt.acodec)
+    if audio_codec is not None:
+        expectations["expected_audio_codec"] = audio_codec
+    return expectations
+
+
+def _merge_technical_expectations(
+    selection: FormatSelection | None,
+) -> dict[str, Any]:
+    if selection is None:
+        return {}
+    expectations: dict[str, Any] = {}
+    video = selection.video
+    if video is not None:
+        if video.width is not None:
+            expectations["expected_width"] = video.width
+        if video.height is not None:
+            expectations["expected_height"] = video.height
+        video_codec = _codec_name_expectation(video.vcodec)
+        if video_codec is not None:
+            expectations["expected_video_codec"] = video_codec
+    audio = selection.audio
+    if audio is not None:
+        audio_codec = _codec_name_expectation(audio.acodec)
+        if audio_codec is not None:
+            expectations["expected_audio_codec"] = audio_codec
+    return expectations
+
+
+def _source_technical_expectations(
+    inspection: object,
+) -> dict[str, Any]:
+    expectations: dict[str, Any] = {}
+    fields = (
+        ("duration", "expected_duration"),
+        ("width", "expected_width"),
+        ("height", "expected_height"),
+        ("video_codec", "expected_video_codec"),
+        ("audio_codec", "expected_audio_codec"),
+    )
+    for attribute, key in fields:
+        value = getattr(inspection, attribute, None)
+        if value is not None:
+            expectations[key] = value
+    return expectations
+
+
+def _selection_expectations(
+    selection: FormatSelection,
+) -> tuple[bool | None, bool | None]:
+    if selection.needs_merge:
+        return True, True
+    selected = selection.audio if selection.is_audio_only else selection.video
+    if selected is None:
+        raise FFmpegError(
+            "Selection does not identify downloadable audio or video media"
+        )
+    return (
+        _codec_expectation(selected.vcodec),
+        _codec_expectation(selected.acodec),
+    )
+
+
 def process_download(
     result: DownloadResult,
     *,
@@ -904,39 +1083,52 @@ def process_download(
     remove_sources: bool = False,
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
 ) -> ProcessedMedia:
-    """Process the media files represented by a download result.
+    """Process and validate the media files from a download result.
 
     Separate video/audio downloads are merged into one file using the
     selection metadata to choose the output container. Single muxed or
-    audio-only downloads are returned unchanged as a ``"none"`` operation
-    unless an explicit different ``container`` requests a remux.
+    audio-only downloads are validated and returned unchanged as a ``"none"``
+    operation unless an explicit different ``container`` requests a remux.
+
+    Every returned file is validated with FFprobe. Merged outputs must be
+    valid media in the chosen container with both video and audio. Remuxed
+    outputs must preserve the source's video/audio stream layout. Unchanged
+    single-file outputs are validated against the selection's expected
+    streams and extension container before being returned.
 
     Original downloaded files are preserved by default, including on failure.
     When ``remove_sources`` is true, source files are removed only after a new
-    processed output has been successfully published.
+    processed output has been successfully published and validated.
 
     Args:
         result: Download result returned by :func:`mediaforge.downloader.download_media`.
         container: Optional explicit output container (``"mp4"`` or
             ``"mkv"``). For single-file downloads, omitting it avoids any
-            processing.
+            FFmpeg processing but still validates the file.
         output_dir: Optional destination directory. Defaults to the download
             result's output directory.
         output_stem: Optional raw output filename stem.
         remove_sources: Whether to remove source files after successful
             processing that produced a new output. Defaults to ``False``.
         ffmpeg_executable: Optional FFmpeg name or path.
-        timeout: Optional positive FFmpeg execution timeout in seconds.
+        timeout: Optional positive FFmpeg and FFprobe validation timeout in
+            seconds.
+        ffprobe_executable: Optional FFprobe name or path. Defaults to
+            searching for ``"ffprobe"`` on ``PATH``.
 
     Returns:
-        A :class:`ProcessedMedia` result describing the final output.
+        A :class:`ProcessedMedia` result describing the validated final output.
 
     Raises:
         TypeError: If an argument has an invalid type.
         ValueError: If ``timeout`` is not positive and finite.
-        FFmpegNotFoundError: If FFmpeg cannot be located or started.
-        FFmpegExecutionError: If FFmpeg exits unsuccessfully.
+        FFmpegNotFoundError: If FFmpeg or FFprobe cannot be located or started.
+        FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
+            times out.
+        OutputValidationError: If an output is not valid media or fails its
+            expected container or stream layout.
         FFmpegError: If inputs, containers, outputs, or FFmpeg results are
             invalid.
         PermissionDeniedError: If a required file or directory is not
@@ -980,6 +1172,7 @@ def process_download(
             output_stem=validated_stem,
             ffmpeg_executable=ffmpeg_executable,
             timeout=validated_timeout,
+            ffprobe_executable=ffprobe_executable,
         )
         if remove_sources:
             _remove_sources(processed.source_paths, processed.path)
@@ -988,6 +1181,26 @@ def process_download(
     source = _validate_input_file(result.primary_path, "downloaded media")
     current_container = _source_container(source)
     if target_container is None or target_container == current_container:
+        expect_video, expect_audio = _selection_expectations(result.selection)
+        selected = (
+            result.selection.audio
+            if result.selection.is_audio_only
+            else result.selection.video
+        )
+        technical_expectations = _format_technical_expectations(selected)
+        if result.metadata.duration is not None:
+            technical_expectations["expected_duration"] = (
+                result.metadata.duration
+            )
+        validate_media(
+            source,
+            expected_container=current_container,
+            expect_video=expect_video,
+            expect_audio=expect_audio,
+            ffprobe_executable=ffprobe_executable,
+            timeout=validated_timeout,
+            **technical_expectations,
+        )
         return ProcessedMedia(
             path=source,
             container=current_container,
@@ -1003,6 +1216,7 @@ def process_download(
         output_stem=validated_stem,
         ffmpeg_executable=ffmpeg_executable,
         timeout=validated_timeout,
+        ffprobe_executable=ffprobe_executable,
     )
     if remove_sources:
         _remove_sources(processed.source_paths, processed.path)

@@ -11,9 +11,10 @@ from typing import Any
 
 import pytest
 
-from mediaforge.downloader import DownloadedFile, DownloadResult
-from mediaforge.errors import FFmpegExecutionError
-from mediaforge.extraction import MediaMetadata
+from mediaforge import downloader as downloader_module
+from mediaforge.downloader import DownloadedFile, DownloadResult, download_media
+from mediaforge.errors import FFmpegExecutionError, OutputValidationError
+from mediaforge.extraction import ExtractionResult, MediaMetadata
 from mediaforge.ffmpeg import (
     find_ffmpeg,
     merge_video_audio,
@@ -21,6 +22,11 @@ from mediaforge.ffmpeg import (
     remux_media,
 )
 from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge.validation import (
+    find_ffprobe,
+    inspect_media,
+    validate_media,
+)
 
 FFMPEG_PATH = shutil.which("ffmpeg")
 FFPROBE_PATH = shutil.which("ffprobe")
@@ -180,6 +186,38 @@ def downloaded_file(fmt: MediaFormat, path: Path) -> DownloadedFile:
         path=resolved,
         size_bytes=resolved.stat().st_size,
     )
+
+
+def install_real_content_youtube_dl(
+    monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> type:
+    class FakeYoutubeDL:
+        instances: list[FakeYoutubeDL] = []
+
+        def __init__(self, options: dict[str, Any]) -> None:
+            self.options = options
+            type(self).instances.append(self)
+
+        def __enter__(self) -> FakeYoutubeDL:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
+            format_id = self.options["format"]
+            path = Path(self.options["outtmpl"]["default"].replace("%%", "%"))
+            path.write_bytes(content)
+            return {
+                "format_id": format_id,
+                "filepath": str(path),
+                "requested_downloads": [
+                    {"format_id": format_id, "filepath": str(path)}
+                ],
+            }
+
+    monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
+    return FakeYoutubeDL
 
 
 @pytest.fixture(scope="module")
@@ -584,5 +622,264 @@ class TestRealFFmpegIntegration:
         assert error.command[0].endswith("ffmpeg")
         assert video.read_bytes() == b"not a media file"
         assert audio.exists()
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+
+    def test_real_find_ffprobe_locates_installed_binary(self) -> None:
+        expected = Path(require_tool(FFPROBE_PATH, "ffprobe")).resolve()
+
+        assert find_ffprobe() == expected
+        assert find_ffprobe(expected) == expected
+        assert expected.is_file()
+
+    def test_real_validation_accepts_generated_mp4_and_mkv(
+        self, real_media: SimpleNamespace
+    ) -> None:
+        mp4_path = real_media.muxed_mp4.resolve()
+        mp4_bytes = mp4_path.read_bytes()
+        mp4_result = validate_media(
+            mp4_path,
+            expected_container="mp4",
+            expect_video=True,
+            expect_audio=True,
+        )
+        assert mp4_result.path == mp4_path
+        assert mp4_result.container == "mp4"
+        assert "mp4" in mp4_result.format_name.lower()
+        assert mp4_result.has_video is True
+        assert mp4_result.has_audio is True
+        assert mp4_result.size_bytes == len(mp4_bytes) > 0
+        assert mp4_result.duration is not None and mp4_result.duration > 0
+        assert {stream.codec_name for stream in mp4_result.video_streams} == {
+            "h264"
+        }
+        assert {stream.codec_name for stream in mp4_result.audio_streams} == {
+            "aac"
+        }
+
+        mkv_path = real_media.muxed_mkv.resolve()
+        mkv_result = validate_media(
+            mkv_path,
+            expected_container="mkv",
+            expect_video=True,
+            expect_audio=True,
+        )
+        assert mkv_result.path == mkv_path
+        assert mkv_result.container == "mkv"
+        assert "matroska" in mkv_result.format_name.lower()
+        assert mkv_result.has_video is True
+        assert mkv_result.has_audio is True
+        assert mkv_result.size_bytes == mkv_path.stat().st_size
+        inspection = inspect_media(mkv_path)
+        assert inspection.container == "mkv"
+        assert inspection.size_bytes == mkv_path.stat().st_size
+        assert len(inspection.video_streams) == 1
+        assert len(inspection.audio_streams) == 1
+
+    def test_real_validation_checks_audio_video_expectations_and_containers(
+        self, real_media: SimpleNamespace
+    ) -> None:
+        audio = validate_media(
+            real_media.aac_audio,
+            expected_container="m4a",
+            expect_video=False,
+            expect_audio=True,
+        )
+        assert audio.has_video is False
+        assert audio.has_audio is True
+        assert audio.video_streams == ()
+
+        if real_media.vp9_video is not None:
+            webm = validate_media(
+                real_media.vp9_video,
+                expected_container="webm",
+                expect_video=True,
+                expect_audio=False,
+            )
+            assert webm.has_video is True
+            assert webm.has_audio is False
+            assert "webm" in webm.format_name.lower()
+
+        with pytest.raises(OutputValidationError, match="container mismatch"):
+            validate_media(
+                real_media.muxed_mp4, expected_container="mkv"
+            )
+        with pytest.raises(
+            OutputValidationError, match="missing an expected audio stream"
+        ):
+            validate_media(
+                real_media.h264_video,
+                expect_video=True,
+                expect_audio=True,
+            )
+        with pytest.raises(
+            OutputValidationError, match="missing an expected video stream"
+        ):
+            validate_media(
+                real_media.aac_audio,
+                expect_video=True,
+                expect_audio=True,
+            )
+        with pytest.raises(
+            OutputValidationError, match="unexpected audio stream"
+        ):
+            validate_media(
+                real_media.muxed_mp4,
+                expect_video=True,
+                expect_audio=False,
+            )
+
+    def test_real_validation_rejects_corrupt_missing_and_empty_files(
+        self, tmp_path: Path
+    ) -> None:
+        corrupt = tmp_path / "corrupt.mp4"
+        corrupt.write_bytes(b"not a media file")
+        empty = tmp_path / "empty.mp4"
+        empty.write_bytes(b"")
+        missing = tmp_path / "missing.mp4"
+
+        with pytest.raises(FFmpegExecutionError) as excinfo:
+            validate_media(corrupt)
+        error = excinfo.value
+        assert error.returncode not in (None, 0)
+        assert error.stderr
+        assert error.command is not None
+        assert error.command[0].endswith("ffprobe")
+
+        with pytest.raises(OutputValidationError, match="empty"):
+            validate_media(empty)
+        with pytest.raises(OutputValidationError, match="does not exist"):
+            validate_media(missing)
+
+    def test_real_process_download_noop_validates_existing_media(
+        self, tmp_path: Path, real_media: SimpleNamespace
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mp4,
+            downloads / "Recording.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(downloaded_file(selection.formats[0], source),),
+        )
+
+        processed = process_download(result, remove_sources=True)
+
+        assert processed.path == source
+        assert processed.container == "mp4"
+        assert processed.operation == "none"
+        assert source.exists()
+        assert list(downloads.iterdir()) == [source]
+
+    def test_real_download_validation_accepts_generated_media(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.muxed_mp4.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="mp4",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Real Download",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        expected_path = output_dir.resolve() / "Real Download.mp4"
+        assert result.completed is True
+        assert result.paths == (expected_path,)
+        assert expected_path.read_bytes() == content
+        validation = validate_media(
+            expected_path,
+            expected_container="mp4",
+            expect_video=True,
+            expect_audio=True,
+        )
+        assert validation.has_video is True
+        assert validation.has_audio is True
+
+    def test_real_download_validation_rejects_wrong_stream_layout_and_cleans_up(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.aac_audio.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="mp4",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Missing Video",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+        output_dir = tmp_path / "downloads"
+
+        with pytest.raises(
+            OutputValidationError, match="missing an expected video stream"
+        ):
+            download_media(extraction, selection, output_dir=output_dir)
+
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+
+    def test_real_download_validation_rejects_invalid_media_and_cleans_up(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        install_real_content_youtube_dl(monkeypatch, b"not actual media bytes")
+        video_format = MediaFormat(
+            format_id="18",
+            ext="mp4",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Invalid Download",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+        output_dir = tmp_path / "downloads"
+
+        with pytest.raises(FFmpegExecutionError) as excinfo:
+            download_media(extraction, selection, output_dir=output_dir)
+
+        assert excinfo.value.returncode not in (None, 0)
         assert output_dir.exists()
         assert list(output_dir.iterdir()) == []

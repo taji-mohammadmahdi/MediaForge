@@ -26,6 +26,8 @@ ALL_ERROR_CLASSES = [
     errors.FFmpegNotFoundError,
     errors.FFmpegExecutionError,
     errors.OutputValidationError,
+    errors.MediaNotFoundError,
+    errors.InvalidMediaFormatError,
     errors.DiskSpaceError,
     errors.PermissionDeniedError,
 ]
@@ -49,6 +51,12 @@ SUBCLASS_RELATIONSHIPS = [
     (errors.FFmpegNotFoundError, errors.FFmpegError),
     (errors.FFmpegExecutionError, errors.FFmpegError),
     (errors.OutputValidationError, errors.MediaForgeError),
+    (errors.MediaNotFoundError, errors.OutputValidationError),
+    (errors.InvalidMediaFormatError, errors.OutputValidationError),
+    (errors.InvalidMediaFormatError, errors.FFmpegExecutionError),
+    (errors.InvalidMediaFormatError, errors.FFmpegError),
+    (errors.MediaNotFoundError, errors.MediaForgeError),
+    (errors.InvalidMediaFormatError, errors.MediaForgeError),
     (errors.DiskSpaceError, errors.MediaForgeError),
     (errors.PermissionDeniedError, errors.MediaForgeError),
 ]
@@ -80,6 +88,13 @@ def test_all_error_classes_are_exposed(error_class: type[errors.MediaForgeError]
 def test_base_error_catches_derived_errors() -> None:
     with pytest.raises(errors.MediaForgeError, match="bad quality"):
         raise errors.InvalidQualityError("bad quality")
+
+
+def test_output_validation_errors_can_be_caught_as_output_validation() -> None:
+    with pytest.raises(errors.OutputValidationError, match="missing"):
+        raise errors.MediaNotFoundError("missing")
+    with pytest.raises(errors.OutputValidationError, match="invalid"):
+        raise errors.InvalidMediaFormatError("invalid")
 
 
 def test_ffmpeg_execution_error_stores_context() -> None:

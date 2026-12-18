@@ -4,8 +4,9 @@ The download engine connects the normalized extraction and format-selection
 representations to yt-dlp's actual download machinery. Selected formats are
 downloaded individually: muxed or audio-only selections produce one file, while
 a separate video/audio selection produces two independent files that can be
-combined losslessly with :func:`mediaforge.ffmpeg.process_download`. This
-module itself does not invoke FFmpeg or provide a terminal progress UI.
+combined losslessly with :func:`mediaforge.ffmpeg.process_download`. Downloaded
+outputs are validated with FFprobe before success is reported. This module
+itself does not invoke FFmpeg or provide a terminal progress UI.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ from mediaforge.filenames import (
     sanitize_filename,
 )
 from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge.validation import find_ffprobe, validate_media
 
 __all__ = [
     "DownloadResult",
@@ -1054,6 +1056,41 @@ def _cleanup_artifacts(
             _remove_prefix_artifacts(directory, plan.artifact_prefix)
 
 
+def _codec_expectation(codec: str | None) -> bool | None:
+    if codec is None:
+        return None
+    normalized = codec.strip().lower()
+    if not normalized:
+        return None
+    return normalized != "none"
+
+
+def _codec_name_expectation(codec: str | None) -> str | None:
+    if codec is None:
+        return None
+    normalized = codec.strip().lower()
+    return normalized or None
+
+
+def _format_validation_expectations(
+    metadata: MediaMetadata, fmt: MediaFormat
+) -> dict[str, Any]:
+    expectations: dict[str, Any] = {}
+    if metadata.duration is not None:
+        expectations["expected_duration"] = metadata.duration
+    if fmt.width is not None:
+        expectations["expected_width"] = fmt.width
+    if fmt.height is not None:
+        expectations["expected_height"] = fmt.height
+    video_codec = _codec_name_expectation(fmt.vcodec)
+    if video_codec is not None:
+        expectations["expected_video_codec"] = video_codec
+    audio_codec = _codec_name_expectation(fmt.acodec)
+    if audio_codec is not None:
+        expectations["expected_audio_codec"] = audio_codec
+    return expectations
+
+
 def _validate_download_call(
     extraction: object,
     selection: object,
@@ -1092,8 +1129,9 @@ def download_media(
     filename_stem: str | None = None,
     socket_timeout: float | None = DEFAULT_SOCKET_TIMEOUT,
     progress_hook: Callable[[Mapping[str, Any]], Any] | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
 ) -> DownloadResult:
-    """Download the selected formats using yt-dlp and verify the outputs.
+    """Download the selected formats using yt-dlp and validate the outputs.
 
     The selection must have been produced from ``extraction.formats`` (using
     :func:`mediaforge.formats.select_format` or
@@ -1106,9 +1144,13 @@ def download_media(
 
     Downloads are performed by yt-dlp with the exact selected format IDs, using
     non-overwriting unique paths in ``output_dir``. Existing files and stale
-    partial-download sidecars are never overwritten. If any stream fails or an
-    output is missing, empty, partial, or belongs to an unexpected format, the
-    operation raises a domain error and removes artifacts created by this call.
+    partial-download sidecars are never overwritten. Every output is verified
+    both as a filesystem artifact and with FFprobe before the result is
+    returned; expected audio/video streams and any known format container are
+    checked against the actual media. If any stream fails, validation fails,
+    or an output is missing, empty, partial, or belongs to an unexpected
+    format, the operation raises a domain error and removes artifacts created
+    by this call.
 
     Args:
         extraction: Extraction result containing metadata and formats.
@@ -1123,6 +1165,9 @@ def download_media(
         progress_hook: Optional callback passed through unchanged to yt-dlp's
             ``progress_hooks``. No terminal progress display is implemented
             here.
+        ffprobe_executable: Optional FFprobe name or path used to validate all
+            downloaded outputs. Defaults to searching for ``"ffprobe"`` on
+            ``PATH``.
 
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
@@ -1133,10 +1178,15 @@ def download_media(
         InvalidURLError: If the extraction source URL is invalid.
         FormatUnavailableError: If the selected formats are not part of the
             extraction result or the downloader reports a missing format.
-        PermissionDeniedError: If the destination or output files cannot be
-            accessed or written.
+        PermissionDeniedError: If the destination, output files, or FFprobe
+            cannot be accessed or executed.
         DiskSpaceError: If the known selected size exceeds free space or the
             filesystem reports an out-of-space error.
+        FFmpegNotFoundError: If FFprobe cannot be located or started.
+        FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
+        OutputValidationError: If a downloaded file is not valid media or
+            does not satisfy its expected container, stream layout,
+            duration, resolution, or codec expectations.
         InterruptedDownloadError: If a download is cancelled, incomplete,
             empty, or leaves partial sidecars.
         AuthenticationRequiredError: If the source requires authentication.
@@ -1159,6 +1209,7 @@ def download_media(
         socket_timeout,
         progress_hook,
     )
+    ffprobe_path = find_ffprobe(ffprobe_executable)
 
     _prepare_output_directory(directory)
     _check_disk_space(directory, selection)
@@ -1186,6 +1237,19 @@ def download_media(
                 output_path, plan, directory
             )
             downloaded.append(downloaded_file)
+            expected_container = (
+                (plan.format.ext or "").strip().lower().lstrip(".") or None
+            )
+            validate_media(
+                downloaded_file.path,
+                expected_container=expected_container,
+                expect_video=_codec_expectation(plan.format.vcodec),
+                expect_audio=_codec_expectation(plan.format.acodec),
+                ffprobe_executable=ffprobe_path,
+                **_format_validation_expectations(
+                    extraction.metadata, plan.format
+                ),
+            )
     except KeyboardInterrupt:
         _cleanup_artifacts(directory, attempted_plans, downloaded)
         raise

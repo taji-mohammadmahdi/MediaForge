@@ -8,6 +8,7 @@ import subprocess
 import unicodedata
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
@@ -49,6 +50,32 @@ def write_file(path: Path, content: bytes = b"source media bytes") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     return path.resolve()
+
+
+@pytest.fixture(autouse=True)
+def stub_ffprobe_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    inspection = SimpleNamespace(
+        has_video=True,
+        has_audio=True,
+        video_streams=(object(),),
+        audio_streams=(object(),),
+    )
+
+    def fake_validate(
+        path: object, **kwargs: object
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            path=path,
+            has_video=inspection.has_video,
+            has_audio=inspection.has_audio,
+            video_streams=inspection.video_streams,
+            audio_streams=inspection.audio_streams,
+        )
+
+    monkeypatch.setattr(ffmpeg_module, "validate_media", fake_validate)
+    monkeypatch.setattr(
+        ffmpeg_module, "inspect_media", lambda *args, **kwargs: inspection
+    )
 
 
 def video_format(

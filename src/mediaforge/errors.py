@@ -24,9 +24,11 @@ __all__ = [
     "FormatUnavailableError",
     "InterruptedDownloadError",
     "InvalidFormatError",
+    "InvalidMediaFormatError",
     "InvalidQualityError",
     "InvalidURLError",
     "MediaForgeError",
+    "MediaNotFoundError",
     "MediaUnavailableError",
     "NetworkError",
     "OutputValidationError",
@@ -130,6 +132,27 @@ class FFmpegExecutionError(FFmpegError):
 
 class OutputValidationError(MediaForgeError):
     """Raised when a downloaded or processed output fails validation."""
+
+
+class MediaNotFoundError(OutputValidationError):
+    """Raised when an expected media output file is missing or unusable.
+
+    This is a more specific :class:`OutputValidationError` for paths that do
+    not exist or are not regular files, so existing callers that catch
+    :class:`OutputValidationError` continue to work.
+    """
+
+
+class InvalidMediaFormatError(OutputValidationError, FFmpegExecutionError):
+    """Raised when media is empty, corrupt, malformed, or not valid media.
+
+    This is a more specific :class:`OutputValidationError` for empty files,
+    malformed FFprobe JSON, structurally invalid FFprobe responses, and media
+    that contains no playable audio or video streams. It also remains a
+    :class:`FFmpegExecutionError` so FFprobe process failures caused by
+    corrupt or invalid media keep the existing command, returncode, and
+    stderr context and remain catchable as :class:`FFmpegExecutionError`.
+    """
 
 
 class DiskSpaceError(MediaForgeError):

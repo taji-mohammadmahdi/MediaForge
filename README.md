@@ -22,7 +22,7 @@ integrity validation — all from the terminal.
 > dependency declarations, source and wheel distribution builds, clean
 > environment installation tests, cross-platform CI configuration, and release
 > preparation documentation. No public package release, version tag, or GitHub
-> Release has been published yet, and no project license has been selected.
+> Release has been published yet. MediaForge is licensed under the MIT License.
 >
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
@@ -1368,8 +1368,6 @@ Known verification limits:
   dependencies into clean virtual environments, so they require network access
   to the package index and the `.[dev,release]` tooling. They are skipped in
   the routine offline suite unless `MEDIAFORGE_PACKAGING_TESTS=1` is set.
-- The project has no selected license yet; package metadata therefore does not
-  declare one. This is a release prerequisite, not a completed legal decision.
 
 ## Release preparation
 
@@ -1377,8 +1375,8 @@ MediaForge is prepared for a versioned release but has not been published.
 Complete these manual steps before publishing a tag, GitHub Release, or package
 to PyPI:
 
-1. Select and add a project license, update the License section and package
-   metadata as required, and confirm the repository's license visibility.
+1. Confirm the MIT License and its package metadata are included in the
+   release distributions, and verify the repository's license visibility.
 2. Update the single-source version in `src/mediaforge/__init__.py` (the build
    backend reads it dynamically) and finalize the corresponding
    `CHANGELOG.md` section. Keep `requirements.txt` in sync with the runtime
@@ -1408,7 +1406,8 @@ to PyPI:
 
 Unresolved release prerequisites:
 
-- Project license selection and any legal/author metadata decisions.
+- Confirm repository license visibility and any remaining legal/author
+  metadata decisions.
 - Final decision on the first public version and whether `Development Status`
   should remain `Pre-Alpha`.
 - Optional live-network verification against the intended release environment
@@ -1461,7 +1460,8 @@ tooling is available.
 
 ## License
 
-No license has been selected yet. Until a license is added to this repository,
-all rights are reserved by the author. Package metadata intentionally does not
-declare a license; selecting and adding one is an unresolved release
-prerequisite before any public release.
+MediaForge is licensed under the [MIT License](LICENSE).
+
+The earlier release prerequisite "No license has been selected" is now
+resolved: version 0.1.0 adopts the MIT License. See [LICENSE](LICENSE) for the
+full license text.

@@ -35,6 +35,7 @@ development state is recorded under `Unreleased`.
   runtime and optional dependency declarations, console entry point, manifest
   for source distributions, cross-platform CI workflow, packaging installation
   tests, installation documentation, and release preparation guidance.
+- MIT License with the approved copyright notice and SPDX license metadata.
 
 ### Fixed
 
@@ -55,5 +56,5 @@ development state is recorded under `Unreleased`.
 - The package version is defined once in `src/mediaforge/__init__.py` and
   read dynamically by the build backend.
 - No public package release, version tag, or GitHub Release has been published.
-- A project license still needs to be selected before a public release; see
-  the License section of the README.
+- MediaForge is licensed under the MIT License; see the License section of
+  the README.

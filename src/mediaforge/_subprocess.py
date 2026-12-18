@@ -184,10 +184,11 @@ def _append_stream_output(
 
 def terminate_process_tree(process: subprocess.Popen[Any]) -> None:
     """Force-terminate a process and its descendants best-effort."""
-    if os.name == "nt":
+    pid = getattr(process, "pid", None)
+    if os.name == "nt" and isinstance(pid, int):
         try:
             completed = _ORIGINAL_SUBPROCESS_RUN(
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5.0,

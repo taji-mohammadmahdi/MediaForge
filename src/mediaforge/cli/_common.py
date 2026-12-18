@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import math
 
+from mediaforge._network import validate_proxy_url
 from mediaforge.progress import format_bytes, format_duration as _format_duration
 
 EXIT_SUCCESS = 0
@@ -37,6 +38,16 @@ def positive_timeout(value: str) -> float:
             f"invalid timeout {value!r}: expected a positive finite number"
         )
     return number
+
+
+def proxy_url(value: str) -> str:
+    """Validate an argparse proxy URL value."""
+    try:
+        validated = validate_proxy_url(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    assert validated is not None
+    return validated
 
 
 def processing_container(value: str) -> str:

@@ -25,7 +25,7 @@ from yt_dlp.utils import (
 )
 
 from mediaforge._network import SecureYoutubeDL as YoutubeDL
-from mediaforge._network import validate_public_url
+from mediaforge._network import validate_proxy_url, validate_public_url
 from mediaforge.errors import (
     AuthenticationRequiredError,
     ExtractionError,
@@ -352,7 +352,10 @@ def validate_socket_timeout(socket_timeout: object) -> float | None:
     return timeout
 
 
-def _build_ydl_options(socket_timeout: float | None) -> dict[str, Any]:
+def _build_ydl_options(
+    socket_timeout: float | None,
+    proxy: str | None = None,
+) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -361,6 +364,7 @@ def _build_ydl_options(socket_timeout: float | None) -> dict[str, Any]:
         "skip_download": True,
         "color": "no_color",
         "logger": _SilentLogger(),
+        "proxy": proxy if proxy is not None else "",
     }
     if socket_timeout is not None:
         options["socket_timeout"] = socket_timeout
@@ -723,6 +727,7 @@ def extract_media(
     url: str,
     *,
     socket_timeout: float | None = DEFAULT_SOCKET_TIMEOUT,
+    proxy: str | None = None,
 ) -> ExtractionResult:
     """Extract metadata and available formats for a media URL using yt-dlp.
 
@@ -739,12 +744,19 @@ def extract_media(
         url: An HTTP or HTTPS media URL supported by yt-dlp.
         socket_timeout: Positive network timeout in seconds, or ``None`` to
             disable the timeout.
+        proxy: Optional explicit proxy URL. By default MediaForge connects
+            directly and ignores ambient proxy environment variables so DNS
+            resolution and destination IP validation stay under its control.
+            An explicit proxy is trusted infrastructure; target hostnames are
+            still pre-validated, but proxy-side DNS/connection is outside
+            socket pinning.
 
     Returns:
         An :class:`ExtractionResult` with metadata and available formats.
 
     Raises:
-        InvalidURLError: If the URL is missing, malformed, or not HTTP(S).
+        InvalidURLError: If the URL is missing, malformed, not HTTP(S), or
+            targets a restricted network destination.
         UnsupportedURLError: If the URL is unsupported or resolves to a
             playlist/multi-item result.
         AuthenticationRequiredError: If the source requires authentication,
@@ -755,12 +767,13 @@ def extract_media(
         ExtractionError: For incomplete results, invalid extracted format
             data, or other extraction failures.
         MediaForgeError: Other domain errors propagated without wrapping.
-        TypeError: If ``socket_timeout`` has an invalid type.
-        ValueError: If ``socket_timeout`` is not positive and finite.
+        TypeError: If ``socket_timeout`` or ``proxy`` has an invalid type.
+        ValueError: If ``socket_timeout`` or ``proxy`` is invalid.
     """
     clean_url = validate_media_url(url)
     timeout = validate_socket_timeout(socket_timeout)
-    options = _build_ydl_options(timeout)
+    validated_proxy = validate_proxy_url(proxy)
+    options = _build_ydl_options(timeout, validated_proxy)
 
     try:
         with YoutubeDL(options) as ydl:

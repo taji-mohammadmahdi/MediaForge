@@ -13,6 +13,7 @@ from mediaforge.cli._common import (
     operation_label,
     positive_timeout,
     processing_container,
+    proxy_url,
 )
 from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
@@ -92,6 +93,16 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         default=DEFAULT_SOCKET_TIMEOUT,
         metavar="SECONDS",
         help="Network timeout in seconds (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--proxy",
+        type=proxy_url,
+        default=None,
+        metavar="URL",
+        help=(
+            "Explicit HTTP or SOCKS proxy URL. By default connections "
+            "are direct and proxy environment variables are ignored."
+        ),
     )
     parser.add_argument(
         "--container",
@@ -192,9 +203,13 @@ def run(
     reporter = TerminalProgress(progress_console or make_console(stderr=True))
     with reporter:
         reporter.stage("Fetching media information")
-        extraction = extract_media(
-            args.url, socket_timeout=args.socket_timeout
-        )
+        proxy = getattr(args, "proxy", None)
+        extraction_kwargs: dict[str, object] = {
+            "socket_timeout": args.socket_timeout,
+        }
+        if proxy is not None:
+            extraction_kwargs["proxy"] = proxy
+        extraction = extract_media(args.url, **extraction_kwargs)
         if args.format_spec is not None:
             selection = select_formats_by_id(
                 extraction.formats, args.format_spec
@@ -210,6 +225,8 @@ def run(
             "socket_timeout": args.socket_timeout,
             "ffprobe_executable": args.ffprobe,
         }
+        if proxy is not None:
+            download_kwargs["proxy"] = proxy
         if reporter.enabled:
             download_kwargs["progress_callback"] = (
                 reporter.download_progress

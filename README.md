@@ -98,15 +98,21 @@ component:
 
 ### Media metadata extraction (`mediaforge.extraction`)
 
-- `extract_media(url, *, socket_timeout=30.0)` — validates an HTTP(S) URL, runs
-  yt-dlp metadata extraction with downloading disabled, and returns an
-  `ExtractionResult`. Playlists and multi-item results are rejected with
+- `extract_media(url, *, socket_timeout=30.0, proxy=None)` — validates an HTTP(S)
+  URL, runs yt-dlp metadata extraction with downloading disabled, and returns
+  an `ExtractionResult`. Playlists and multi-item results are rejected with
   `UnsupportedURLError`. Only public network destinations are allowed:
   loopback, private, link-local, unique-local, unspecified, reserved,
-  multicast, IPv4-mapped/6to4/Teredo/NAT64 restricted IPv6 addresses, and
-  localhost/internal hostnames are rejected, and hostnames are resolved and
-  validated (with all DNS answers required to be public) at the request
-  boundary. Redirect destinations are validated before being followed.
+  multicast, special-use IPv4/IPv6 ranges, and IPv4-mapped/6to4/Teredo/NAT64
+  restricted IPv6 addresses, and localhost/internal hostnames are rejected;
+  hostnames are resolved and validated (with all DNS answers required to be
+  public) at the request boundary and connections are pinned to a vetted IP.
+  Redirect destinations are validated before being followed. By default
+  connections are direct and ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
+  environment variables are ignored so destination pinning cannot be bypassed;
+  pass `proxy=` for explicitly trusted proxy infrastructure (target hostnames
+  are still pre-validated, but proxy-side DNS/connection is outside socket
+  pinning).
 - `ExtractionResult` — exposes immutable `MediaMetadata` and normalized
   `MediaFormat` entries ready for the existing selection functions, plus
   `has_formats`.
@@ -124,14 +130,20 @@ component:
 
 - `download_media(extraction, selection, ...)` downloads the exact selected
   formats through yt-dlp. Its keyword-only options are `output_dir`,
-  `filename_stem`, `socket_timeout` (default `30.0`), `progress_hook`, and
-  `ffprobe_executable`. It requires a selection produced from the supplied
-  extraction result, creates the destination directory when needed, checks
-  write access, preflights known-size disk requirements, and locates FFprobe
-  before starting any download. Downloads use the same public-destination-only
-  request handler as extraction, including redirect and extractor-generated
-  manifest/segment URL validation, and prefer yt-dlp's native downloaders so
-  standard download traffic stays in-process under that policy.
+  `filename_stem`, `socket_timeout` (default `30.0`), `progress_hook`,
+  `ffprobe_executable`, and `proxy` (default `None` for direct connections;
+  ambient proxy environment variables are ignored). It requires a selection
+  produced from the supplied extraction result, creates the destination
+  directory when needed, checks write access, preflights known-size disk
+  requirements, and locates FFprobe before starting any download. Downloads
+  use the same public-destination-only request handler as extraction,
+  including redirect and extractor-generated manifest/segment URL validation,
+  and use yt-dlp's verified native downloaders so standard download traffic
+  stays in-process under that policy. Protocols that would require an
+  unverified external-process downloader (RTMP/RTMPE, live HLS, WebSocket
+  fragments, and HLS fallback to FFmpeg) are rejected by policy before an
+  external process is spawned; native HTTP, HLS, DASH, F4M, ISM, MHTML, and
+  live-chat URL downloads remain supported.
 - A single muxed or audio-only format produces one file. A separate
   video-plus-audio selection downloads two independent files named with a
   `.f<format_id>` stream token. Pass the resulting `DownloadResult` to
@@ -386,6 +398,10 @@ parsers, and formatting helpers without writing output or depending on Rich.
   stdout/stderr diagnostics are capped at 64 KiB (head and tail around an
   explicit truncation marker), and per-line progress parsing caps individual
   stdout lines at 64 KiB.
+- MediaForge constrains local FFmpeg and FFprobe inputs with
+  `-protocol_whitelist file,crypto,data` before each input, so local
+  playlist/container inputs cannot independently open remote HTTP(S)
+  resources during local inspection, validation, merge, or remux operations.
 
 ### Command-line interface (`mediaforge.cli`)
 
@@ -770,7 +786,7 @@ CLI requirements:
 ### `mediaforge info`
 
 ```bash
-mediaforge info URL [--socket-timeout SECONDS]
+mediaforge info URL [--socket-timeout SECONDS] [--proxy URL]
 ```
 
 `info` delegates to `mediaforge.extraction.extract_media` and displays the
@@ -784,6 +800,10 @@ Options:
 
 - `--socket-timeout SECONDS` — positive finite network timeout in seconds.
   Defaults to `30.0`.
+- `--proxy URL` — explicit HTTP or SOCKS proxy URL. By default connections
+  are direct and proxy environment variables are ignored. An explicit proxy
+  is trusted infrastructure; target hostnames are pre-validated but
+  proxy-side DNS/connection is outside direct socket pinning.
 
 Examples:
 
@@ -824,6 +844,10 @@ Options:
   `.f<format_id>` stream tokens.
 - `--socket-timeout SECONDS` — positive finite network timeout in seconds for
   extraction and downloading. Defaults to `30.0`.
+- `--proxy URL` — explicit HTTP or SOCKS proxy URL. By default connections
+  are direct and proxy environment variables are ignored. An explicit proxy
+  is trusted infrastructure; target hostnames are pre-validated but
+  proxy-side DNS/connection is outside direct socket pinning.
 - `--container CONTAINER` — processed output container, `mp4` or `mkv`.
   Supplying it runs processing even for a single downloaded file; the same
   container is validated without FFmpeg, and a different container is
@@ -1303,11 +1327,16 @@ no duration, processing continues and progress is shown without a percentage.
   where the source supports them.
 - **Restricted network destination** — MediaForge only accesses public HTTP(S)
   destinations. URLs using loopback, private, link-local, unique-local,
-  unspecified, reserved, multicast, or IPv4-mapped/6to4/Teredo/NAT64
-  restricted addresses, `localhost`/internal hostnames, or encoded host
+  unspecified, reserved, multicast, special-use, or IPv4-mapped/6to4/Teredo/
+  NAT64 restricted addresses, `localhost`/internal hostnames, or encoded host
   representations are rejected, as are hostnames or redirects that resolve to
-  non-public addresses. Use a public URL or a proxy/VPN route with public DNS
-  answers as appropriate.
+  non-public addresses. Use a public URL, or pass an explicit trusted proxy
+  with `proxy=`/`--proxy` when direct access is not possible; explicit proxy
+  mode still validates target hostnames but cannot pin proxy-side DNS.
+- **Blocked download protocol** — downloads that would require an unverified
+  external-process downloader (RTMP/RTMPE, live HLS, WebSocket fragments, or
+  HLS fallback to FFmpeg) are rejected before an external process is spawned.
+  Use a native HTTP/HLS/DASH format instead.
 - **Permission or disk space errors** — ensure the output directory is writable
   and has enough free space for the estimated media size.
 
@@ -1364,6 +1393,7 @@ MediaForge/
     ├── test_progress_integration.py
     ├── test_real_progress_integration.py
     ├── test_ssrf.py
+    ├── test_ssrf_audit.py
     ├── test_terminal_progress.py
     ├── test_validation.py
     └── test_validation_metadata.py

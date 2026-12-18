@@ -29,6 +29,7 @@ from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
 from mediaforge._network import SecureYoutubeDL as YoutubeDL
+from mediaforge._network import validate_proxy_url
 from mediaforge.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
@@ -735,6 +736,7 @@ def _build_download_options(
     socket_timeout: float | None,
     progress_hook: Callable[[Mapping[str, Any]], Any] | None,
     progress_callback: DownloadProgressCallback | None = None,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
@@ -752,6 +754,7 @@ def _build_download_options(
         "continuedl": True,
         "fixup": "never",
         "external_downloader": {"default": "native"},
+        "proxy": proxy if proxy is not None else "",
         "writesubtitles": False,
         "writeautomaticsub": False,
         "writeinfojson": False,
@@ -959,9 +962,10 @@ def _execute_download(
     socket_timeout: float | None,
     progress_hook: Callable[[Mapping[str, Any]], Any] | None,
     progress_callback: DownloadProgressCallback | None,
+    proxy: str | None,
 ) -> Any:
     options = _build_download_options(
-        plan, socket_timeout, progress_hook, progress_callback
+        plan, socket_timeout, progress_hook, progress_callback, proxy
     )
     try:
         with YoutubeDL(options) as ydl:
@@ -1355,6 +1359,7 @@ def _validate_download_call(
     socket_timeout: object,
     progress_hook: object,
     progress_callback: object,
+    proxy: object,
 ) -> tuple[
     str,
     float | None,
@@ -1362,6 +1367,7 @@ def _validate_download_call(
     str | None,
     Callable[[Mapping[str, Any]], Any] | None,
     DownloadProgressCallback | None,
+    str | None,
 ]:
     if not isinstance(extraction, ExtractionResult):
         raise TypeError("extraction must be an ExtractionResult")
@@ -1376,6 +1382,7 @@ def _validate_download_call(
 
     directory = _validate_path_arg(output_dir)
     timeout = validate_socket_timeout(socket_timeout)
+    validated_proxy = validate_proxy_url(proxy)
     url = validate_media_url(extraction.metadata.source_url)
     _validate_selection_against_extraction(extraction, selection)
     return (
@@ -1385,6 +1392,7 @@ def _validate_download_call(
         filename_stem,
         progress_hook,
         progress_callback,
+        validated_proxy,
     )
 
 
@@ -1398,6 +1406,7 @@ def download_media(
     progress_hook: Callable[[Mapping[str, Any]], Any] | None = None,
     progress_callback: DownloadProgressCallback | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
+    proxy: str | None = None,
 ) -> DownloadResult:
     """Download the selected formats using yt-dlp and validate the outputs.
 
@@ -1454,13 +1463,19 @@ def download_media(
         ffprobe_executable: Optional FFprobe name or path used to validate all
             downloaded outputs. Defaults to searching for ``"ffprobe"`` on
             ``PATH``.
+        proxy: Optional explicit proxy URL. By default MediaForge connects
+            directly and ignores ambient proxy environment variables so DNS
+            resolution and destination IP validation stay under its control.
+            An explicit proxy is trusted infrastructure; target hostnames are
+            still pre-validated, but proxy-side DNS/connection is outside
+            socket pinning.
 
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
 
     Raises:
         TypeError: If an argument has an invalid type.
-        ValueError: If ``socket_timeout`` is not positive and finite.
+        ValueError: If ``socket_timeout`` or ``proxy`` is invalid.
         InvalidURLError: If the extraction source URL is invalid.
         FormatUnavailableError: If the selected formats are not part of the
             extraction result or the downloader reports a missing format.
@@ -1488,6 +1503,7 @@ def download_media(
         validated_stem,
         validated_hook,
         validated_callback,
+        validated_proxy,
     ) = _validate_download_call(
         extraction,
         selection,
@@ -1496,6 +1512,7 @@ def download_media(
         socket_timeout,
         progress_hook,
         progress_callback,
+        proxy,
     )
     ffprobe_path = find_ffprobe(ffprobe_executable)
 
@@ -1513,7 +1530,12 @@ def download_media(
         downloaded: list[DownloadedFile] = []
         for plan in plans:
             info = _execute_download(
-                url, plan, timeout, validated_hook, validated_callback
+                url,
+                plan,
+                timeout,
+                validated_hook,
+                validated_callback,
+                validated_proxy,
             )
             _validate_download_info(info, plan)
             output_path = _resolve_downloaded_path(info, plan)

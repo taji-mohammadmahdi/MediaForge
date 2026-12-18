@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
 from mediaforge._subprocess import (
     BoundedTextBuffer,
     DEFAULT_DIAGNOSTIC_LIMIT,
@@ -1530,8 +1531,12 @@ def merge_video_audio(
         stem = validated_stem
 
     input_arguments = [
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(video),
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(audio),
         "-map",
@@ -1627,6 +1632,8 @@ def remux_media(
 
     stem = validated_stem if validated_stem is not None else source.stem
     input_arguments = [
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(source),
         "-map",

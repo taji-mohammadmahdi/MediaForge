@@ -13,6 +13,7 @@ from mediaforge.cli._common import (
     format_duration,
     format_size,
     positive_timeout,
+    proxy_url,
 )
 from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
@@ -44,6 +45,16 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         default=DEFAULT_SOCKET_TIMEOUT,
         metavar="SECONDS",
         help="Network timeout in seconds (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--proxy",
+        type=proxy_url,
+        default=None,
+        metavar="URL",
+        help=(
+            "Explicit HTTP or SOCKS proxy URL. By default connections "
+            "are direct and proxy environment variables are ignored."
+        ),
     )
     parser.set_defaults(handler=run)
 
@@ -165,6 +176,12 @@ def run(
     reporter = TerminalProgress(progress_console or make_console(stderr=True))
     with reporter:
         reporter.stage("Fetching media information")
-        result = extract_media(args.url, socket_timeout=args.socket_timeout)
+        extraction_kwargs: dict[str, object] = {
+            "socket_timeout": args.socket_timeout,
+        }
+        proxy = getattr(args, "proxy", None)
+        if proxy is not None:
+            extraction_kwargs["proxy"] = proxy
+        result = extract_media(args.url, **extraction_kwargs)
     render_media_info(result, console)
     return EXIT_SUCCESS

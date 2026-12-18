@@ -713,8 +713,12 @@ class TestMergeExecution:
         assert command[:-1] == [
             str(fake.executable),
             *BASE_ARGUMENTS,
+            "-protocol_whitelist",
+            "file,crypto,data",
             "-i",
             str(video),
+            "-protocol_whitelist",
+            "file,crypto,data",
             "-i",
             str(audio),
             "-map",
@@ -1697,6 +1701,8 @@ class TestRemuxMedia:
         assert command[:-1] == [
             str(fake.executable),
             *BASE_ARGUMENTS,
+            "-protocol_whitelist",
+            "file,crypto,data",
             "-i",
             str(source),
             "-map",
@@ -2031,6 +2037,8 @@ class TestProcessDownload:
         assert command[:-1] == [
             str(fake.executable),
             *BASE_ARGUMENTS,
+            "-protocol_whitelist",
+            "file,crypto,data",
             "-i",
             str(source),
             "-map",
@@ -2091,8 +2099,12 @@ class TestProcessDownload:
         assert command[:-1] == [
             str(fake.executable),
             *BASE_ARGUMENTS,
+            "-protocol_whitelist",
+            "file,crypto,data",
             "-i",
             str(video),
+            "-protocol_whitelist",
+            "file,crypto,data",
             "-i",
             str(audio),
             "-map",

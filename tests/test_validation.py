@@ -685,6 +685,8 @@ class TestInspectMediaExecution:
                 str(FAKE_FFPROBE),
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file,crypto,data",
                 "-print_format",
                 "json",
                 "-show_format",

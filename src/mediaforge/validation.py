@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mediaforge._network import LOCAL_MEDIA_PROTOCOL_WHITELIST
 from mediaforge._subprocess import (
     DEFAULT_DIAGNOSTIC_LIMIT,
     PROBE_STDOUT_LIMIT,
@@ -1003,6 +1004,8 @@ def _run_ffprobe(
         str(executable),
         "-v",
         "error",
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-print_format",
         "json",
         "-show_format",

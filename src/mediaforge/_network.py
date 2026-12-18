@@ -21,6 +21,18 @@ from collections.abc import Mapping
 from typing import Any
 
 from yt_dlp import YoutubeDL
+from yt_dlp.downloader import (
+    BunnyCdnFD,
+    DashSegmentsFD,
+    F4mFD,
+    HlsFD,
+    HttpFD,
+    IsmFD,
+    MhtmlFD,
+    SoopVodFD,
+    YoutubeLiveChatFD,
+    get_suitable_downloader,
+)
 from yt_dlp.networking._helper import create_connection as _ytdlp_create_connection
 from yt_dlp.networking._urllib import (
     HTTPHandler as _YtDlpHTTPHandler,
@@ -56,7 +68,34 @@ _INTERNAL_SUFFIXES = (
     ".intranet",
 )
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_PROXY_SCHEMES = frozenset({"http", "socks4", "socks4a", "socks5", "socks5h"})
 _NAT64_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
+_SPECIAL_RESTRICTED_IPV4 = (
+    ipaddress.IPv4Network("192.0.0.0/24"),
+    ipaddress.IPv4Network("192.88.99.0/24"),
+)
+_SPECIAL_RESTRICTED_IPV6 = (
+    ipaddress.IPv6Network("fec0::/10"),
+    ipaddress.IPv6Network("2001:20::/28"),
+    ipaddress.IPv6Network("2001:1::1/128"),
+    ipaddress.IPv6Network("2001:1::2/128"),
+)
+_SAFE_DOWNLOADERS = frozenset(
+    {
+        HttpFD,
+        HlsFD,
+        DashSegmentsFD,
+        F4mFD,
+        IsmFD,
+        MhtmlFD,
+        BunnyCdnFD,
+        SoopVodFD,
+        YoutubeLiveChatFD,
+    }
+)
+_HLS_WRAPPERS = frozenset({HlsFD, BunnyCdnFD, SoopVodFD})
+_DISABLED_YTDLP_FFMPEG = ""
+LOCAL_MEDIA_PROTOCOL_WHITELIST = "file,crypto,data"
 
 
 class RestrictedNetworkError(RequestError):
@@ -125,7 +164,16 @@ def is_restricted_address(
         or address.is_link_local
         or address.is_unspecified
         or address.is_reserved
+        or bool(getattr(address, "is_site_local", False))
         or not address.is_global
+        or (
+            isinstance(address, ipaddress.IPv4Address)
+            and any(address in network for network in _SPECIAL_RESTRICTED_IPV4)
+        )
+        or (
+            isinstance(address, ipaddress.IPv6Address)
+            and any(address in network for network in _SPECIAL_RESTRICTED_IPV6)
+        )
     )
 
 
@@ -210,6 +258,50 @@ def validate_transport_url(url: str, *, allow_data: bool = False) -> str:
         return _validate_http_url(url)
     except InvalidURLError as exc:
         raise RestrictedNetworkError(str(exc)) from exc
+
+
+def validate_proxy_url(proxy: object) -> str | None:
+    """Validate an explicitly configured proxy URL.
+
+    Proxies are trusted, user-selected infrastructure. Their host may be
+    localhost or private, and proxy-side resolution is outside the direct
+    socket-pinning guarantee.
+    """
+    if proxy is None:
+        return None
+    if not isinstance(proxy, str):
+        raise TypeError("proxy must be a string or None")
+    candidate = proxy.strip()
+    if not candidate:
+        raise ValueError("proxy must be a non-empty string or None")
+    if any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127
+        for char in candidate
+    ):
+        raise ValueError(f"Invalid proxy URL: {proxy!r}")
+    if "\\" in candidate:
+        raise ValueError(f"Invalid proxy URL: {proxy!r}")
+    parse_candidate = (
+        candidate if "://" in candidate else f"http://{candidate}"
+    )
+    try:
+        parsed = urllib.parse.urlsplit(parse_candidate)
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise ValueError(f"Invalid proxy URL: {proxy!r}") from exc
+    scheme = parsed.scheme.lower()
+    if scheme not in _PROXY_SCHEMES:
+        supported = ", ".join(sorted(_PROXY_SCHEMES))
+        raise ValueError(
+            f"Unsupported proxy scheme in {proxy!r}; expected one of: "
+            f"{supported}"
+        )
+    if not hostname:
+        raise ValueError(f"Invalid proxy URL (missing host): {proxy!r}")
+    if port == 0:
+        raise ValueError(f"Invalid proxy URL (port 0): {proxy!r}")
+    return candidate
 
 
 def resolve_and_validate_host(
@@ -502,8 +594,55 @@ class UrllibRH(_BaseUrllibRH):
         return super()._send(request)
 
 
+def _validate_download_url(url: Any) -> None:
+    if not isinstance(url, str) or not url.strip():
+        return
+    candidate = url.strip()
+    try:
+        scheme = urllib.parse.urlsplit(candidate).scheme.lower()
+    except ValueError as exc:
+        raise RestrictedNetworkError(
+            f"Invalid download URL {url!r}: {exc}"
+        ) from exc
+    if scheme:
+        validate_transport_url(candidate, allow_data=True)
+    elif candidate.startswith("//"):
+        validate_transport_url("http:" + candidate, allow_data=True)
+
+
+def _validate_download_info_urls(info: Mapping[str, Any]) -> None:
+    requested = info.get("requested_formats")
+    if isinstance(requested, (list, tuple)) and requested:
+        formats: list[Mapping[str, Any]] = [
+            item for item in requested if isinstance(item, Mapping)
+        ]
+    else:
+        formats = [info]
+    for fmt in formats:
+        _validate_download_url(fmt.get("url"))
+        _validate_download_url(fmt.get("fragment_base_url"))
+        fragments = fmt.get("fragments")
+        if not isinstance(fragments, (list, tuple)):
+            continue
+        for fragment in fragments:
+            if not isinstance(fragment, Mapping):
+                continue
+            _validate_download_url(fragment.get("url"))
+            _validate_download_url(fragment.get("path"))
+
+
 class SecureYoutubeDL(YoutubeDL):
     """YoutubeDL subclass using the public-destination-only request handler."""
+
+    def __init__(
+        self,
+        params: Mapping[str, Any] | None = None,
+        auto_init: bool = True,
+    ) -> None:
+        merged = dict(params or {})
+        merged.setdefault("proxy", "")
+        merged.setdefault("external_downloader", {"default": "native"})
+        super().__init__(merged, auto_init)
 
     def build_request_director(
         self, handlers: Any, preferences: Any = None
@@ -511,3 +650,87 @@ class SecureYoutubeDL(YoutubeDL):
         return super().build_request_director(
             [UrllibRH], preferences
         )
+
+    def dl(
+        self,
+        name: str,
+        info: Mapping[str, Any],
+        subtitle: bool = False,
+        test: bool = False,
+    ) -> Any:
+        if not info.get("url"):
+            self.raise_no_formats(info, True)
+        if test:
+            verbose = self.params.get("verbose")
+            quiet = self.params.get("quiet") or not verbose
+            params = {
+                "test": True,
+                "quiet": quiet,
+                "verbose": verbose,
+                "noprogress": quiet,
+                "nopart": True,
+                "skip_unavailable_fragments": False,
+                "keep_fragments": False,
+                "overwrites": True,
+                "_no_ytdl_file": True,
+            }
+        else:
+            params = self.params
+        try:
+            fd_cls = get_suitable_downloader(
+                info, params, to_stdout=(name == "-")
+            )
+        except Exception as exc:
+            raise RestrictedNetworkError(
+                f"Unable to select a verified downloader for "
+                f"{info.get('protocol')!r}: {exc}"
+            ) from exc
+        if fd_cls not in _SAFE_DOWNLOADERS:
+            display = (
+                getattr(fd_cls, "FD_NAME", None)
+                or getattr(fd_cls, "__name__", None)
+                or "unavailable"
+            )
+            live = " live" if info.get("is_live") else ""
+            raise RestrictedNetworkError(
+                f"Blocked download protocol {info.get('protocol')!r}{live}: "
+                f"downloader {display!r} runs outside MediaForge's verified "
+                f"SSRF boundary"
+            )
+        _validate_download_info_urls(info)
+        if fd_cls in _HLS_WRAPPERS:
+            params = {
+                **params,
+                "ffmpeg_location": _DISABLED_YTDLP_FFMPEG,
+            }
+        fd = fd_cls(self, params)
+        if not test:
+            for hook in self._progress_hooks:
+                fd.add_progress_hook(hook)
+            urls = '", "'.join(
+                (
+                    f["url"].split(",", 1)[0] + ",<data>"
+                    if f["url"].startswith("data:")
+                    else f["url"]
+                )
+                for f in info.get("requested_formats", []) or [info]
+            )
+            self.write_debug(
+                f'Invoking {fd.FD_NAME} downloader on "{urls}"'
+            )
+        new_info = self._copy_infodict(info)
+        if new_info.get("http_headers") is None:
+            new_info["http_headers"] = self._calc_headers(new_info)
+        try:
+            return fd.download(name, new_info, subtitle)
+        except Exception as exc:
+            if (
+                fd_cls in _HLS_WRAPPERS
+                and "m3u8 download detected but ffmpeg could not be found"
+                in str(exc)
+            ):
+                raise RestrictedNetworkError(
+                    "Blocked HLS fallback to external FFmpeg: fallback "
+                    "is disabled by MediaForge's SSRF policy"
+                ) from exc
+            raise

@@ -850,8 +850,45 @@ def _execute_download(
         raise _classify_download_error(exc, url) from exc
 
 
+def _close_nested_streams(
+    value: object,
+    seen: set[int],
+    depth: int = 0,
+) -> None:
+    if depth > 3 or id(value) in seen:
+        return
+    seen.add(id(value))
+    if isinstance(value, Mapping):
+        stream = value.get("dest_stream")
+        close = getattr(stream, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+        children = value.values()
+    elif isinstance(value, (list, tuple)):
+        children = value
+    else:
+        return
+    for child in children:
+        if isinstance(child, (Mapping, list, tuple)):
+            _close_nested_streams(child, seen, depth + 1)
+
+
 def _release_exception_frames(exc: BaseException) -> None:
+    seen_streams: set[int] = set()
     for item in _iter_exception_chain(exc):
+        trace = item.__traceback__
+        while trace is not None:
+            try:
+                values = list(trace.tb_frame.f_locals.values())
+            except Exception:
+                values = []
+            for value in values:
+                if isinstance(value, (Mapping, list, tuple)):
+                    _close_nested_streams(value, seen_streams)
+            trace = trace.tb_next
         if item.__traceback__ is not None:
             try:
                 traceback.clear_frames(item.__traceback__)

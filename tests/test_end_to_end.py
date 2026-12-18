@@ -1216,7 +1216,7 @@ class TestRealProcessingReliability:
         assert error.returncode is None
         assert "timed out after 0.0001 seconds" in str(error)
         assert error.command is not None
-        assert error.command[0].endswith("ffmpeg")
+        assert Path(error.command[0]).stem == "ffmpeg"
         assert isinstance(error.__cause__, subprocess.TimeoutExpired)
         assert video.read_bytes() == video_bytes
         assert audio.read_bytes() == audio_bytes

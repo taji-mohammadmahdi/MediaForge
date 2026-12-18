@@ -6,7 +6,7 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 8 end-to-end verification and reliability coverage implemented.**
+> **Project status: Phase 9 packaging, cross-platform compatibility, and release engineering implemented.**
 > The repository contains an installable package scaffold and nine core
 > areas: domain error management, cross-platform filename handling, media
 > format parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
@@ -17,11 +17,19 @@ integrity validation — all from the terminal.
 > redirected, piped, and dumb-terminal executions remain static and print
 > only the existing summaries.
 >
+> Packaging and release engineering now provide dynamic single-source version
+> metadata, a `mediaforge` console entry point, runtime and optional
+> dependency declarations, source and wheel distribution builds, clean
+> environment installation tests, cross-platform CI configuration, and release
+> preparation documentation. No public package release, version tag, or GitHub
+> Release has been published yet, and no project license has been selected.
+>
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
-> transport. Optional live-network tests are separated from the routine suite
-> and require explicit opt-in. Automated verification is strong evidence for
-> the tested workflows, not a claim of universal production readiness.
+> transport. Optional live-network and packaging-installation tests are
+> separated from the routine suite and require explicit opt-in. Automated
+> verification is strong evidence for the tested workflows, not a claim of
+> universal production readiness.
 
 ## Implemented components
 
@@ -463,12 +471,37 @@ MediaForge does not attempt to bypass DRM or website access controls.
 
 | Component | Purpose |
 | --- | --- |
-| Python 3.11 | Application runtime |
+| Python 3.11+ | Application runtime (3.11 is the reference version) |
 | yt-dlp | Media extraction and downloading |
 | FFmpeg | Stream merging and remuxing |
 | FFprobe | Media inspection and output validation |
 | Rich | Terminal interface and progress display |
+| setuptools, build, twine | Packaging, distribution building, metadata validation |
 | Pytest | Automated testing |
+| GitHub Actions | Cross-platform CI and distribution verification |
+
+## Supported platforms and Python versions
+
+- **Python:** 3.11 or newer (`requires-python = ">=3.11"`). Python 3.11 is the
+  reference and locally verified version. The CI matrix targets Python 3.11,
+  3.12, 3.13, and 3.14.
+- **Operating systems:** macOS, Linux, and Windows are supported targets. The
+  CI workflow is configured for Ubuntu, macOS, and Windows runners. Local
+  development and verification in this repository were performed on macOS;
+  Linux and Windows coverage depends on the configured CI matrix and was not
+  executed locally here.
+- **Package format:** MediaForge is a pure-Python package that builds a
+  platform-independent `py3-none-any` wheel and a source distribution.
+- **External media tools:** FFmpeg and FFprobe are required as separate system
+  executables. They are not bundled in the Python package. FFmpeg performs
+  merging/remuxing; FFprobe is required for download validation and all
+  processing paths, including single-file no-op validation.
+- **Terminal:** live progress requires an interactive, non-dumb stderr
+  terminal. Non-interactive, redirected, piped, `TERM=dumb`, and
+  `TERM=unknown` environments remain supported with static output only.
+- **Network:** `info` and `download` require network access to the media
+  source. Local processing commands work offline once FFmpeg and FFprobe are
+  available.
 
 ## Prerequisites
 
@@ -490,12 +523,50 @@ ffprobe -version
 
 ## Installation
 
-### macOS
+MediaForge is not yet published to PyPI. Install it from a built wheel or
+source distribution, or install a local checkout in editable mode.
+
+### Install from a built distribution
+
+Build the distributions from a checkout (see
+[Building distributions](#building-distributions)), then install the wheel or
+source distribution into a clean virtual environment:
 
 ```bash
-# Install FFmpeg/FFprobe and Python 3.11 with Homebrew
-brew install ffmpeg python@3.11
+python3.11 -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install ./dist/mediaforge-0.1.0-py3-none-any.whl
+# or install the source distribution:
+# python -m pip install ./dist/mediaforge-0.1.0.tar.gz
+```
 
+Install from a local checkout without building an artifact first:
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install .
+```
+
+Verify the installation:
+
+```bash
+mediaforge --version
+mediaforge --help
+python -m mediaforge --version
+python -c "import mediaforge; print(mediaforge.__version__)"
+ffmpeg -version
+ffprobe -version
+```
+
+The installed `mediaforge` command must resolve to the virtual environment's
+console script; `python -m mediaforge` provides the same interface.
+
+### Development installation
+
+```bash
 # Clone the repository
 git clone git@github.com:taji-mohammadmahdi/MediaForge.git
 cd MediaForge
@@ -509,10 +580,16 @@ python -m pip install --upgrade pip
 pip install -e ".[dev]"
 ```
 
+### macOS
+
+```bash
+brew install ffmpeg python@3.11
+```
+
 ### Linux
 
 Use your distribution's package manager to install FFmpeg and Python 3.11, then
-follow the same virtual environment and editable-install steps as macOS. For
+follow the same virtual environment and installation steps as macOS. For
 example, on Debian/Ubuntu:
 
 ```bash
@@ -523,13 +600,71 @@ sudo apt install ffmpeg python3.11 python3.11-venv
 ### Windows
 
 Install FFmpeg (for example with `winget install Gyan.FFmpeg` or Chocolatey) and
-ensure `ffmpeg.exe`/`ffprobe.exe` are on `PATH`. Install Python 3.11 from
-python.org, then create a virtual environment and run the same
-`pip install -e ".[dev]"` command from PowerShell.
+ensure `ffmpeg.exe`/`ffprobe.exe` are on `PATH`. Install Python 3.11+ from
+python.org, then create a virtual environment (activate it with
+`.venv\Scripts\Activate.ps1` in PowerShell) and run the same
+`pip install .` or `pip install -e ".[dev]"` command from PowerShell.
 
-> Only the macOS path has been verified during initial development. Other
-> platform instructions follow standard tooling and should be validated before
-> being treated as supported.
+> Local verification was performed on macOS. Linux and Windows are configured
+> in CI with FFmpeg/FFprobe installation, the full test suite, and distribution
+> checks; see [Supported platforms and Python versions](#supported-platforms-and-python-versions).
+
+## Building distributions
+
+Install the release tooling and build the source and wheel distributions:
+
+```bash
+source .venv/bin/activate
+python -m pip install -e ".[release]"
+python -m build
+python -m twine check dist/*
+```
+
+`python -m build` produces:
+
+- `dist/mediaforge-0.1.0-py3-none-any.whl` — the pure-Python wheel containing
+  the `mediaforge` package and console entry point, excluding tests, caches,
+  virtual environments, and local media.
+- `dist/mediaforge-0.1.0.tar.gz` — the source distribution containing the
+  package sources, tests, README, changelog, requirements, and manifest.
+
+With a fixed `SOURCE_DATE_EPOCH`, the wheel contents are reproducible in the
+tested environment. Build and distribution artifacts live under `dist/` and
+`build/` and are excluded from Git.
+
+Run the packaging installation verification (requires network access to
+install runtime dependencies into clean virtual environments):
+
+```bash
+MEDIAFORGE_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
+```
+
+This builds the distributions in an isolated copy, validates metadata with
+`twine check`, inspects wheel/source-distribution contents, installs both into
+separate clean virtual environments, checks `pip check`, verifies installed
+metadata and the `mediaforge` entry point, checks FFmpeg/FFprobe discovery,
+and exercises installed `info`, `download`, `process merge`, and
+`process remux` commands against local media served over a local HTTP server.
+
+## Continuous integration
+
+The GitHub Actions workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+
+- **Tests matrix:** Ubuntu, macOS, and Windows runners across Python 3.11,
+  3.12, 3.13, and 3.14. Each job installs FFmpeg and FFprobe, installs the
+  package in editable mode with `.[dev]`, and runs the complete deterministic
+  test suite. Windows jobs enable long-path support for filename tests.
+- **Build job:** Ubuntu with Python 3.11 builds the source and wheel
+  distributions with `python -m build`, validates them with
+  `python -m twine check dist/*`, runs the packaging installation tests with
+  `MEDIAFORGE_PACKAGING_TESTS=1`, and uploads `dist/` as a workflow artifact.
+- **Optional network job:** Available on manual `workflow_dispatch` runs with
+  the `run_network_tests` input enabled. It runs
+  `tests/test_network_optional.py` with `MEDIAFORGE_NETWORK_TESTS=1`; routine
+  CI does not depend on third-party websites.
+
+Routine CI does not publish packages, create tags, or create GitHub Releases.
+See [Release preparation](#release-preparation) for the manual release steps.
 
 ## Usage
 
@@ -1074,7 +1209,12 @@ no duration, processing continues and progress is shown without a percentage.
 
 ```
 MediaForge/
+├── .github/
+│   └── workflows/
+│       └── ci.yml
 ├── .gitignore
+├── CHANGELOG.md
+├── MANIFEST.in
 ├── README.md
 ├── pyproject.toml
 ├── requirements.txt
@@ -1111,6 +1251,8 @@ MediaForge/
     ├── test_filenames.py
     ├── test_formats.py
     ├── test_network_optional.py
+    ├── test_packaging.py
+    ├── test_platform_compat.py
     ├── test_progress.py
     ├── test_progress_integration.py
     ├── test_real_progress_integration.py
@@ -1123,6 +1265,12 @@ MediaForge/
   and formatting helpers.
 - `mediaforge.cli._progress` contains the Rich terminal renderer used by the
   CLI command handlers.
+- `pyproject.toml`, `MANIFEST.in`, `CHANGELOG.md`, and
+  `.github/workflows/ci.yml` define packaging, source distribution contents,
+  release notes, and cross-platform CI.
+- `.gitignore` excludes virtual environments, caches, build/distribution
+  artifacts, logs, temporary files, local media, and local credential files
+  without hiding project source, tests, documentation, or workflow files.
 
 ## Verification and reliability
 
@@ -1166,8 +1314,10 @@ MEDIAFORGE_NETWORK_TESTS=1 pytest tests/test_network_optional.py
 Known verification limits:
 
 - Real FFmpeg/FFprobe and CLI process verification has been exercised on macOS;
-  other platforms rely on portable Python/Rich/FFmpeg behavior and were not
-  executed here.
+  Linux and Windows are configured in CI and rely on portable
+  Python/Rich/FFmpeg behavior. They were not executed locally in this
+  environment. Windows long-path and symbolic-link behavior in particular is
+  handled by the CI setup and has not been reproduced locally.
 - Disk-space, filesystem-permission, HTTP/network-classification, and
   progress-rendering failure cases are covered deterministically with
   simulated errors or fake subprocesses; they were not all induced on real
@@ -1177,13 +1327,68 @@ Known verification limits:
   signal delivery to an interactive terminal.
 - Live optional tests depend on the availability and behavior of a third-party
   public sample URL and may need a URL override over time.
+- Packaging installation tests build distributions and install runtime
+  dependencies into clean virtual environments, so they require network access
+  to the package index and the `.[dev,release]` tooling. They are skipped in
+  the routine offline suite unless `MEDIAFORGE_PACKAGING_TESTS=1` is set.
+- The project has no selected license yet; package metadata therefore does not
+  declare one. This is a release prerequisite, not a completed legal decision.
+
+## Release preparation
+
+MediaForge is prepared for a versioned release but has not been published.
+Complete these manual steps before publishing a tag, GitHub Release, or package
+to PyPI:
+
+1. Select and add a project license, update the License section and package
+   metadata as required, and confirm the repository's license visibility.
+2. Update the single-source version in `src/mediaforge/__init__.py` (the build
+   backend reads it dynamically) and finalize the corresponding
+   `CHANGELOG.md` section. Keep `requirements.txt` in sync with the runtime
+   dependencies in `pyproject.toml`.
+3. Run the full deterministic test suite, the opt-in live-network tests if
+   network verification is desired, and the packaging installation tests:
+   ```bash
+   pytest -q
+   MEDIAFORGE_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
+   MEDIAFORGE_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
+   ```
+4. Build distributions and validate metadata:
+   ```bash
+   pip install -e ".[dev,release]"
+   python -m build
+   python -m twine check dist/*
+   ```
+5. Verify the built wheel and source distribution in clean virtual environments
+   (the packaging tests do this automatically), inspect `dist/` contents, and
+   confirm no local environments, caches, media, secrets, or build artifacts
+   are staged for release.
+6. Only after approval, create a version tag, publish a GitHub Release, and
+   upload distributions to the intended package registry. No tag, release, or
+   PyPI publication is created by the current repository or CI workflow.
+
+Unresolved release prerequisites:
+
+- Project license selection and any legal/author metadata decisions.
+- Final decision on the first public version and whether `Development Status`
+  should remain `Pre-Alpha`.
+- Optional live-network verification against the intended release environment
+  if external-service behavior differs from the public sample used in tests.
 
 ## Development
 
 ```bash
 source .venv/bin/activate
-pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 pytest
+```
+
+Release tooling for building and metadata validation:
+
+```bash
+python -m pip install -e ".[dev,release]"
+python -m build
+python -m twine check dist/*
 ```
 
 The test suite includes deterministic mocked CLI, download, FFmpeg, and
@@ -1200,13 +1405,21 @@ callback isolation, subprocess timeout and cleanup, and real FFmpeg progress
 callbacks through the library and CLI handlers. The deterministic end-to-end
 suite adds real local-media CLI/library lifecycles, failure/cleanup paths,
 collision handling, stream preservation, and timeout verification with a
-deterministic fake yt-dlp transport. These tests do not require external
-websites or network access; real-media integration tests skip cleanly when
-FFmpeg, FFprobe, or required encoders are unavailable. Optional live-network
-tests are skipped unless `MEDIAFORGE_NETWORK_TESTS=1` is set as described
-above.
+deterministic fake yt-dlp transport. Platform compatibility tests cover
+Windows error-code mapping and paths containing spaces/Unicode. Packaging
+tests verify `pyproject.toml`, dependency declarations, entry-point and
+version consistency, `.gitignore` hygiene, CI workflow structure, distribution
+builds/contents, clean-environment wheel/sdist installation, and installed CLI
+execution. These routine tests do not require external websites or network
+access; real-media integration tests skip cleanly when FFmpeg, FFprobe, or
+required encoders are unavailable. Optional live-network tests are skipped
+unless `MEDIAFORGE_NETWORK_TESTS=1` is set, and packaging installation tests
+are skipped unless `MEDIAFORGE_PACKAGING_TESTS=1` is set and the build/twine
+tooling is available.
 
 ## License
 
 No license has been selected yet. Until a license is added to this repository,
-all rights are reserved by the author.
+all rights are reserved by the author. Package metadata intentionally does not
+declare a license; selecting and adding one is an unresolved release
+prerequisite before any public release.

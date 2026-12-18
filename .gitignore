@@ -16,6 +16,7 @@ dist/
 *.egg
 .eggs/
 pip-wheel-metadata/
+*.whl
 
 # Test and coverage artifacts
 .pytest_cache/
@@ -30,10 +31,26 @@ htmlcov/
 .ruff_cache/
 .pyright/
 
-# MediaForge download output (default download directory)
+# MediaForge download output and generated local test media
 downloads/
 *.part
 *.ytdl
+*.mp4
+*.mkv
+*.m4a
+*.webm
+*.mov
+*.aac
+*.mp3
+*.wav
+*.flac
+*.ogg
+
+# Local logs and temporary files
+*.log
+*.tmp
+*.temp
+tmp/
 
 # Editor and OS files
 .DS_Store
@@ -42,6 +59,13 @@ downloads/
 *.swp
 *~
 
-# Environment / secrets
+# Environment, secrets, and local credentials
 .env
 .env.*
+*.pem
+*.key
+*.p12
+secrets/
+.secrets/
+credentials*.json
+service-account*.json

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediaforge"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A cross-platform Python CLI media downloader powered by yt-dlp, FFmpeg, and Rich."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -18,6 +18,9 @@ classifiers = [
     "Intended Audience :: End Users/Desktop",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Multimedia :: Video",
     "Topic :: Multimedia :: Sound/Audio",
@@ -30,13 +33,28 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "build>=1.0.0",
+]
+release = [
+    "build>=1.0.0",
+    "twine>=5.0.0",
 ]
 
 [project.scripts]
 mediaforge = "mediaforge.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/taji-mohammadmahdi/MediaForge"
+Repository = "https://github.com/taji-mohammadmahdi/MediaForge"
+Issues = "https://github.com/taji-mohammadmahdi/MediaForge/issues"
+Changelog = "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = {attr = "mediaforge.__version__"}
+
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["mediaforge*"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

@@ -619,7 +619,7 @@ class TestRealFFmpegIntegration:
         assert error.returncode not in (None, 0)
         assert error.stderr
         assert error.command is not None
-        assert error.command[0].endswith("ffmpeg")
+        assert Path(error.command[0]).stem == "ffmpeg"
         assert video.read_bytes() == b"not a media file"
         assert audio.exists()
         assert output_dir.exists()
@@ -744,7 +744,7 @@ class TestRealFFmpegIntegration:
         assert error.returncode not in (None, 0)
         assert error.stderr
         assert error.command is not None
-        assert error.command[0].endswith("ffprobe")
+        assert Path(error.command[0]).stem == "ffprobe"
 
         with pytest.raises(OutputValidationError, match="empty"):
             validate_media(empty)

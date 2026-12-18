@@ -761,7 +761,7 @@ class TestFFmpegProgressCallback:
         assert finished.percentage == 100.0
 
         command, kwargs = fake_ffmpeg.calls[0]
-        assert command[0] == str(FAKE_FFMPEG.resolve())
+        assert command[0] == str(FAKE_FFMPEG)
         progress_index = command.index("-progress")
         assert command[progress_index + 1] == "pipe:1"
         assert "-c" in command

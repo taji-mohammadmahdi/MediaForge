@@ -1431,7 +1431,10 @@ class TestFFmpegExecutionErrors:
         ) -> Any:
             temp_path = Path(command[-1])
             temp_path.unlink()
-            temp_path.symlink_to(outside)
+            try:
+                temp_path.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pytest.skip("Symbolic links are not supported")
             return subprocess.CompletedProcess(
                 command, 0, stdout="", stderr=""
             )

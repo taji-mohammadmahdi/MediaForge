@@ -262,7 +262,10 @@ class TestUniquePath:
 
     def test_treats_broken_symlink_as_taken(self, tmp_path: Path) -> None:
         desired = tmp_path / "link.mp4"
-        desired.symlink_to(tmp_path / "missing.mp4")
+        try:
+            desired.symlink_to(tmp_path / "missing.mp4")
+        except (OSError, NotImplementedError):
+            pytest.skip("Symbolic links are not supported")
 
         assert unique_path(desired) == tmp_path / "link (1).mp4"
 

@@ -1390,19 +1390,26 @@ MediaForge/
 │       └── ci.yml
 ├── .gitignore
 ├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── LICENSE
 ├── MANIFEST.in
 ├── README.md
+├── SECURITY.md
 ├── pyproject.toml
 ├── requirements.txt
 ├── src/
 │   └── mediaforge/
 │       ├── __init__.py
 │       ├── __main__.py
+│       ├── _diagnostics.py
+│       ├── _fsutil.py
 │       ├── _network.py
 │       ├── _redact.py
+│       ├── _subprocess.py
 │       ├── cli/
 │       │   ├── __init__.py
 │       │   ├── _common.py
+│       │   ├── _output.py
 │       │   ├── _progress.py
 │       │   ├── download.py
 │       │   ├── info.py
@@ -1418,10 +1425,12 @@ MediaForge/
 └── tests/
     ├── __init__.py
     ├── test_cli.py
+    ├── test_cli_encoding.py
     ├── test_cli_integration.py
     ├── test_cli_progress.py
     ├── test_credential_redaction.py
     ├── test_downloader.py
+    ├── test_edge_case_hardening.py
     ├── test_end_to_end.py
     ├── test_errors.py
     ├── test_extraction.py
@@ -1437,6 +1446,7 @@ MediaForge/
     ├── test_real_progress_integration.py
     ├── test_ssrf.py
     ├── test_ssrf_audit.py
+    ├── test_subprocess_stderr.py
     ├── test_terminal_progress.py
     ├── test_validation.py
     └── test_validation_metadata.py
@@ -1560,6 +1570,9 @@ Unresolved release prerequisites:
   if external-service behavior differs from the public sample used in tests.
 
 ## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and pull-request
+guidance and [SECURITY.md](SECURITY.md) for security reporting expectations.
 
 ```bash
 source .venv/bin/activate

@@ -9,7 +9,6 @@ runtime dependencies from the package index:
 
 from __future__ import annotations
 
-import functools
 import http.server
 import importlib
 import importlib.metadata
@@ -22,6 +21,7 @@ import sys
 import tarfile
 import threading
 import tomllib
+import urllib.parse
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +44,11 @@ PACKAGING_TESTS_ENABLED = (
 EXPECTED_PACKAGE_MODULES = (
     "src/mediaforge/__init__.py",
     "src/mediaforge/__main__.py",
+    "src/mediaforge/_diagnostics.py",
+    "src/mediaforge/_fsutil.py",
+    "src/mediaforge/_network.py",
+    "src/mediaforge/_redact.py",
+    "src/mediaforge/_subprocess.py",
     "src/mediaforge/downloader.py",
     "src/mediaforge/errors.py",
     "src/mediaforge/extraction.py",
@@ -54,6 +59,7 @@ EXPECTED_PACKAGE_MODULES = (
     "src/mediaforge/validation.py",
     "src/mediaforge/cli/__init__.py",
     "src/mediaforge/cli/_common.py",
+    "src/mediaforge/cli/_output.py",
     "src/mediaforge/cli/_progress.py",
     "src/mediaforge/cli/download.py",
     "src/mediaforge/cli/info.py",
@@ -63,8 +69,14 @@ EXPECTED_PACKAGE_MODULES = (
 METADATA_CHECK_SCRIPT = """
 import importlib.metadata as md
 import mediaforge
+import mediaforge._diagnostics
+import mediaforge._fsutil
+import mediaforge._network
+import mediaforge._redact
+import mediaforge._subprocess
 import mediaforge.cli
 import mediaforge.cli._common
+import mediaforge.cli._output
 import mediaforge.cli._progress
 import mediaforge.cli.download
 import mediaforge.cli.info
@@ -202,28 +214,28 @@ class TestPackagingConfiguration:
     def test_package_modules_exist_and_import_cleanly(self) -> None:
         for relative in EXPECTED_PACKAGE_MODULES:
             assert (ROOT / relative).is_file(), relative
-        importable = [
-            "mediaforge",
-            "mediaforge.cli",
-            "mediaforge.cli._common",
-            "mediaforge.cli._progress",
-            "mediaforge.cli.download",
-            "mediaforge.cli.info",
-            "mediaforge.cli.process",
-            "mediaforge.downloader",
-            "mediaforge.errors",
-            "mediaforge.extraction",
-            "mediaforge.ffmpeg",
-            "mediaforge.filenames",
-            "mediaforge.formats",
-            "mediaforge.progress",
-            "mediaforge.validation",
-        ]
+        importable: list[str] = []
+        for relative in EXPECTED_PACKAGE_MODULES:
+            module_name = (
+                relative[len("src/") : -len(".py")].replace("/", ".")
+            )
+            if module_name.endswith(".__init__"):
+                module_name = module_name[: -len(".__init__")]
+            importable.append(module_name)
         for name in importable:
             module = importlib.import_module(name)
             assert module.__name__ == name
         for relative in EXPECTED_PACKAGE_MODULES:
             assert relative.startswith("src/mediaforge/")
+
+    def test_expected_package_modules_match_source_tree(self) -> None:
+        source_root = ROOT / "src" / "mediaforge"
+        actual = {
+            path.relative_to(ROOT).as_posix()
+            for path in source_root.rglob("*.py")
+            if "__pycache__" not in path.parts
+        }
+        assert actual == set(EXPECTED_PACKAGE_MODULES)
 
     def test_gitignore_covers_local_artifacts_without_hiding_sources(self) -> None:
         lines = {
@@ -694,24 +706,84 @@ def packaging_media(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace
 
 
 @pytest.fixture(scope="module")
-def local_media_url(
+def local_media_source(
     packaging_media: SimpleNamespace,
     tmp_path_factory: pytest.TempPathFactory,
-) -> str:
+) -> SimpleNamespace:
     public_dir = tmp_path_factory.mktemp("mediaforge-public-media")
-    shutil.copy2(packaging_media.muxed, public_dir / "sample.mp4")
+    media_path = public_dir / "sample.mp4"
+    shutil.copy2(packaging_media.muxed, media_path)
 
-    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    class QuietProxyHandler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    handler = functools.partial(QuietHandler, directory=str(public_dir))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        def _serve(self, send_body: bool) -> None:
+            path = urllib.parse.urlsplit(self.path).path
+            if path != "/sample.mp4":
+                self.send_error(404)
+                return
+            data = media_path.read_bytes()
+            start = 0
+            end = len(data) - 1
+            status = 200
+            range_header = self.headers.get("Range")
+            if range_header and range_header.startswith("bytes="):
+                try:
+                    spec = range_header[len("bytes=") :].split(",", 1)[0]
+                    start_text, separator, end_text = spec.partition("-")
+                    if not separator:
+                        raise ValueError
+                    if start_text:
+                        start = int(start_text)
+                        end = int(end_text) if end_text else len(data) - 1
+                    elif end_text:
+                        start = max(len(data) - int(end_text), 0)
+                    else:
+                        raise ValueError
+                except ValueError:
+                    self.send_error(416)
+                    return
+                if start < 0 or start > end or start >= len(data):
+                    self.send_response(416)
+                    self.send_header(
+                        "Content-Range", f"bytes */{len(data)}"
+                    )
+                    self.end_headers()
+                    return
+                end = min(end, len(data) - 1)
+                status = 206
+            payload = data[start : end + 1]
+            self.send_response(status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(payload)))
+            if status == 206:
+                self.send_header(
+                    "Content-Range",
+                    f"bytes {start}-{end}/{len(data)}",
+                )
+            self.end_headers()
+            if send_body:
+                self.wfile.write(payload)
+
+        def do_GET(self) -> None:
+            self._serve(True)
+
+        def do_HEAD(self) -> None:
+            self._serve(False)
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), QuietProxyHandler
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         port = server.server_address[1]
-        yield f"http://127.0.0.1:{port}/sample.mp4"
+        yield SimpleNamespace(
+            url="http://example.com/sample.mp4",
+            proxy=f"http://127.0.0.1:{port}",
+        )
     finally:
         server.shutdown()
         server.server_close()
@@ -784,6 +856,11 @@ class TestDistributionBuildAndInstall:
         version = mediaforge.__version__
         with zipfile.ZipFile(built_distributions.wheel) as archive:
             names = archive.namelist()
+            expected_modules = {
+                relative[len("src/") :]
+                for relative in EXPECTED_PACKAGE_MODULES
+            }
+            assert expected_modules <= set(names)
             assert "mediaforge/__init__.py" in names
             assert "mediaforge/__main__.py" in names
             assert "mediaforge/cli/download.py" in names
@@ -832,9 +909,13 @@ class TestDistributionBuildAndInstall:
         assert f"{prefix}/pyproject.toml" in names
         assert f"{prefix}/README.md" in names
         assert f"{prefix}/CHANGELOG.md" in names
+        assert f"{prefix}/CONTRIBUTING.md" in names
+        assert f"{prefix}/SECURITY.md" in names
+        assert f"{prefix}/LICENSE" in names
         assert f"{prefix}/requirements.txt" in names
         assert f"{prefix}/MANIFEST.in" in names
-        assert f"{prefix}/src/mediaforge/__init__.py" in names
+        for relative in EXPECTED_PACKAGE_MODULES:
+            assert f"{prefix}/{relative}" in names
         assert f"{prefix}/src/mediaforge/cli/download.py" in names
         assert f"{prefix}/tests/test_cli.py" in names
         assert f"{prefix}/tests/test_packaging.py" in names
@@ -942,13 +1023,18 @@ class TestDistributionBuildAndInstall:
     def test_installed_cli_info_and_download_local_http(
         self,
         installed_wheel_env: SimpleNamespace,
-        local_media_url: str,
+        local_media_source: SimpleNamespace,
         tmp_path: Path,
     ) -> None:
         environment = installed_wheel_env
         info_result = run_installed_cli(
             environment,
-            ["info", local_media_url],
+            [
+                "info",
+                local_media_source.url,
+                "--proxy",
+                local_media_source.proxy,
+            ],
             cwd=tmp_path,
         )
         assert info_result.returncode == 0, info_result.stderr
@@ -961,7 +1047,9 @@ class TestDistributionBuildAndInstall:
             environment,
             [
                 "download",
-                local_media_url,
+                local_media_source.url,
+                "--proxy",
+                local_media_source.proxy,
                 "--filename",
                 "Downloaded",
                 "--output",

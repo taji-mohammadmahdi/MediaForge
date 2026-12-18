@@ -325,8 +325,9 @@ parsers, and formatting helpers without writing output or depending on Rich.
   memory. Diagnostics keep a head/tail slice with an explicit truncation
   marker when they exceed 64 KiB, and stdout JSON larger than 8 MiB raises
   `InvalidMediaFormatError` instead of being retained without limit. Retained
-  stderr diagnostics are redacted before truncation; FFprobe JSON stdout
-  remains unmodified for parsing.
+  stderr diagnostics are redacted, including URL credentials that span the
+  head/tail retention boundary; FFprobe JSON stdout remains unmodified for
+  parsing.
 
 ### FFmpeg media processing (`mediaforge.ffmpeg`)
 
@@ -423,7 +424,8 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - FFmpeg stdout and stderr are drained concurrently through bounded buffers
   so verbose output cannot exhaust memory or block the child process. Retained
   stdout/stderr diagnostics are capped at 64 KiB (head and tail around an
-  explicit truncation marker), and per-line progress parsing caps individual
+  explicit truncation marker) and redacted, including URL credentials that
+  span the retention boundary; per-line progress parsing caps individual
   stdout lines at 64 KiB.
 - MediaForge constrains local FFmpeg and FFprobe inputs with
   `-protocol_whitelist file,crypto,data` before each input, so local
@@ -1389,11 +1391,20 @@ MediaForge/
 │   └── workflows/
 │       └── ci.yml
 ├── .gitignore
+├── B1_CLI_ENCODING_FIX_REPORT.md
+├── B2_OUTPUT_PERMISSION_FIX_REPORT.md
+├── B3_B6_EDGE_CASES_FIX_REPORT.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
+├── D1_CONCURRENCY_FIX_REPORT.md
+├── D2_SUBPROCESS_STDERR_HARDENING_REPORT.md
 ├── LICENSE
 ├── MANIFEST.in
 ├── README.md
+├── S1_FFMPEG_TEMP_OUTPUT_SECURITY_REPORT.md
+├── S2_SECURITY_AUDIT_HARDENING_REPORT.md
+├── S2_SSRF_PROTECTION_REPORT.md
+├── S3_CREDENTIAL_REDACTION_REPORT.md
 ├── SECURITY.md
 ├── pyproject.toml
 ├── requirements.txt
@@ -1424,6 +1435,7 @@ MediaForge/
 │       └── validation.py
 └── tests/
     ├── __init__.py
+    ├── _integration_helpers.py
     ├── test_cli.py
     ├── test_cli_encoding.py
     ├── test_cli_integration.py

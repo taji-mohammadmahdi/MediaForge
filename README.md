@@ -6,7 +6,7 @@ mediaforge-cli is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: current release v1.0.2 — complete `mediaforge-cli` namespace migration.**
+> **Project status: current release v1.0.3 — HLS container correction and `mediaforge-cli` namespace migration.**
 > mediaforge-cli is a portfolio-quality cross-platform Python CLI media
 > downloader. The repository contains an installable package and implemented
 > core areas: domain error management, cross-platform filename handling,
@@ -205,8 +205,14 @@ component:
   overwritten. Formats whose extension is unknown use yt-dlp's actual extension
   instead of being given a fabricated one.
 - Every download is invoked with the exact selected format ID, with playlist
-  handling, metadata sidecars, thumbnails, and post-download fixups disabled.
-  Downloads can be resumed where yt-dlp supports it.
+  handling, metadata sidecars, thumbnails, and yt-dlp post-download fixups
+  disabled. Native HLS formats reported with an `mp4`/`m4a` extension can
+  contain MPEG-TS segments; after download, MediaForge performs its own
+  lossless local stream-copy correction through the FFmpeg processing path,
+  using explicit local protocol whitelisting and the configured executables,
+  before validation and publication. If correction is not needed because the
+  downloaded container is already valid, the file proceeds to validation
+  unchanged. Downloads can be resumed where yt-dlp supports it.
 - Each output is verified to be a non-empty regular file inside the destination
   directory, with no remaining partial-download sidecars and with metadata
   identifying the selected format. It is then inspected with FFprobe and must
@@ -633,9 +639,12 @@ mediaforge-cli does not attempt to bypass DRM or website access controls.
 - **Python 3.11 or newer** (3.11 is the reference version).
 - **FFmpeg** and **FFprobe** available on `PATH`, or supplied with
   `ffmpeg_executable` and `ffprobe_executable` in the library (or `--ffmpeg`
-  and `--ffprobe` in the CLI), for merging/remuxing and output validation.
+  and `--ffprobe` in the CLI), for merging/remuxing, HLS container
+  correction, and output validation.
   FFprobe is required by downloads and all processing paths, including
-  single-file no-op results; FFmpeg is not needed for a no-op result.
+  single-file no-op results; FFmpeg is required for HLS container correction
+  and processing operations, but is not needed for an already-valid single-file
+  no-op result.
 - A working network connection for media information (`info`) and downloads.
 
 Verify your tools:
@@ -651,8 +660,8 @@ ffprobe -version
 mediaforge-cli is distributed through
 [GitHub Releases](https://github.com/taji-mohammadmahdi/mediaforge-cli/releases)
 and [PyPI](https://pypi.org/project/mediaforge-cli/). This repository contains
-the v1.0.2 namespace-migration release; historical versions v1.0.1 and v1.0.0
-remain available and unchanged.
+the v1.0.3 release, following the v1.0.2 namespace-migration release;
+historical versions v1.0.0, v1.0.1, and v1.0.2 remain available and unchanged.
 
 The canonical identity is consistent everywhere:
 
@@ -678,12 +687,14 @@ python -m pip install --upgrade pip
 python -m pip install mediaforge-cli
 ```
 
-To install the v1.0.2 namespace-migration release explicitly:
+To install the v1.0.3 release explicitly:
 
 ```bash
-python -m pip install "mediaforge-cli==1.0.2"
+python -m pip install "mediaforge-cli==1.0.3"
 ```
 
+The v1.0.2 namespace-migration release remains available as
+`mediaforge-cli==1.0.2` and uses the same canonical Python/CLI identity.
 Historical version 1.0.1 remains available on PyPI as `mediaforge-cli` and uses
 the legacy `mediaforge` import package and console command; version 1.0.0 remains
 available as a GitHub Release with the legacy namespace.
@@ -698,9 +709,9 @@ then install the wheel or source distribution into a clean virtual environment:
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge_cli-1.0.2-py3-none-any.whl
+python -m pip install ./dist/mediaforge_cli-1.0.3-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge_cli-1.0.2.tar.gz
+# python -m pip install ./dist/mediaforge_cli-1.0.3.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -833,10 +844,10 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge_cli-1.0.2-py3-none-any.whl` — the pure-Python wheel
+- `dist/mediaforge_cli-1.0.3-py3-none-any.whl` — the pure-Python wheel
   containing the `mediaforge_cli` import package and `mediaforge-cli` console
   entry point, excluding tests, caches, virtual environments, and local media.
-- `dist/mediaforge_cli-1.0.2.tar.gz` — the source distribution containing the
+- `dist/mediaforge_cli-1.0.3.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 The distribution metadata name is `mediaforge-cli`; archive filenames use the
@@ -905,9 +916,10 @@ After installation, run the CLI from the activated virtual environment as
 CLI requirements:
 
 - `mediaforge-cli info` uses yt-dlp metadata extraction and network access only.
-- `mediaforge-cli download` requires FFprobe. It additionally requires FFmpeg when
-  separate video/audio streams are merged or when `--container` requests a
-  remux. Use `--ffprobe` and `--ffmpeg` to supply explicit executable paths.
+- `mediaforge-cli download` requires FFprobe. FFmpeg is also required for
+  native HLS MPEG-TS container correction, separate video/audio stream
+  merging, and requested remuxes. Use `--ffprobe` and `--ffmpeg` to supply
+  explicit executable paths for validation, HLS correction, and processing.
 - `mediaforge-cli process merge` and `mediaforge-cli process remux` require both
   FFmpeg and FFprobe.
 
@@ -991,17 +1003,21 @@ Options:
   remuxed. For merged output, MP4 is used only when the selected codecs are
   MP4-compatible and MKV otherwise when `--container` is omitted. Ignored
   with `--no-process`.
-- `--no-process` — skip post-download merging and processing and leave the
-  verified downloaded files as they are. For separate video/audio streams a
+- `--no-process` — skip optional post-download merging/processing and leave
+  the verified downloaded files as they are. Required native HLS MPEG-TS
+  container correction still runs during download so the verified file's
+  actual container matches its extension. For separate video/audio streams a
   note explains that they were not merged. `--container` and
   `--remove-sources` are ignored with this flag.
 - `--remove-sources` — remove original downloaded files only after a new
   processed output has been validated and published. Validation-only no-op
   results and `--no-process` keep the original downloads.
-- `--ffmpeg PATH` — FFmpeg executable name or path used for processing.
-  Defaults to searching `PATH`.
+- `--ffmpeg PATH` — FFmpeg executable name or path used for optional
+  processing and native HLS container correction. Defaults to searching
+  `PATH`.
 - `--ffprobe PATH` — FFprobe executable name or path used for download
-  validation and processing. Defaults to searching `PATH`.
+  validation, HLS container checks, and processing. Defaults to searching
+  `PATH`.
 - `--process-timeout SECONDS` — positive finite timeout in seconds for FFmpeg
   and FFprobe processing operations.
 
@@ -1387,8 +1403,15 @@ to validation; the CLI exposes them as `--process-timeout` for `download`
 and `--timeout` for `process` commands.
 
 Downloads require FFprobe and verify each output before returning success.
-FFmpeg processing requires both tools. Single-file no-op processing does not
-invoke FFmpeg, but it still validates the existing file with FFprobe. When a
+FFmpeg processing requires both tools. Native HLS downloads whose MPEG-TS
+segments need normalization into the selected `mp4`/`m4a` container also use
+MediaForge's lossless local FFmpeg remux with explicit local protocol
+whitelisting and the configured `ffmpeg`/`ffprobe` executables; if that
+correction cannot run, validation still fails closed on a container mismatch.
+Single-file no-op processing does not invoke FFmpeg, but it still validates
+the existing file with FFprobe. `--no-process` skips optional MediaForge
+merging/processing but does not disable required HLS container correction.
+When a
 processing progress callback is supplied, FFprobe is also used for a
 best-effort duration probe before FFmpeg starts; if that probe fails or reports
 no duration, processing continues and progress is shown without a percentage.
@@ -1656,7 +1679,8 @@ Known verification limits:
 
 The existing PyPI project is
 [mediaforge-cli](https://pypi.org/project/mediaforge-cli/) and remains the
-same project for versions 1.0.1 and 1.0.2. Version 1.0.2 is the complete
+same project for versions 1.0.1, 1.0.2, and 1.0.3. Version 1.0.3 adds native
+HLS MPEG-TS container correction; version 1.0.2 was the complete
 namespace-migration release; versions 1.0.0 and 1.0.1 remain unchanged. The
 GitHub repository was renamed from `MediaForge` to `mediaforge-cli`, preserving
 history, issues, pull requests, Actions, Releases, tags, default branch, and
@@ -1718,24 +1742,24 @@ tags. Verify or change that environment in the repository's
 1. Confirm the `main` commit is green in the routine CI workflow.
 2. Confirm the PyPI Trusted Publisher uses repository `mediaforge-cli`,
    workflow `publish.yml`, and environment `pypi`.
-3. Create an annotated `v1.0.2` tag on the verified commit and push only that
-   tag (do not modify `v1.0.0` or `v1.0.1`).
+3. Create an annotated `v1.0.3` tag on the verified commit and push only that
+   tag (do not modify `v1.0.0`, `v1.0.1`, or `v1.0.2`).
 4. The `publish.yml` workflow builds and verifies the distributions; approve
    the `pypi` environment deployment when prompted.
 5. Verify the PyPI project page and run
-   `python -m pip install mediaforge-cli` in a clean virtual environment, then
-   verify `mediaforge-cli --version`, `mediaforge-cli --help`, and
-   `import mediaforge_cli`.
-6. Confirm the existing `v1.0.0` and `v1.0.1` tags and GitHub Releases are
-   unchanged.
+   `python -m pip install mediaforge-cli==1.0.3` in a clean virtual
+   environment, then verify `mediaforge-cli --version`, `mediaforge-cli --help`,
+   and `import mediaforge_cli`.
+6. Confirm the existing `v1.0.0`, `v1.0.1`, and `v1.0.2` tags and GitHub
+   Releases are unchanged.
 
 ## Release preparation
 
-mediaforge-cli v1.0.2 is the complete namespace-migration release. Version
-1.0.0 was the first stable release, and version 1.0.1 was the first PyPI
-release under the distribution name `mediaforge-cli`; both historical releases
-and their tags remain unchanged. Publishing is performed by the tag-triggered
-Trusted Publishing workflow.
+mediaforge-cli v1.0.3 adds native HLS container correction following the
+complete namespace-migration release v1.0.2. Version 1.0.0 was the first stable
+release, and version 1.0.1 was the first PyPI release under the distribution
+name `mediaforge-cli`; historical releases and their tags remain unchanged.
+Publishing is performed by the tag-triggered Trusted Publishing workflow.
 See [Publishing to PyPI](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#publishing-to-pypi).
 
 Release checklist:
@@ -1774,7 +1798,7 @@ Release checklist:
    environment deployment, and verify the PyPI project page. Do not reuse the
    historical `v1.0.0` or `v1.0.1` tags for a new publication.
 
-The v1.0.0, v1.0.1, and v1.0.2 releases use the stable
+The v1.0.0, v1.0.1, v1.0.2, and v1.0.3 releases use the stable
 `Development Status :: 5 - Production/Stable` classifier. Routine CI does not
 publish packages, create tags, or create GitHub Releases.
 

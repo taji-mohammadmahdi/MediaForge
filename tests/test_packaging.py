@@ -98,7 +98,7 @@ assert meta["Name"] == "mediaforge-cli", meta["Name"]
 assert mediaforge_cli.__version__ == meta["Version"], (
     mediaforge_cli.__version__, meta["Version"]
 )
-assert mediaforge_cli.__version__ == "1.0.2", mediaforge_cli.__version__
+assert mediaforge_cli.__version__ == "1.0.3", mediaforge_cli.__version__
 assert importlib.util.find_spec("mediaforge_cli") is not None
 assert importlib.util.find_spec("mediaforge") is None
 requirements = md.requires("mediaforge-cli") or []
@@ -230,7 +230,7 @@ class TestPackagingConfiguration:
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        assert mediaforge_cli.__version__ == "1.0.2"
+        assert mediaforge_cli.__version__ == "1.0.3"
         assert (
             importlib.metadata.version("mediaforge-cli")
             == mediaforge_cli.__version__
@@ -497,7 +497,7 @@ class TestPackagingConfiguration:
             "import mediaforge_cli",
             "python -m pip install mediaforge-cli",
             "python -m pip uninstall mediaforge-cli",
-            "mediaforge-cli==1.0.2",
+            "mediaforge-cli==1.0.3",
             "| Repository name | `mediaforge-cli` |",
             "https://github.com/taji-mohammadmahdi/mediaforge-cli",
             "https://pypi.org/project/mediaforge-cli/",

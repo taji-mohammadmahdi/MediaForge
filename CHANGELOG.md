@@ -4,6 +4,38 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.3] - 2026-12-21
+
+### Fixed
+
+- Corrected native HLS downloads whose MPEG-TS segments were validated
+  against the selected format's `mp4`/`m4a` container before publication.
+  MediaForge now performs a lossless, stream-copy container correction in its
+  own FFmpeg processing path after download and before validation/publication.
+- Added container correction for both HLS MP4 and technically valid HLS M4A
+  outputs, including AAC bitstream handling when needed.
+
+### Security
+
+- Kept yt-dlp post-download fixups disabled and moved HLS MPEG-TS container
+  correction to MediaForge's local FFmpeg path with explicit
+  `-protocol_whitelist file,crypto,data` restrictions and structured
+  FFprobe validation.
+- Added local protocol-whitelist and embedded-resource regression coverage.
+- Honored configured `--ffmpeg`, `--ffprobe`, `ffmpeg_executable`, and
+  `ffprobe_executable` paths for HLS container correction and related
+  validation.
+
+### Changed
+
+- Clarified that `--no-process` skips optional MediaForge post-download
+  merging/processing while required HLS container correction still runs
+  during download.
+- Added deterministic local fixtures for HLS MP4/M4A, missing/failing
+  FFmpeg, unexpected output containers, non-HLS downloads, and executable
+  forwarding.
+- Updated the package version to `1.0.3`.
+
 ## [1.0.2] - 2026-12-20
 
 ### Changed

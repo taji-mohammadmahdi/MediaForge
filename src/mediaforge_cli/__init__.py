@@ -5,6 +5,6 @@ lossless FFmpeg processing, FFprobe validation, and a Rich CLI. See the project
 README for usage, security boundaries, and current release status.
 """
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 __all__ = ["__version__"]

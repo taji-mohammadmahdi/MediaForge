@@ -10,16 +10,16 @@ from typing import Any
 
 import pytest
 
-from mediaforge import validation as validation_module
-from mediaforge.errors import (
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli.errors import (
     FFmpegExecutionError,
     InvalidMediaFormatError,
     MediaForgeError,
     MediaNotFoundError,
     OutputValidationError,
 )
-from mediaforge.extraction import MediaMetadata as ExtractionMediaMetadata
-from mediaforge.validation import (
+from mediaforge_cli.extraction import MediaMetadata as ExtractionMediaMetadata
+from mediaforge_cli.validation import (
     DEFAULT_DURATION_TOLERANCE,
     MediaInspection,
     MediaMetadata,

@@ -1,4 +1,4 @@
-"""Cross-platform filename sanitization and path helpers for MediaForge.
+"""Cross-platform filename sanitization and path helpers for mediaforge-cli.
 
 The functions in this module keep generated names to a single, safe path
 component: illegal characters for common filesystems are replaced, control
@@ -14,7 +14,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from mediaforge.errors import FilenameError
+from mediaforge_cli.errors import FilenameError
 
 __all__ = [
     "DEFAULT_FILENAME_STEM",

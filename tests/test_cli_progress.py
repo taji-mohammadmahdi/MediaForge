@@ -12,16 +12,16 @@ import pytest
 from rich.console import Console
 
 from ._integration_helpers import plain
-from mediaforge.cli import build_parser
-from mediaforge.cli import download as download_command
-from mediaforge.cli import info as info_command
-from mediaforge.cli import process as process_command
-from mediaforge.downloader import DownloadedFile, DownloadResult
-from mediaforge.errors import DownloadError
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.ffmpeg import ProcessedMedia
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.progress import DownloadProgress, ProcessingProgress
+from mediaforge_cli.cli import build_parser
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.cli import info as info_command
+from mediaforge_cli.cli import process as process_command
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult
+from mediaforge_cli.errors import DownloadError
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.ffmpeg import ProcessedMedia
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.progress import DownloadProgress, ProcessingProgress
 
 VALID_URL = "https://example.com/watch?v=abc123"
 

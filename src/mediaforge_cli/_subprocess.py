@@ -1,4 +1,4 @@
-"""Bounded subprocess output capture helpers for MediaForge.
+"""Bounded subprocess output capture helpers for mediaforge-cli.
 
 Subprocess diagnostic streams are drained continuously so a verbose child
 cannot block on a full pipe, while only bounded head/tail slices are retained
@@ -15,8 +15,8 @@ from collections import deque
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from mediaforge._diagnostics import coerce_text
-from mediaforge._redact import (
+from mediaforge_cli._diagnostics import coerce_text
+from mediaforge_cli._redact import (
     redact_exception_chain_in_place,
     redact_sensitive_text,
 )
@@ -300,13 +300,13 @@ def run_bounded_subprocess(
     stdout_thread = threading.Thread(
         target=drain_text_stream,
         args=(stdout_read, stdout_buffer),
-        name="mediaforge-stdout",
+        name="mediaforge-cli-stdout",
         daemon=True,
     )
     stderr_thread = threading.Thread(
         target=drain_text_stream,
         args=(stderr_read, stderr_buffer),
-        name="mediaforge-stderr",
+        name="mediaforge-cli-stderr",
         daemon=True,
     )
 

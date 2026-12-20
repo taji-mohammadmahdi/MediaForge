@@ -150,13 +150,13 @@ jobs:
 
       - name: Run packaging installation verification
         env:
-          MEDIAFORGE_PACKAGING_TESTS: "1"
+          MEDIAFORGE_CLI_PACKAGING_TESTS: "1"
         run: python -m pytest -q tests/test_packaging.py
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: mediaforge-dist
+          name: mediaforge-cli-dist
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -187,5 +187,5 @@ jobs:
 
       - name: Run opt-in network tests
         env:
-          MEDIAFORGE_NETWORK_TESTS: "1"
+          MEDIAFORGE_CLI_NETWORK_TESTS: "1"
         run: python -m pytest -q tests/test_network_optional.py

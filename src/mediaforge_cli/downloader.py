@@ -1,10 +1,10 @@
-"""Media download engine for MediaForge.
+"""Media download engine for mediaforge-cli.
 
 The download engine connects the normalized extraction and format-selection
 representations to yt-dlp's actual download machinery. Selected formats are
 downloaded individually: muxed or audio-only selections produce one file, while
 a separate video/audio selection produces two independent files that can be
-combined losslessly with :func:`mediaforge.ffmpeg.process_download`. Downloaded
+combined losslessly with :func:`mediaforge_cli.ffmpeg.process_download`. Downloaded
 outputs are validated with FFprobe before success is reported. This module
 itself does not invoke FFmpeg or render a terminal progress UI, but it can
 forward normalized progress snapshots through an optional callback.
@@ -30,7 +30,7 @@ from typing import Any
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
-from mediaforge._diagnostics import (
+from mediaforge_cli._diagnostics import (
     NETWORK_PATTERNS as _NETWORK_PATTERNS,
     add_cleanup_notes as _add_cleanup_notes,
     clean_message as _clean_message,
@@ -40,20 +40,20 @@ from mediaforge._diagnostics import (
     collect_messages as _collect_messages,
     iter_exception_chain as _iter_exception_chain,
 )
-from mediaforge._fsutil import (
+from mediaforge_cli._fsutil import (
     DISK_PATTERNS as _DISK_PATTERNS,
     PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
     numbered_safe_stem as _numbered_safe_stem,
     os_error_kind as _os_error_kind,
     remove_owned_file as _remove_owned_file,
 )
-from mediaforge._network import SecureYoutubeDL as YoutubeDL
-from mediaforge._network import validate_proxy_url
-from mediaforge._redact import (
+from mediaforge_cli._network import SecureYoutubeDL as YoutubeDL
+from mediaforge_cli._network import validate_proxy_url
+from mediaforge_cli._redact import (
     redact_exception_chain_in_place,
     redact_sensitive_text,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
     DownloadError,
@@ -67,14 +67,14 @@ from mediaforge.errors import (
     PermissionDeniedError,
     UnsupportedURLError,
 )
-from mediaforge.extraction import (
+from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     MediaMetadata,
     validate_media_url,
     validate_socket_timeout,
 )
-from mediaforge.filenames import (
+from mediaforge_cli.filenames import (
     DEFAULT_FILENAME_STEM,
     MAX_FILENAME_BYTES,
     _filename_suffix,
@@ -82,9 +82,9 @@ from mediaforge.filenames import (
     normalize_extension,
     sanitize_filename,
 )
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.progress import DownloadProgressCallback, parse_ytdlp_progress
-from mediaforge.validation import find_ffprobe, validate_media
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.progress import DownloadProgressCallback, parse_ytdlp_progress
+from mediaforge_cli.validation import find_ffprobe, validate_media
 
 __all__ = [
     "DownloadResult",
@@ -96,7 +96,7 @@ _MAX_FILENAME_ATTEMPTS = 1000
 _UNKNOWN_EXTENSION_RESERVE_BYTES = 16
 _SEPARATE_STEM_RESERVE_BYTES = 64
 _FORMAT_TOKEN_MAX_BYTES = 40
-_WORKSPACE_PREFIX = ".mediaforge-download-"
+_WORKSPACE_PREFIX = ".mediaforge-cli-download-"
 
 _URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
@@ -1293,13 +1293,13 @@ def download_media(
     """Download the selected formats using yt-dlp and validate the outputs.
 
     The selection must have been produced from ``extraction.formats`` (using
-    :func:`mediaforge.formats.select_format` or
-    :func:`mediaforge.formats.select_formats_by_id`). A single muxed or
+    :func:`mediaforge_cli.formats.select_format` or
+    :func:`mediaforge_cli.formats.select_formats_by_id`). A single muxed or
     audio-only format is downloaded to one file. A selection containing a
     video-only format and a separate audio-only format is downloaded as two
     independent files; pass the returned :class:`DownloadResult` to
-    :func:`mediaforge.ffmpeg.process_download` or use
-    :func:`mediaforge.ffmpeg.merge_video_audio` to combine them losslessly.
+    :func:`mediaforge_cli.ffmpeg.process_download` or use
+    :func:`mediaforge_cli.ffmpeg.merge_video_audio` to combine them losslessly.
 
     Downloads are performed by yt-dlp with the exact selected format IDs in
     a private temporary workspace inside ``output_dir``. Each operation's
@@ -1338,14 +1338,14 @@ def download_media(
             ``progress_hooks``. No terminal progress display is implemented
             here.
         progress_callback: Optional callback receiving normalized
-            :class:`mediaforge.progress.DownloadProgress` snapshots for every
+            :class:`mediaforge_cli.progress.DownloadProgress` snapshots for every
             yt-dlp progress update. Exceptions raised by the callback are
             ignored so progress reporting cannot interfere with the download.
             It may be supplied together with ``progress_hook``.
         ffprobe_executable: Optional FFprobe name or path used to validate all
             downloaded outputs. Defaults to searching for ``"ffprobe"`` on
             ``PATH``.
-        proxy: Optional explicit proxy URL. By default MediaForge connects
+        proxy: Optional explicit proxy URL. By default mediaforge-cli connects
             directly and ignores ambient proxy environment variables so DNS
             resolution and destination IP validation stay under its control.
             An explicit proxy is trusted infrastructure; target hostnames are

@@ -19,8 +19,8 @@ from yt_dlp.utils import (
     UserNotLive,
 )
 
-from mediaforge import extraction as extraction_module
-from mediaforge.errors import (
+from mediaforge_cli import extraction as extraction_module
+from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     ExtractionError,
     InvalidFormatError,
@@ -30,13 +30,13 @@ from mediaforge.errors import (
     NetworkError,
     UnsupportedURLError,
 )
-from mediaforge.extraction import (
+from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     MediaMetadata,
     extract_media,
 )
-from mediaforge.formats import MediaFormat, select_format, select_formats_by_id
+from mediaforge_cli.formats import MediaFormat, select_format, select_formats_by_id
 
 VALID_URL = "https://example.com/watch?v=abc123"
 

@@ -1,4 +1,4 @@
-"""Rich terminal progress rendering for the MediaForge CLI.
+"""Rich terminal progress rendering for the mediaforge-cli CLI.
 
 The CLI renders normalized progress events as a transient Rich display on a
 dedicated console (standard error by default). Rendering is enabled only
@@ -27,9 +27,9 @@ from rich.progress import (
 from rich.table import Column
 from rich.text import Text
 
-from mediaforge._redact import redact_sensitive_text
-from mediaforge.formats import MediaFormat
-from mediaforge.progress import (
+from mediaforge_cli._redact import redact_sensitive_text
+from mediaforge_cli.formats import MediaFormat
+from mediaforge_cli.progress import (
     DownloadProgress,
     ProcessingProgress,
     format_bytes,

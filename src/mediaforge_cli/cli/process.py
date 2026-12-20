@@ -1,4 +1,4 @@
-"""The ``mediaforge process`` command group."""
+"""The ``mediaforge-cli process`` command group."""
 
 from __future__ import annotations
 
@@ -7,17 +7,17 @@ import argparse
 from rich.console import Console
 from rich.markup import escape
 
-from mediaforge._redact import redact_sensitive_text
-from mediaforge.cli._common import (
+from mediaforge_cli._redact import redact_sensitive_text
+from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
     format_size,
     operation_label,
     positive_timeout,
     processing_container,
 )
-from mediaforge.cli._output import make_console
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.ffmpeg import (
+from mediaforge_cli.cli._output import make_console
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.ffmpeg import (
     ProcessedMedia,
     merge_video_audio,
     remux_media,
@@ -67,7 +67,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "process",
         help="Merge or remux media files losslessly with FFmpeg",
         description=(
-            "Expose MediaForge's existing lossless FFmpeg processing "
+            "Expose mediaforge-cli's existing lossless FFmpeg processing "
             "operations: merging separate video and audio files and remuxing "
             "media into another container. Outputs are validated with FFprobe "
             "before they are published."
@@ -150,7 +150,7 @@ def run_merge(
     *,
     progress_console: Console | None = None,
 ) -> int:
-    """Execute ``mediaforge process merge``."""
+    """Execute ``mediaforge-cli process merge``."""
     reporter = TerminalProgress(progress_console or make_console(stderr=True))
     merge_kwargs: dict[str, object] = {
         "container": args.container,
@@ -175,7 +175,7 @@ def run_remux(
     *,
     progress_console: Console | None = None,
 ) -> int:
-    """Execute ``mediaforge process remux``."""
+    """Execute ``mediaforge-cli process remux``."""
     reporter = TerminalProgress(progress_console or make_console(stderr=True))
     remux_kwargs: dict[str, object] = {
         "container": args.container,

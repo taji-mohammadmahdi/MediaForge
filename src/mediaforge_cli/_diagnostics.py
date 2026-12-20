@@ -1,7 +1,7 @@
 """Shared private diagnostic and error-classification helpers.
 
 This module holds small, genuinely shared primitives used by multiple
-MediaForge domain layers. Domain-specific exception mapping and public APIs
+mediaforge-cli domain layers. Domain-specific exception mapping and public APIs
 remain in their respective modules.
 """
 
@@ -11,7 +11,7 @@ import math
 import re
 from collections.abc import Iterator
 
-from mediaforge._redact import redact_exception_chain_in_place, redact_sensitive_text
+from mediaforge_cli._redact import redact_exception_chain_in_place, redact_sensitive_text
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT = 2000

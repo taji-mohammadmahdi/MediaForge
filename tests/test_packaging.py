@@ -1,10 +1,10 @@
-"""Packaging, distribution, and clean-install verification for MediaForge.
+"""Packaging, distribution, and clean-install verification for mediaforge-cli.
 
 The configuration tests run in the routine suite. The build and clean-venv
 installation tests are opt-in because they invoke isolated builds and install
 runtime dependencies from the package index:
 
-    MEDIAFORGE_PACKAGING_TESTS=1 pytest tests/test_packaging.py
+    MEDIAFORGE_CLI_PACKAGING_TESTS=1 pytest tests/test_packaging.py
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import mediaforge
-from mediaforge.cli import main
+import mediaforge_cli
+from mediaforge_cli.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT_PATH = ROOT / "pyproject.toml"
@@ -40,78 +40,84 @@ CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
 PUBLISH_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "publish.yml"
 SOURCE_DATE_EPOCH = "315532800"
 PACKAGING_TESTS_ENABLED = (
-    os.environ.get("MEDIAFORGE_PACKAGING_TESTS") == "1"
+    os.environ.get("MEDIAFORGE_CLI_PACKAGING_TESTS") == "1"
 )
 
 EXPECTED_PACKAGE_MODULES = (
-    "src/mediaforge/__init__.py",
-    "src/mediaforge/__main__.py",
-    "src/mediaforge/_diagnostics.py",
-    "src/mediaforge/_fsutil.py",
-    "src/mediaforge/_network.py",
-    "src/mediaforge/_redact.py",
-    "src/mediaforge/_subprocess.py",
-    "src/mediaforge/downloader.py",
-    "src/mediaforge/errors.py",
-    "src/mediaforge/extraction.py",
-    "src/mediaforge/ffmpeg.py",
-    "src/mediaforge/filenames.py",
-    "src/mediaforge/formats.py",
-    "src/mediaforge/progress.py",
-    "src/mediaforge/validation.py",
-    "src/mediaforge/cli/__init__.py",
-    "src/mediaforge/cli/_common.py",
-    "src/mediaforge/cli/_output.py",
-    "src/mediaforge/cli/_progress.py",
-    "src/mediaforge/cli/download.py",
-    "src/mediaforge/cli/info.py",
-    "src/mediaforge/cli/process.py",
+    "src/mediaforge_cli/__init__.py",
+    "src/mediaforge_cli/__main__.py",
+    "src/mediaforge_cli/_diagnostics.py",
+    "src/mediaforge_cli/_fsutil.py",
+    "src/mediaforge_cli/_network.py",
+    "src/mediaforge_cli/_redact.py",
+    "src/mediaforge_cli/_subprocess.py",
+    "src/mediaforge_cli/downloader.py",
+    "src/mediaforge_cli/errors.py",
+    "src/mediaforge_cli/extraction.py",
+    "src/mediaforge_cli/ffmpeg.py",
+    "src/mediaforge_cli/filenames.py",
+    "src/mediaforge_cli/formats.py",
+    "src/mediaforge_cli/progress.py",
+    "src/mediaforge_cli/validation.py",
+    "src/mediaforge_cli/cli/__init__.py",
+    "src/mediaforge_cli/cli/_common.py",
+    "src/mediaforge_cli/cli/_output.py",
+    "src/mediaforge_cli/cli/_progress.py",
+    "src/mediaforge_cli/cli/download.py",
+    "src/mediaforge_cli/cli/info.py",
+    "src/mediaforge_cli/cli/process.py",
 )
 
 METADATA_CHECK_SCRIPT = """
 import importlib.metadata as md
-import mediaforge
-import mediaforge._diagnostics
-import mediaforge._fsutil
-import mediaforge._network
-import mediaforge._redact
-import mediaforge._subprocess
-import mediaforge.cli
-import mediaforge.cli._common
-import mediaforge.cli._output
-import mediaforge.cli._progress
-import mediaforge.cli.download
-import mediaforge.cli.info
-import mediaforge.cli.process
-import mediaforge.downloader
-import mediaforge.errors
-import mediaforge.extraction
-import mediaforge.ffmpeg
-import mediaforge.filenames
-import mediaforge.formats
-import mediaforge.progress
-import mediaforge.validation
+import importlib.util
+import mediaforge_cli
+import mediaforge_cli._diagnostics
+import mediaforge_cli._fsutil
+import mediaforge_cli._network
+import mediaforge_cli._redact
+import mediaforge_cli._subprocess
+import mediaforge_cli.cli
+import mediaforge_cli.cli._common
+import mediaforge_cli.cli._output
+import mediaforge_cli.cli._progress
+import mediaforge_cli.cli.download
+import mediaforge_cli.cli.info
+import mediaforge_cli.cli.process
+import mediaforge_cli.downloader
+import mediaforge_cli.errors
+import mediaforge_cli.extraction
+import mediaforge_cli.ffmpeg
+import mediaforge_cli.filenames
+import mediaforge_cli.formats
+import mediaforge_cli.progress
+import mediaforge_cli.validation
 
 meta = md.metadata("mediaforge-cli")
 assert meta["Name"] == "mediaforge-cli", meta["Name"]
-assert mediaforge.__version__ == meta["Version"], (
-    mediaforge.__version__, meta["Version"]
+assert mediaforge_cli.__version__ == meta["Version"], (
+    mediaforge_cli.__version__, meta["Version"]
 )
+assert mediaforge_cli.__version__ == "1.0.2", mediaforge_cli.__version__
+assert importlib.util.find_spec("mediaforge_cli") is not None
+assert importlib.util.find_spec("mediaforge") is None
 requirements = md.requires("mediaforge-cli") or []
 assert any(item.startswith("yt-dlp") for item in requirements), requirements
 assert any(item.startswith("rich") for item in requirements), requirements
+console_scripts = list(md.entry_points(group="console_scripts"))
 entry_points = [
-    ep for ep in md.entry_points(group="console_scripts")
-    if ep.name == "mediaforge"
+    ep for ep in console_scripts if ep.name == "mediaforge-cli"
 ]
 assert len(entry_points) == 1, entry_points
-assert entry_points[0].value == "mediaforge.cli:main", entry_points[0].value
-print(mediaforge.__version__)
+assert entry_points[0].value == "mediaforge_cli.cli:main", entry_points[0].value
+assert all(ep.name != "mediaforge" for ep in console_scripts), console_scripts
+assert all(ep.value != "mediaforge.cli:main" for ep in console_scripts), console_scripts
+print(mediaforge_cli.__version__)
 """
 
 DISCOVERY_SCRIPT = """
-from mediaforge.ffmpeg import find_ffmpeg
-from mediaforge.validation import find_ffprobe
+from mediaforge_cli.ffmpeg import find_ffmpeg
+from mediaforge_cli.validation import find_ffprobe
 
 print(find_ffmpeg())
 print(find_ffprobe())
@@ -120,7 +126,7 @@ print(find_ffprobe())
 INSPECT_SCRIPT = """
 import json
 import sys
-from mediaforge.validation import inspect_media
+from mediaforge_cli.validation import inspect_media
 
 info = inspect_media(sys.argv[1])
 print(json.dumps({
@@ -161,7 +167,7 @@ class TestPackagingConfiguration:
         assert project["license-files"] == ["LICENSE"]
         assert project["dynamic"] == ["version"]
         assert "version" not in project
-        assert project["scripts"] == {"mediaforge": "mediaforge.cli:main"}
+        assert project["scripts"] == {"mediaforge-cli": "mediaforge_cli.cli:main"}
         assert project["dependencies"] == [
             "yt-dlp>=2024.1.1",
             "rich>=13.7.0",
@@ -174,20 +180,20 @@ class TestPackagingConfiguration:
         assert "twine>=5.0.0" in optional["release"]
         urls = project["urls"]
         assert urls["Homepage"] == (
-            "https://github.com/taji-mohammadmahdi/MediaForge"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
         )
         assert urls["Documentation"] == (
-            "https://github.com/taji-mohammadmahdi/MediaForge"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
             "/blob/main/README.md"
         )
         assert urls["Repository"] == (
-            "https://github.com/taji-mohammadmahdi/MediaForge"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
         )
         assert urls["Issues"] == (
-            "https://github.com/taji-mohammadmahdi/MediaForge/issues"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli/issues"
         )
         assert urls["Changelog"] == (
-            "https://github.com/taji-mohammadmahdi/MediaForge"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
             "/blob/main/CHANGELOG.md"
         )
         classifiers = project["classifiers"]
@@ -204,31 +210,30 @@ class TestPackagingConfiguration:
         )
         tool = data["tool"]
         dynamic = tool["setuptools"]["dynamic"]
-        assert dynamic["version"] == {"attr": "mediaforge.__version__"}
+        assert dynamic["version"] == {"attr": "mediaforge_cli.__version__"}
         packages = tool["setuptools"]["packages"]["find"]
         assert packages["where"] == ["src"]
-        assert packages["include"] == ["mediaforge*"]
+        assert packages["include"] == ["mediaforge_cli*"]
 
-    def test_distribution_name_keeps_import_package_and_console_command(
-        self,
-    ) -> None:
+    def test_canonical_distribution_import_and_console_names(self) -> None:
         data = load_pyproject()
         project = data["project"]
         assert project["name"] == "mediaforge-cli"
-        assert project["scripts"] == {"mediaforge": "mediaforge.cli:main"}
+        assert project["scripts"] == {"mediaforge-cli": "mediaforge_cli.cli:main"}
+        assert "mediaforge" not in project["scripts"]
         packages = data["tool"]["setuptools"]["packages"]["find"]
-        assert packages == {"where": ["src"], "include": ["mediaforge*"]}
-        assert mediaforge.__name__ == "mediaforge"
-        assert main.__module__ == "mediaforge.cli"
+        assert packages == {"where": ["src"], "include": ["mediaforge_cli*"]}
+        assert mediaforge_cli.__name__ == "mediaforge_cli"
+        assert main.__module__ == "mediaforge_cli.cli"
 
     def test_version_is_single_source_and_cli_reports_it(
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        assert mediaforge.__version__
+        assert mediaforge_cli.__version__ == "1.0.2"
         assert (
             importlib.metadata.version("mediaforge-cli")
-            == mediaforge.__version__
+            == mediaforge_cli.__version__
         )
         metadata = importlib.metadata.metadata("mediaforge-cli")
         assert metadata["Name"] == "mediaforge-cli"
@@ -236,7 +241,7 @@ class TestPackagingConfiguration:
             main(["--version"])
         assert excinfo.value.code == 0
         captured = capsys.readouterr()
-        assert captured.out.strip() == f"mediaforge {mediaforge.__version__}"
+        assert captured.out.strip() == f"mediaforge-cli {mediaforge_cli.__version__}"
 
     def test_requirements_txt_matches_runtime_dependencies(self) -> None:
         data = load_pyproject()
@@ -259,16 +264,40 @@ class TestPackagingConfiguration:
             module = importlib.import_module(name)
             assert module.__name__ == name
         for relative in EXPECTED_PACKAGE_MODULES:
-            assert relative.startswith("src/mediaforge/")
+            assert relative.startswith("src/mediaforge_cli/")
 
     def test_expected_package_modules_match_source_tree(self) -> None:
-        source_root = ROOT / "src" / "mediaforge"
+        source_root = ROOT / "src" / "mediaforge_cli"
+        assert source_root.is_dir()
+        assert not (ROOT / "src" / "mediaforge").exists()
         actual = {
             path.relative_to(ROOT).as_posix()
             for path in source_root.rglob("*.py")
             if "__pycache__" not in path.parts
         }
         assert actual == set(EXPECTED_PACKAGE_MODULES)
+
+    def test_no_stale_python_namespace_imports_remain(self) -> None:
+        stale_import = re.compile(
+            r"(?m)^[ \t]*(?:from|import)[ \t]+mediaforge\b"
+        )
+        stale_module = re.compile(r"(?<![\w./-])mediaforge\.[A-Za-z_]")
+        offenders: list[str] = []
+        for base in (ROOT / "src", ROOT / "tests"):
+            for path in base.rglob("*.py"):
+                if "__pycache__" in path.parts:
+                    continue
+                text = path.read_text(encoding="utf-8")
+                if stale_import.search(text):
+                    offenders.append(path.relative_to(ROOT).as_posix())
+                if base == ROOT / "src" and stale_module.search(text):
+                    offenders.append(path.relative_to(ROOT).as_posix())
+        assert offenders == []
+
+    def test_old_import_namespace_is_absent_from_runtime(self) -> None:
+        importlib.invalidate_caches()
+        assert importlib.util.find_spec("mediaforge_cli") is not None
+        assert importlib.util.find_spec("mediaforge") is None
 
     def test_gitignore_covers_local_artifacts_without_hiding_sources(self) -> None:
         lines = {
@@ -371,8 +400,8 @@ class TestPackagingConfiguration:
             "python -m pytest -q",
             "python -m build",
             "python -m twine check dist/*",
-            "MEDIAFORGE_PACKAGING_TESTS",
-            "MEDIAFORGE_NETWORK_TESTS",
+            "MEDIAFORGE_CLI_PACKAGING_TESTS",
+            "MEDIAFORGE_CLI_NETWORK_TESTS",
             "tests/test_packaging.py",
             "tests/test_network_optional.py",
             "actions/checkout@v7",
@@ -415,9 +444,13 @@ class TestPackagingConfiguration:
             "print-hash: true",
             "mediaforge-cli",
             "mediaforge_cli-",
-            "mediaforge = mediaforge.cli:main",
-            'version == "1.0.0"',
-            "Refusing to publish v1.0.0",
+            "mediaforge-cli = mediaforge_cli.cli:main",
+            'if version in {"1.0.0", "1.0.1"}:',
+            "Refusing to publish a historical tag",
+            "src/mediaforge_cli/__init__.py",
+            "Legacy src/mediaforge package directory",
+            "find_spec('mediaforge') is None",
+            "mediaforge-cli-dist",
             "RELEASE_TAG",
             "startsWith(github.ref, 'refs/tags/v')",
         ):
@@ -443,9 +476,11 @@ class TestPackagingConfiguration:
             text.index("  publish:")
         )
 
-    def test_readme_documents_packaging_ci_and_release_preparation(self) -> None:
+    def test_readme_documents_canonical_identity_and_packaging(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for required in (
+            "# mediaforge-cli",
+            "Namespace migration (v1.0.2)",
             "Supported platforms and Python versions",
             "Installation",
             "Install from PyPI",
@@ -455,27 +490,39 @@ class TestPackagingConfiguration:
             "Release preparation",
             "Trusted Publisher",
             "mediaforge-cli",
+            "mediaforge_cli",
+            "mediaforge-cli --version",
+            "mediaforge-cli --help",
+            "python -m mediaforge_cli",
+            "import mediaforge_cli",
             "python -m pip install mediaforge-cli",
             "python -m pip uninstall mediaforge-cli",
+            "mediaforge-cli==1.0.2",
+            "| Repository name | `mediaforge-cli` |",
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli",
+            "https://pypi.org/project/mediaforge-cli/",
             "ffmpeg -version",
             "ffprobe -version",
             "python -m build",
             "python -m twine check dist/*",
             "python -m ruff check .",
-            "MEDIAFORGE_PACKAGING_TESTS=1",
-            "MEDIAFORGE_NETWORK_TESTS=1",
-            "prepared for PyPI",
-            "does not upload",
+            "MEDIAFORGE_CLI_PACKAGING_TESTS=1",
+            "MEDIAFORGE_CLI_NETWORK_TESTS=1",
+            "v1.0.0",
+            "v1.0.1",
+            "src/mediaforge_cli/",
+            "src/mediaforge/",
         ):
             assert required in readme, required
         assert "MIT License" in readme
         license_url = (
-            "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/LICENSE"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/LICENSE"
         )
         assert f"[MIT License]({license_url})" in readme
         assert f"[LICENSE]({license_url})" in readme
         assert "No license has been selected" not in readme
         assert "all rights reserved" not in readme.lower()
+        assert "https://github.com/taji-mohammadmahdi/MediaForge" not in readme
         assert (ROOT / "LICENSE").is_file()
         link_targets = re.findall(r"\[[^\]]*\]\(([^)]+)\)", readme)
         assert link_targets
@@ -488,7 +535,7 @@ def packaging_integration_test(function):
     return pytest.mark.skipif(
         not PACKAGING_TESTS_ENABLED,
         reason=(
-            "Set MEDIAFORGE_PACKAGING_TESTS=1 to run build and "
+            "Set MEDIAFORGE_CLI_PACKAGING_TESTS=1 to run build and "
             "clean-environment installation tests"
         ),
     )(function)
@@ -594,15 +641,21 @@ def create_clean_venv(path: Path) -> SimpleNamespace:
     assert completed.returncode == 0, completed.stderr
     if os.name == "nt":
         python = path / "Scripts" / "python.exe"
-        script = path / "Scripts" / "mediaforge.exe"
+        script = path / "Scripts" / "mediaforge-cli.exe"
     else:
         python = path / "bin" / "python"
-        script = path / "bin" / "mediaforge"
+        script = path / "bin" / "mediaforge-cli"
     assert python.is_file()
+    old_script = (
+        path / "Scripts" / "mediaforge.exe"
+        if os.name == "nt"
+        else path / "bin" / "mediaforge"
+    )
     return SimpleNamespace(
         root=path,
         python=python,
         script=script,
+        old_script=old_script,
         env=clean_env(),
     )
 
@@ -934,7 +987,7 @@ class TestDistributionBuildAndInstall:
         self,
         built_distributions: SimpleNamespace,
     ) -> None:
-        version = mediaforge.__version__
+        version = mediaforge_cli.__version__
         assert built_distributions.wheel.name == (
             f"mediaforge_cli-{version}-py3-none-any.whl"
         )
@@ -965,7 +1018,7 @@ class TestDistributionBuildAndInstall:
         self,
         built_distributions: SimpleNamespace,
     ) -> None:
-        version = mediaforge.__version__
+        version = mediaforge_cli.__version__
         with zipfile.ZipFile(built_distributions.wheel) as archive:
             names = archive.namelist()
             expected_modules = {
@@ -973,19 +1026,20 @@ class TestDistributionBuildAndInstall:
                 for relative in EXPECTED_PACKAGE_MODULES
             }
             assert expected_modules <= set(names)
-            assert "mediaforge/__init__.py" in names
-            assert "mediaforge/__main__.py" in names
-            assert "mediaforge/cli/download.py" in names
-            assert "mediaforge/progress.py" in names
-            assert "mediaforge/validation.py" in names
+            assert "mediaforge_cli/__init__.py" in names
+            assert "mediaforge_cli/__main__.py" in names
+            assert "mediaforge_cli/cli/download.py" in names
+            assert "mediaforge_cli/progress.py" in names
+            assert "mediaforge_cli/validation.py" in names
             assert all(not name.startswith("tests/") for name in names)
             assert all("__pycache__" not in name for name in names)
             assert all(not name.endswith(".pyc") for name in names)
             assert all(".egg-info" not in name for name in names)
             assert all(not name.endswith(".mp4") for name in names)
+            assert all(not name.startswith("mediaforge/") for name in names)
             dist_info = f"mediaforge_cli-{version}.dist-info"
             assert all(
-                name.startswith(("mediaforge/", f"{dist_info}/"))
+                name.startswith(("mediaforge_cli/", f"{dist_info}/"))
                 for name in names
             ), names
             metadata_name = f"{dist_info}/METADATA"
@@ -1005,7 +1059,7 @@ class TestDistributionBuildAndInstall:
             assert "License-File: LICENSE" in metadata
             assert (
                 "Project-URL: Documentation, "
-                "https://github.com/taji-mohammadmahdi/MediaForge"
+                "https://github.com/taji-mohammadmahdi/mediaforge-cli"
                 "/blob/main/README.md"
             ) in metadata
             assert "Requires-Python: >=3.11" in metadata
@@ -1014,20 +1068,22 @@ class TestDistributionBuildAndInstall:
             assert 'Provides-Extra: dev' in metadata
             assert 'Provides-Extra: release' in metadata
             assert "Description-Content-Type: text/markdown" in metadata
-            assert "# MediaForge" in metadata
+            assert "# mediaforge-cli" in metadata
             wheel_metadata = archive.read(wheel_name).decode("utf-8")
             assert "Root-Is-Purelib: true" in wheel_metadata
             assert "Tag: py3-none-any" in wheel_metadata
             entry_points = archive.read(entry_points_name).decode("utf-8")
             assert "[console_scripts]" in entry_points
-            assert "mediaforge = mediaforge.cli:main" in entry_points
+            assert "mediaforge-cli = mediaforge_cli.cli:main" in entry_points
+            assert "mediaforge = mediaforge.cli:main" not in entry_points
+            assert "mediaforge = mediaforge_cli.cli:main" not in entry_points
 
     @packaging_integration_test
     def test_sdist_contents_exclude_local_and_generated_artifacts(
         self,
         built_distributions: SimpleNamespace,
     ) -> None:
-        version = mediaforge.__version__
+        version = mediaforge_cli.__version__
         prefix = f"mediaforge_cli-{version}"
         with tarfile.open(built_distributions.sdist) as archive:
             names = archive.getnames()
@@ -1041,7 +1097,10 @@ class TestDistributionBuildAndInstall:
         assert f"{prefix}/MANIFEST.in" in names
         for relative in EXPECTED_PACKAGE_MODULES:
             assert f"{prefix}/{relative}" in names
-        assert f"{prefix}/src/mediaforge/cli/download.py" in names
+        assert f"{prefix}/src/mediaforge_cli/cli/download.py" in names
+        assert not any(
+            name.startswith(f"{prefix}/src/mediaforge/") for name in names
+        )
         assert f"{prefix}/tests/test_cli.py" in names
         assert f"{prefix}/tests/test_packaging.py" in names
         forbidden_fragments = (
@@ -1103,7 +1162,8 @@ class TestDistributionBuildAndInstall:
             METADATA_CHECK_SCRIPT,
             cwd=tmp_path,
         )
-        assert completed.stdout.strip() == mediaforge.__version__
+        assert completed.stdout.strip() == mediaforge_cli.__version__
+        assert not environment.old_script.exists(), environment.old_script
         version_result = run_installed_cli(
             environment,
             ["--version"],
@@ -1111,20 +1171,20 @@ class TestDistributionBuildAndInstall:
         )
         assert version_result.returncode == 0, version_result.stderr
         assert version_result.stdout.strip() == (
-            f"mediaforge {mediaforge.__version__}"
+            f"mediaforge-cli {mediaforge_cli.__version__}"
         )
         module_result = run_checked(
             [
                 str(environment.python),
                 "-m",
-                "mediaforge",
+                "mediaforge_cli",
                 "--version",
             ],
             env=environment.env,
             cwd=tmp_path,
         )
         assert module_result.stdout.strip() == (
-            f"mediaforge {mediaforge.__version__}"
+            f"mediaforge-cli {mediaforge_cli.__version__}"
         )
         help_result = run_installed_cli(
             environment,
@@ -1283,7 +1343,8 @@ class TestDistributionBuildAndInstall:
             METADATA_CHECK_SCRIPT,
             cwd=tmp_path,
         )
-        assert completed.stdout.strip() == mediaforge.__version__
+        assert completed.stdout.strip() == mediaforge_cli.__version__
+        assert not environment.old_script.exists(), environment.old_script
         version_result = run_installed_cli(
             environment,
             ["--version"],
@@ -1291,7 +1352,7 @@ class TestDistributionBuildAndInstall:
         )
         assert version_result.returncode == 0, version_result.stderr
         assert version_result.stdout.strip() == (
-            f"mediaforge {mediaforge.__version__}"
+            f"mediaforge-cli {mediaforge_cli.__version__}"
         )
         help_result = run_installed_cli(
             environment,
@@ -1299,4 +1360,4 @@ class TestDistributionBuildAndInstall:
             cwd=tmp_path,
         )
         assert help_result.returncode == 0, help_result.stderr
-        assert "usage: mediaforge" in help_result.stdout
+        assert "usage: mediaforge-cli" in help_result.stdout

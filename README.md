@@ -1,13 +1,13 @@
-# MediaForge
+# mediaforge-cli
 
-MediaForge is a cross-platform command-line media downloader built on
+mediaforge-cli is a cross-platform command-line media downloader built on
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), FFmpeg, and
 [Rich](https://github.com/Textualize/rich). It aims to provide dynamic quality
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: stable v1.0.0 released on GitHub; v1.0.1 prepared for PyPI as `mediaforge-cli`.**
-> MediaForge is a portfolio-quality cross-platform Python CLI media
+> **Project status: current release v1.0.2 — complete `mediaforge-cli` namespace migration.**
+> mediaforge-cli is a portfolio-quality cross-platform Python CLI media
 > downloader. The repository contains an installable package and implemented
 > core areas: domain error management, cross-platform filename handling,
 > media format parsing/selection, yt-dlp metadata extraction, a real yt-dlp
@@ -22,16 +22,16 @@ integrity validation — all from the terminal.
 > DNS validation and IP pinning, redirect and proxy handling, credential
 > redaction, bounded subprocess diagnostics, downloader concurrency, and
 > temporary-output/publication safety. Packaging and release engineering
-> provide dynamic single-source version metadata, a `mediaforge` console
+> provide dynamic single-source version metadata, a `mediaforge-cli` console
 > entry point, runtime and optional dependency declarations, source and wheel
 > distribution builds, clean-environment installation tests, cross-platform
-> CI configuration, and release preparation documentation. The published
-> GitHub Release is v1.0.0. The repository is prepared for PyPI distribution
-> under the distribution name `mediaforge-cli` (version 1.0.1) while keeping
-> the Python import package and console command `mediaforge`. Publishing is
-> performed by the separate Trusted Publishing workflow; this repository
-> preparation itself uploads nothing to PyPI or TestPyPI. MediaForge is
-> licensed under the MIT License.
+> CI configuration, and release preparation documentation. The canonical
+> identity for v1.0.2 and newer is consistent everywhere: PyPI distribution
+> `mediaforge-cli`, GitHub repository `mediaforge-cli`, Python import package
+> `mediaforge_cli`, and console command `mediaforge-cli`. The historical
+> v1.0.1 and v1.0.0 releases remain unchanged and retain the legacy
+> `mediaforge` import package and console command. mediaforge-cli is licensed
+> under the MIT License.
 >
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
@@ -40,9 +40,34 @@ integrity validation — all from the terminal.
 > verification is strong evidence for the tested workflows, not a claim of
 > universal production readiness.
 
+## Namespace migration (v1.0.2)
+
+Version 1.0.2 completes the migration to the canonical `mediaforge-cli`
+identity:
+
+| Component | Current (v1.0.2+) | Historical (v1.0.0 and v1.0.1) |
+| --- | --- | --- |
+| PyPI distribution | `mediaforge-cli` | `mediaforge-cli` |
+| GitHub repository | `mediaforge-cli` | `MediaForge` |
+| Python import package | `mediaforge_cli` | `mediaforge` |
+| Console command | `mediaforge-cli` | `mediaforge` |
+| Project display name | `mediaforge-cli` | `MediaForge` |
+
+The `v1.0.0` and `v1.0.1` tags and GitHub Releases are preserved as
+historical records. Version 1.0.0 remains a GitHub Release with the legacy
+`mediaforge` namespace; version 1.0.1 remains available on PyPI as
+`mediaforge-cli` with the legacy `mediaforge` import package and console
+command. The v1.0.2 migration replaces the Python package directory
+`src/mediaforge/` with `src/mediaforge_cli/`, updates all imports, tests,
+workflows, metadata, and documentation, and registers only the `mediaforge-cli`
+console entry point. Users upgrading from v1.0.1 should update
+`import mediaforge` to `import mediaforge_cli` and run the `mediaforge-cli`
+command. The historical fix and security reports in this repository retain the
+names and paths used when they were written.
+
 ## Implemented components
 
-### Error management (`mediaforge.errors`)
+### Error management (`mediaforge_cli.errors`)
 
 A domain exception hierarchy rooted at `MediaForgeError` covers configuration,
 extraction, format selection, downloading, FFmpeg, output validation, disk
@@ -69,7 +94,7 @@ for user-facing handling or catch specific subclasses:
   to exception chains in place without changing exception types or cause
   identities.
 
-### Filename management (`mediaforge.filenames`)
+### Filename management (`mediaforge_cli.filenames`)
 
 Cross-platform helpers that keep generated names to a single safe path
 component:
@@ -92,7 +117,7 @@ component:
   not create or reserve the path; callers needing atomic collision protection
   must create the path exclusively themselves.
 
-### Media format management and selection (`mediaforge.formats`)
+### Media format management and selection (`mediaforge_cli.formats`)
 
 - `MediaFormat` / `MediaFormat.from_ytdlp` / `parse_formats` — immutable
   normalized view of format metadata (codecs, resolution, fps, bitrates, sizes,
@@ -116,7 +141,7 @@ component:
   `video` slot when its stream metadata is unknown; it is not merged or
   reported as audio-only.
 
-### Media metadata extraction (`mediaforge.extraction`)
+### Media metadata extraction (`mediaforge_cli.extraction`)
 
 - `extract_media(url, *, socket_timeout=30.0, proxy=None)` — validates an HTTP(S)
   URL, runs yt-dlp metadata extraction with downloading disabled, and returns
@@ -143,7 +168,7 @@ component:
   original source URL is retained privately for download and validation so
   credentialed URLs continue to function while diagnostics stay clean.
   This source-metadata model is distinct from
-  `mediaforge.validation.MediaMetadata` (the FFprobe technical-inspection
+  `mediaforge_cli.validation.MediaMetadata` (the FFprobe technical-inspection
   model described below); they share some field names but are not
   interchangeable.
 - yt-dlp failures are classified into structured domain errors, including
@@ -152,7 +177,7 @@ component:
   and network/HTTP failures. Exception chains are inspected and redacted in
   place while preserving the original cause identity and exception types.
 
-### Media download engine (`mediaforge.downloader`)
+### Media download engine (`mediaforge_cli.downloader`)
 
 - `download_media(extraction, selection, ...)` downloads the exact selected
   formats through yt-dlp. Its keyword-only options are `output_dir`,
@@ -173,7 +198,7 @@ component:
 - A single muxed or audio-only format produces one file. A separate
   video-plus-audio selection downloads two independent files named with a
   `.f<format_id>` stream token. Pass the resulting `DownloadResult` to
-  `mediaforge.ffmpeg.process_download` to merge them; `needs_merge` remains
+  `mediaforge_cli.ffmpeg.process_download` to merge them; `needs_merge` remains
   `True` for that result.
 - Output names are sanitized and collision-safe. Existing files and stale
   `.part`/`.ytdl` sidecars cause a new unique path to be allocated rather than
@@ -210,7 +235,7 @@ component:
   `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
   `audio_path`, `needs_merge`, `is_audio_only`, and `total_bytes`.
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
-  MediaForge does not render a terminal progress display in this module.
+  mediaforge-cli does not render a terminal progress display in this module.
 - `progress_callback` accepts a callback receiving terminal-independent
   `DownloadProgress` snapshots parsed from yt-dlp progress updates. It may be
   used together with `progress_hook`, which still receives the raw yt-dlp
@@ -219,7 +244,7 @@ component:
   totals are marked separately. Exceptions raised by `progress_callback` are
   ignored so progress reporting cannot interrupt or fail a download.
 
-### Progress model and parsers (`mediaforge.progress`)
+### Progress model and parsers (`mediaforge_cli.progress`)
 
 This module is terminal-independent: it defines progress events, pure
 parsers, and formatting helpers without writing output or depending on Rich.
@@ -253,7 +278,7 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - `DownloadProgressCallback` and `ProcessingProgressCallback` are the
   callback types accepted by the downloader and FFmpeg APIs.
 
-### FFprobe output validation (`mediaforge.validation`)
+### FFprobe output validation (`mediaforge_cli.validation`)
 
 - `find_ffprobe(executable=None)` locates `ffprobe` on `PATH` or validates an
   explicit name/path and returns its resolved absolute path. Missing or
@@ -280,7 +305,7 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `audio_streams`, `has_video`, `has_audio`, primary video/audio streams,
   `width`, `height`, `resolution`, `video_codec`, `audio_codec`, `bitrate`
   (`bit_rate`), and optional summary values. This is the FFprobe technical
-  inspection model and is distinct from `mediaforge.extraction.MediaMetadata`
+  inspection model and is distinct from `mediaforge_cli.extraction.MediaMetadata`
   (source metadata from yt-dlp); they share overlapping duration/dimension
   field names but are not interchangeable. `MediaStream` exposes `index`,
   `codec_type`, optional codec/format details, video dimensions/pixel format,
@@ -334,7 +359,7 @@ parsers, and formatting helpers without writing output or depending on Rich.
   head/tail retention boundary; FFprobe JSON stdout remains unmodified for
   parsing.
 
-### FFmpeg media processing (`mediaforge.ffmpeg`)
+### FFmpeg media processing (`mediaforge_cli.ffmpeg`)
 
 - `find_ffmpeg(executable=None)` locates `ffmpeg` on `PATH` or validates an
   explicit name/path and returns its resolved absolute path. Missing or
@@ -375,7 +400,7 @@ parsers, and formatting helpers without writing output or depending on Rich.
   container requested from FFmpeg. MP4 is never faked for incompatible streams;
   only `mp4` and `mkv` outputs are supported, and unsupported containers raise
   `FFmpegError`.
-- FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside an
+- FFmpeg writes to a hidden `.mediaforge-cli-*.{mp4|mkv}` temporary file inside an
   operation-private workspace under a trusted private temporary directory
   outside the destination directory. On POSIX, the temporary base must be
   private to the user or sticky and owned by root/current user, and the
@@ -432,19 +457,19 @@ parsers, and formatting helpers without writing output or depending on Rich.
   explicit truncation marker) and redacted, including URL credentials that
   span the retention boundary; per-line progress parsing caps individual
   stdout lines at 64 KiB.
-- MediaForge constrains local FFmpeg and FFprobe inputs with
+- mediaforge-cli constrains local FFmpeg and FFprobe inputs with
   `-protocol_whitelist file,crypto,data` before each input, so local
   playlist/container inputs cannot independently open remote HTTP(S)
   resources during local inspection, validation, merge, or remux operations.
 
-### Command-line interface (`mediaforge.cli`)
+### Command-line interface (`mediaforge_cli.cli`)
 
 - The CLI is an `argparse` package with three command groups: `info`
   (media information), `download` (media downloading and optional processing),
   and `process` with `merge` and `remux` subcommands (lossless FFmpeg media
   processing).
-- The `mediaforge` console script (installed from `pyproject.toml`) and
-  `python -m mediaforge` both invoke `mediaforge.cli:main`. `build_parser()`
+- The `mediaforge-cli` console script (installed from `pyproject.toml`) and
+  `python -m mediaforge_cli` both invoke `mediaforge_cli.cli:main`. `build_parser()`
   exposes the complete parser for tests and integration.
 - The CLI is a thin presentation and validation layer. Extraction, format
   selection, downloading, validation, merging, and remuxing are delegated to
@@ -454,7 +479,7 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `mp4`/`mkv` processing containers, mutually exclusive `--quality` and
   `--format` options, and required positional arguments. Usage errors are
   reported by `argparse` with exit code `2`.
-- Expected MediaForge domain failures (`MediaForgeError` and its subclasses)
+- Expected mediaforge-cli domain failures (`MediaForgeError` and its subclasses)
   are printed as concise `Error: ...` messages on standard error and return
   exit code `1` without a traceback. Keyboard interrupts print `Interrupted.`
   on standard error and return exit code `130`. Successful commands return
@@ -518,11 +543,11 @@ available through the library and the CLI.
 
 - **Media extraction (library and CLI implemented):** via the yt-dlp Python
   API, including available formats, title, duration, website details, codecs,
-  resolutions, and estimated sizes. `mediaforge info` exposes this information
+  resolutions, and estimated sizes. `mediaforge-cli info` exposes this information
   with metadata fields and a format table.
 - **Quality selection (library and CLI implemented):** best available, 1080p,
   720p, 480p, 360p, or a specific available format through
-  `mediaforge download --quality` or `--format`. A requested maximum
+  `mediaforge-cli download --quality` or `--format`. A requested maximum
   resolution is never silently exceeded.
 - **Filename handling (library and CLI implemented):** safe cross-platform
   output names and collision-free path generation, configured through
@@ -534,7 +559,7 @@ available through the library and the CLI.
   formats through yt-dlp with safe collision-free output paths, known-size
   disk-space checks, completed-file verification, FFprobe container/stream
   validation, failure cleanup, and structured error mapping. Separate
-  video/audio selections produce two verified files; `mediaforge download`
+  video/audio selections produce two verified files; `mediaforge-cli download`
   merges them by default through the existing FFmpeg processing workflow
   unless `--no-process` is specified. An optional structured
   `progress_callback` exposes normalized download progress without
@@ -542,7 +567,7 @@ available through the library and the CLI.
 - **FFmpeg integration (library and CLI implemented):** lossless merging and
   remuxing with stream copy, preferring MP4 when codecs are known to be
   compatible and falling back to MKV otherwise, exposed as
-  `mediaforge process merge` and `mediaforge process remux`. No transcoding,
+  `mediaforge-cli process merge` and `mediaforge-cli process remux`. No transcoding,
   no overwritten files, no mislabeled containers, and verified safe
   publication. An optional `progress_callback` reports FFmpeg processing
   media time, duration when available, speed, and output size from real
@@ -565,7 +590,7 @@ available through the library and the CLI.
   back to the existing static summaries in non-interactive, redirected,
   piped, and dumb terminals.
 
-MediaForge does not attempt to bypass DRM or website access controls.
+mediaforge-cli does not attempt to bypass DRM or website access controls.
 
 ## Technology stack
 
@@ -590,7 +615,7 @@ MediaForge does not attempt to bypass DRM or website access controls.
   and a separate job builds and clean-installs the distributions on Ubuntu.
   Local development and verification in this repository were performed on
   macOS; Linux and Windows runtime coverage comes from CI.
-- **Package format:** MediaForge is a pure-Python package that builds a
+- **Package format:** mediaforge-cli is a pure-Python package that builds a
   platform-independent `py3-none-any` wheel and a source distribution.
 - **External media tools:** FFmpeg and FFprobe are required as separate system
   executables. They are not bundled in the Python package. FFmpeg performs
@@ -623,31 +648,28 @@ ffprobe -version
 
 ## Installation
 
-MediaForge v1.0.0 is distributed through
-[GitHub Releases](https://github.com/taji-mohammadmahdi/MediaForge/releases).
-The repository is prepared for PyPI distribution under the distribution name
-`mediaforge-cli` (version 1.0.1); publishing is performed by the Trusted
-Publishing workflow described below, while this repository preparation itself
-does not upload packages to PyPI or TestPyPI. Install a published PyPI release
-with `python -m pip install mediaforge-cli`, or install from a built wheel,
-source distribution, GitHub Release source archive, or local checkout.
+mediaforge-cli is distributed through
+[GitHub Releases](https://github.com/taji-mohammadmahdi/mediaforge-cli/releases)
+and [PyPI](https://pypi.org/project/mediaforge-cli/). This repository contains
+the v1.0.2 namespace-migration release; historical versions v1.0.1 and v1.0.0
+remain available and unchanged.
 
-The names are intentionally distinct:
+The canonical identity is consistent everywhere:
 
-| Name | Value |
+| Component | Name |
 | --- | --- |
-| PyPI distribution name | `mediaforge-cli` |
-| Python import package | `mediaforge` |
-| Console command | `mediaforge` |
+| PyPI distribution | `mediaforge-cli` |
+| GitHub repository | `mediaforge-cli` |
+| Python import package | `mediaforge_cli` |
+| Console command | `mediaforge-cli` |
 
-Installing `mediaforge-cli` provides `import mediaforge` and the `mediaforge`
-command; the distribution name does not change the import package or CLI name.
-Do not use `pip install mediaforge`, which refers to an unrelated PyPI project.
+Installing `mediaforge-cli` provides `import mediaforge_cli` and the
+`mediaforge-cli` command. Do not use `pip install mediaforge`, which refers to
+an unrelated PyPI project.
 
 ### Install from PyPI
 
-Once version 1.0.1 is published to PyPI through Trusted Publishing, install
-the distribution `mediaforge-cli` in a clean virtual environment:
+Install the latest release from PyPI in a clean virtual environment:
 
 ```bash
 python3.11 -m venv .venv
@@ -656,22 +678,29 @@ python -m pip install --upgrade pip
 python -m pip install mediaforge-cli
 ```
 
-Publication is performed by the separate Trusted Publishing workflow; this
-repository preparation itself does not upload packages to PyPI.
+To install the v1.0.2 namespace-migration release explicitly:
+
+```bash
+python -m pip install "mediaforge-cli==1.0.2"
+```
+
+Historical version 1.0.1 remains available on PyPI as `mediaforge-cli` and uses
+the legacy `mediaforge` import package and console command; version 1.0.0 remains
+available as a GitHub Release with the legacy namespace.
 
 ### Install from a built distribution
 
 Build the distributions from a checkout (see
-[Building distributions](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#building-distributions)),
+[Building distributions](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#building-distributions)),
 then install the wheel or source distribution into a clean virtual environment:
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge_cli-1.0.1-py3-none-any.whl
+python -m pip install ./dist/mediaforge_cli-1.0.2-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge_cli-1.0.1.tar.gz
+# python -m pip install ./dist/mediaforge_cli-1.0.2.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -686,24 +715,24 @@ python -m pip install .
 Verify the installation and dependency consistency:
 
 ```bash
-mediaforge --version
-mediaforge --help
-python -m mediaforge --version
-python -c "import mediaforge; print(mediaforge.__version__)"
+mediaforge-cli --version
+mediaforge-cli --help
+python -m mediaforge_cli --version
+python -c "import mediaforge_cli; print(mediaforge_cli.__version__)"
 ffmpeg -version
 ffprobe -version
 python -m pip check
 ```
 
 `python -m pip check` should print `No broken requirements found.` The
-installed `mediaforge` command must resolve to the virtual environment's
-console script; `python -m mediaforge` provides the same interface. The
-installed distribution metadata name is `mediaforge-cli`, while the import
-package and console command remain `mediaforge`.
+installed `mediaforge-cli` command must resolve to the virtual environment's
+console script; `python -m mediaforge_cli` provides the same interface. The
+installed distribution metadata name is `mediaforge-cli`, the Python import
+package is `mediaforge_cli`, and the console command is `mediaforge-cli`.
 
 ### Uninstall
 
-Remove MediaForge and its console script from the active virtual environment:
+Remove mediaforge-cli and its console script from the active virtual environment:
 
 ```bash
 python -m pip uninstall mediaforge-cli
@@ -712,10 +741,10 @@ python -m pip uninstall mediaforge-cli
 ### Reporting installation problems
 
 Open a concise issue on the
-[MediaForge issue tracker](https://github.com/taji-mohammadmahdi/MediaForge/issues)
+[mediaforge-cli issue tracker](https://github.com/taji-mohammadmahdi/mediaforge-cli/issues)
 and include:
 
-- the MediaForge version from `mediaforge --version` and how it was installed
+- the mediaforge-cli version from `mediaforge-cli --version` and how it was installed
   (PyPI `mediaforge-cli`, GitHub Release source archive, built wheel or source
   distribution, or a local checkout);
 - operating system, Python version, pip version, and FFmpeg/FFprobe versions
@@ -726,21 +755,21 @@ and include:
 
 Remove credentials, tokens, private URLs, or other sensitive values from logs.
 For suspected security vulnerabilities, follow
-[SECURITY.md](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/SECURITY.md)
+[SECURITY.md](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/SECURITY.md)
 instead of posting sensitive details in a public issue.
 
 ### Development installation
 
 ```bash
 # Clone the repository
-git clone git@github.com:taji-mohammadmahdi/MediaForge.git
-cd MediaForge
+git clone git@github.com:taji-mohammadmahdi/mediaforge-cli.git
+cd mediaforge-cli
 
 # Create and activate a virtual environment
 python3.11 -m venv .venv
 source .venv/bin/activate
 
-# Install MediaForge in editable mode with development dependencies
+# Install mediaforge-cli in editable mode with development dependencies
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
 ```
@@ -780,7 +809,7 @@ python -m pip install .
 If the media tools are not on `PATH`, pass their full paths:
 
 ```powershell
-mediaforge process remux .\recording.mkv --container mp4 `
+mediaforge-cli process remux .\recording.mkv --container mp4 `
   --ffmpeg "C:\ffmpeg\bin\ffmpeg.exe" `
   --ffprobe "C:\ffmpeg\bin\ffprobe.exe"
 ```
@@ -788,8 +817,8 @@ mediaforge process remux .\recording.mkv --container mp4 `
 > Local verification was performed on macOS. CI installs FFmpeg/FFprobe and
 > runs the full test suite on Linux, macOS, and Windows plus distribution
 > build/install checks on Ubuntu; see
-> [Continuous integration](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#continuous-integration) and
-> [Supported platforms and Python versions](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#supported-platforms-and-python-versions).
+> [Continuous integration](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#continuous-integration) and
+> [Supported platforms and Python versions](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#supported-platforms-and-python-versions).
 
 ## Building distributions
 
@@ -804,15 +833,15 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge_cli-1.0.1-py3-none-any.whl` — the pure-Python wheel
-  containing the `mediaforge` import package and console entry point,
-  excluding tests, caches, virtual environments, and local media.
-- `dist/mediaforge_cli-1.0.1.tar.gz` — the source distribution containing the
+- `dist/mediaforge_cli-1.0.2-py3-none-any.whl` — the pure-Python wheel
+  containing the `mediaforge_cli` import package and `mediaforge-cli` console
+  entry point, excluding tests, caches, virtual environments, and local media.
+- `dist/mediaforge_cli-1.0.2.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 The distribution metadata name is `mediaforge-cli`; archive filenames use the
-normalized `mediaforge_cli` form. The import package and console command
-remain `mediaforge`.
+normalized `mediaforge_cli` form. The Python import package is `mediaforge_cli`
+and the console command is `mediaforge-cli`.
 
 With a fixed `SOURCE_DATE_EPOCH`, the wheel contents are reproducible in the
 tested environment. Build and distribution artifacts live under `dist/` and
@@ -827,20 +856,20 @@ Run the packaging installation verification (requires network access to
 install runtime dependencies into clean virtual environments):
 
 ```bash
-MEDIAFORGE_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
+MEDIAFORGE_CLI_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
 ```
 
 This builds the distributions in an isolated copy, validates metadata with
 `twine check`, inspects wheel/source-distribution contents, installs both into
 separate clean virtual environments, checks `pip check`, verifies installed
-metadata and the `mediaforge` entry point, checks FFmpeg/FFprobe discovery,
+metadata and the `mediaforge-cli` entry point, checks FFmpeg/FFprobe discovery,
 and exercises installed `info`, `download`, `process merge`, and
 `process remux` commands against local media served over a local HTTP server.
 
 ## Continuous integration
 
 The GitHub Actions workflow is
-[`.github/workflows/ci.yml`](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/.github/workflows/ci.yml):
+[`.github/workflows/ci.yml`](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/.github/workflows/ci.yml):
 
 - **Lint job:** Ubuntu with Python 3.11 installs the development dependencies
   and runs `python -m ruff check .` with the Ruff configuration from
@@ -854,50 +883,50 @@ The GitHub Actions workflow is
   dependency consistency with `python -m pip check`, builds the source and
   wheel distributions with `python -m build`, validates them with
   `python -m twine check dist/*`, runs the packaging installation tests with
-  `MEDIAFORGE_PACKAGING_TESTS=1`, and uploads `dist/` as a workflow artifact.
+  `MEDIAFORGE_CLI_PACKAGING_TESTS=1`, and uploads `dist/` as a workflow artifact.
 - **Optional network job:** Available on manual `workflow_dispatch` runs with
   the `run_network_tests` input enabled. It runs
-  `tests/test_network_optional.py` with `MEDIAFORGE_NETWORK_TESTS=1`; routine
+  `tests/test_network_optional.py` with `MEDIAFORGE_CLI_NETWORK_TESTS=1`; routine
   CI does not depend on third-party websites.
 
 Routine CI does not publish packages, create tags, or create GitHub Releases.
 PyPI publication is performed by a separate tag-triggered workflow described
-under [Publishing to PyPI](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#publishing-to-pypi).
-See [Release preparation](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#release-preparation)
+under [Publishing to PyPI](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#publishing-to-pypi).
+See [Release preparation](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#release-preparation)
 for the manual release steps.
 
 ## Usage
 
 After installation, run the CLI from the activated virtual environment as
-`mediaforge`; `python -m mediaforge` exposes the same interface. Use
-`mediaforge --help`, `mediaforge COMMAND --help`, and
-`mediaforge process OPERATION --help` for built-in help.
+`mediaforge-cli`; `python -m mediaforge_cli` exposes the same interface. Use
+`mediaforge-cli --help`, `mediaforge-cli COMMAND --help`, and
+`mediaforge-cli process OPERATION --help` for built-in help.
 
 CLI requirements:
 
-- `mediaforge info` uses yt-dlp metadata extraction and network access only.
-- `mediaforge download` requires FFprobe. It additionally requires FFmpeg when
+- `mediaforge-cli info` uses yt-dlp metadata extraction and network access only.
+- `mediaforge-cli download` requires FFprobe. It additionally requires FFmpeg when
   separate video/audio streams are merged or when `--container` requests a
   remux. Use `--ffprobe` and `--ffmpeg` to supply explicit executable paths.
-- `mediaforge process merge` and `mediaforge process remux` require both
+- `mediaforge-cli process merge` and `mediaforge-cli process remux` require both
   FFmpeg and FFprobe.
 
 ### Available commands
 
 | Command | Purpose |
 | --- | --- |
-| `mediaforge info URL` | Inspect a media URL and display metadata and available formats. |
-| `mediaforge download URL` | Extract, select, download, validate, and optionally merge/process media. |
-| `mediaforge process merge VIDEO AUDIO` | Losslessly combine separate video and audio files with FFmpeg. |
-| `mediaforge process remux SOURCE --container CONTAINER` | Losslessly copy a media file into another container. |
+| `mediaforge-cli info URL` | Inspect a media URL and display metadata and available formats. |
+| `mediaforge-cli download URL` | Extract, select, download, validate, and optionally merge/process media. |
+| `mediaforge-cli process merge VIDEO AUDIO` | Losslessly combine separate video and audio files with FFmpeg. |
+| `mediaforge-cli process remux SOURCE --container CONTAINER` | Losslessly copy a media file into another container. |
 
-### `mediaforge info`
+### `mediaforge-cli info`
 
 ```bash
-mediaforge info URL [--socket-timeout SECONDS] [--proxy URL]
+mediaforge-cli info URL [--socket-timeout SECONDS] [--proxy URL]
 ```
 
-`info` delegates to `mediaforge.extraction.extract_media` and displays the
+`info` delegates to `mediaforge_cli.extraction.extract_media` and displays the
 title, ID, URL, uploader, extractor, duration, resolution, FPS, view count,
 upload date, description preview, and a table of available formats. The
 format table includes each format ID, stream type (video+audio, video only,
@@ -917,16 +946,16 @@ Examples:
 
 ```bash
 # Inspect available metadata and formats
-mediaforge info "https://example.com/video"
+mediaforge-cli info "https://example.com/video"
 
 # Use a longer network timeout
-mediaforge info "https://example.com/video" --socket-timeout 60
+mediaforge-cli info "https://example.com/video" --socket-timeout 60
 ```
 
-### `mediaforge download`
+### `mediaforge-cli download`
 
 ```bash
-mediaforge download URL [options]
+mediaforge-cli download URL [options]
 ```
 
 `download` extracts the URL, selects formats, downloads them through the
@@ -944,7 +973,7 @@ Options:
   `--format`.
 - `-f, --format FORMAT` — explicit format ID or `video_id+audio_id`
   combination instead of `--quality`. Mutually exclusive with `--quality`.
-  Unknown or malformed specifications are reported as MediaForge errors.
+  Unknown or malformed specifications are reported as mediaforge-cli errors.
 - `-o, --output DIR` — destination directory. Defaults to the current
   directory. It is created when necessary and resolved to an absolute path.
 - `--filename STEM` — base filename stem without extension. It is sanitized
@@ -980,20 +1009,20 @@ Examples:
 
 ```bash
 # Download the best available quality; separate streams are merged by default
-mediaforge download "https://example.com/video"
+mediaforge-cli download "https://example.com/video"
 
 # Download at most 720p
-mediaforge download "https://example.com/video" --quality 720p
+mediaforge-cli download "https://example.com/video" --quality 720p
 
 # Choose a specific format and keep the raw downloads unmerged
-mediaforge download "https://example.com/video" --format 137+140 --no-process
+mediaforge-cli download "https://example.com/video" --format 137+140 --no-process
 
 # Merge into MKV, remove originals, and set the base filename and directory
-mediaforge download "https://example.com/video" --container mkv \
+mediaforge-cli download "https://example.com/video" --container mkv \
   --remove-sources --filename "My Video" --output ./downloads
 
 # Supply explicit FFmpeg/FFprobe paths and timeouts
-mediaforge download "https://example.com/video" \
+mediaforge-cli download "https://example.com/video" \
   --ffmpeg /opt/homebrew/bin/ffmpeg --ffprobe /opt/homebrew/bin/ffprobe \
   --socket-timeout 60 --process-timeout 300
 ```
@@ -1004,10 +1033,10 @@ printed to standard error as `Error: ...` and return exit code `1`; partial
 downloads and temporary processing outputs are cleaned up by the underlying
 download and FFmpeg workflows.
 
-### `mediaforge process merge`
+### `mediaforge-cli process merge`
 
 ```bash
-mediaforge process merge VIDEO AUDIO [options]
+mediaforge-cli process merge VIDEO AUDIO [options]
 ```
 
 Losslessly combines one video input and one audio input using FFmpeg stream
@@ -1034,17 +1063,17 @@ Options:
 Examples:
 
 ```bash
-mediaforge process merge ./downloads/Video.f137.mp4 ./downloads/Video.f140.m4a \
+mediaforge-cli process merge ./downloads/Video.f137.mp4 ./downloads/Video.f140.m4a \
   --output ./processed
 
-mediaforge process merge video.mp4 audio.m4a --container mkv \
+mediaforge-cli process merge video.mp4 audio.m4a --container mkv \
   --output-stem Combined --timeout 120
 ```
 
-### `mediaforge process remux`
+### `mediaforge-cli process remux`
 
 ```bash
-mediaforge process remux SOURCE --container CONTAINER [options]
+mediaforge-cli process remux SOURCE --container CONTAINER [options]
 ```
 
 Copies every stream from the source file into another container using FFmpeg
@@ -1068,17 +1097,17 @@ Options:
 Examples:
 
 ```bash
-mediaforge process remux ./downloads/Recording.mp4 --container mkv \
+mediaforge-cli process remux ./downloads/Recording.mp4 --container mkv \
   --output ./processed
 
-mediaforge process remux recording.mkv --container mp4 \
+mediaforge-cli process remux recording.mkv --container mp4 \
   --output-stem Recording --timeout 120
 ```
 
 ### Progress reporting and terminal behavior
 
-When standard error is an interactive, non-dumb terminal, `mediaforge info`,
-`mediaforge download`, `mediaforge process merge`, and `mediaforge process
+When standard error is an interactive, non-dumb terminal, `mediaforge-cli info`,
+`mediaforge-cli download`, `mediaforge-cli process merge`, and `mediaforge-cli process
 remux` display a transient Rich live progress area on standard error:
 
 - The current stage is shown first (`Fetching media information`,
@@ -1113,13 +1142,13 @@ clear the transient display immediately, leaving only the final summary.
 
 ```bash
 # In an interactive terminal: stage, per-format progress, processing, summary
-mediaforge download "https://example.com/video" --output ./downloads
+mediaforge-cli download "https://example.com/video" --output ./downloads
 
 # Standard output redirected to a file; progress stays on the interactive stderr
-mediaforge download "https://example.com/video" >./summary.txt
+mediaforge-cli download "https://example.com/video" >./summary.txt
 
 # Standard error redirected or piped: no live display, static output only
-mediaforge process merge video.mp4 audio.m4a 2>./process.log
+mediaforge-cli process merge video.mp4 audio.m4a 2>./process.log
 ```
 
 ### Exit codes and error reporting
@@ -1127,12 +1156,12 @@ mediaforge process merge video.mp4 audio.m4a 2>./process.log
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Command completed successfully, or help/version was printed. |
-| `1` | Expected MediaForge domain or operational failure; a concise `Error: ...` message is printed to standard error without a traceback. |
+| `1` | Expected mediaforge-cli domain or operational failure; a concise `Error: ...` message is printed to standard error without a traceback. |
 | `2` | CLI usage error from `argparse`: missing required argument, unknown command, invalid option value, or mutually exclusive options. Usage and the error are printed to standard error. |
 | `130` | Keyboard interrupt (Ctrl-C); `Interrupted.` is printed to standard error. |
 
-`mediaforge --help`, per-command `--help`, and running `mediaforge` without a
-command exit with code `0`. Running `mediaforge process` without an operation
+`mediaforge-cli --help`, per-command `--help`, and running `mediaforge-cli` without a
+command exit with code `0`. Running `mediaforge-cli process` without an operation
 is a usage error and exits with code `2`. Successful command output is
 printed to standard output; error messages are printed to standard error.
 
@@ -1157,10 +1186,10 @@ The extraction, format-selection, download, FFmpeg processing, and validation
 libraries can be used directly:
 
 ```python
-from mediaforge.downloader import download_media
-from mediaforge.extraction import extract_media
-from mediaforge.ffmpeg import process_download, remux_media
-from mediaforge.formats import select_format
+from mediaforge_cli.downloader import download_media
+from mediaforge_cli.extraction import extract_media
+from mediaforge_cli.ffmpeg import process_download, remux_media
+from mediaforge_cli.formats import select_format
 
 extraction = extract_media("https://example.com/video")
 selection = select_format(extraction.formats, "720p")
@@ -1185,7 +1214,7 @@ invoking FFmpeg. An explicit different container requests a remux, for example
 Validated files can also be inspected directly:
 
 ```python
-from mediaforge.validation import inspect_media, validate_media
+from mediaforge_cli.validation import inspect_media, validate_media
 
 info = inspect_media("./downloads/Video.mp4")
 print(info.container, info.has_video, info.has_audio, info.size_bytes)
@@ -1203,7 +1232,7 @@ or mismatched container/stream rather than treating a successful download or
 FFmpeg exit status as sufficient. Direct processing is also available:
 
 ```python
-from mediaforge.ffmpeg import merge_video_audio, remux_media
+from mediaforge_cli.ffmpeg import merge_video_audio, remux_media
 
 merged = merge_video_audio(
     "./downloads/Video.f137.mp4",
@@ -1228,9 +1257,9 @@ terminal rendering. Callback exceptions are ignored so progress reporting
 cannot interrupt downloads or processing:
 
 ```python
-from mediaforge.downloader import download_media
-from mediaforge.ffmpeg import process_download
-from mediaforge.progress import DownloadProgress, ProcessingProgress
+from mediaforge_cli.downloader import download_media
+from mediaforge_cli.ffmpeg import process_download
+from mediaforge_cli.progress import DownloadProgress, ProcessingProgress
 
 
 def on_download(event: DownloadProgress) -> None:
@@ -1269,13 +1298,13 @@ processed = process_download(download, progress_callback=on_processing)
 behavior; `progress_callback` can be used alone or alongside it.
 `process_download`, `merge_video_audio`, and `remux_media` emit processing
 progress only when FFmpeg actually runs, so validation-only `"none"` results
-emit no processing snapshots. `mediaforge.progress` supplies
+emit no processing snapshots. `mediaforge_cli.progress` supplies
 `parse_ytdlp_progress` and `FFmpegProgressParser` for consuming raw yt-dlp
 mappings or FFmpeg `-progress` output directly.
 
 ## Quality selection
 
-Quality selection is implemented in `mediaforge.formats` as a **maximum
+Quality selection is implemented in `mediaforge_cli.formats` as a **maximum
 resolution constraint**:
 
 - `best` — highest quality available for the source.
@@ -1304,8 +1333,8 @@ Behavior details:
 - If video formats exist but none satisfy the requested maximum height,
   `FormatUnavailableError` is raised with the available heights instead of
   silently exceeding the request. The CLI exposes these presets through
-  `mediaforge download --quality` and explicit format IDs through
-  `mediaforge download --format`.
+  `mediaforge-cli download --quality` and explicit format IDs through
+  `mediaforge-cli download --format`.
 
 ## Output format behavior
 
@@ -1320,14 +1349,14 @@ transcoding:
   selection; unsupported containers are rejected with `FFmpegError`. The CLI
   exposes the same choice through `--container mp4|mkv` on `download` and
   `process` commands.
-- MediaForge never renames a file to `.mp4` when its actual container is not
+- mediaforge-cli never renames a file to `.mp4` when its actual container is not
   MP4. Output extensions are derived from the target container passed to
   FFmpeg, and FFmpeg failure prevents publication.
 - Existing files are never overwritten. Processed output names are sanitized
   and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
 - Temporary output lives inside an operation-private workspace under a trusted
   private temporary root outside the destination directory as
-  `.mediaforge-*.{mp4|mkv}` and is published only after FFprobe verifies its
+  `.mediaforge-cli-*.{mp4|mkv}` and is published only after FFprobe verifies its
   actual container and expected stream layout. Because the private root and
   workspace are not entries in the public output directory, an attacker with
   write access to that directory cannot rename or replace the workspace to
@@ -1373,7 +1402,7 @@ no duration, processing continues and progress is shown without a percentage.
   validation API as appropriate. The CLI equivalents are `--ffmpeg` and
   `--ffprobe`. On Windows, open a new terminal after installing FFmpeg and
   quote full paths, for example `"C:\ffmpeg\bin\ffmpeg.exe"`.
-- **Installation reports no compatible Python version** — MediaForge requires
+- **Installation reports no compatible Python version** — mediaforge-cli requires
   Python 3.11 or newer. Check `python --version` (or `py -3.11 --version` on
   Windows) and recreate the virtual environment with a supported interpreter.
 - **`pip install .` or `python -m build` cannot download build dependencies** —
@@ -1381,24 +1410,25 @@ no duration, processing continues and progress is shown without a percentage.
   access to the index, or install those build dependencies first and use
   `python -m pip install --no-build-isolation .` or
   `python -m build --no-isolation`.
-- **`mediaforge` command not found** — activate the virtual environment
+- **`mediaforge-cli` command not found** — activate the virtual environment
   (`source .venv/bin/activate`) or reinstall with `pip install -e ".[dev]"`.
-  `python -m mediaforge` provides the same CLI when the console script is not
+  `python -m mediaforge_cli` provides the same CLI when the console script is not
   on `PATH`.
-- **`pip install mediaforge` installs the wrong project** — MediaForge's
-  PyPI distribution name is `mediaforge-cli`; the import package and console
-  command remain `mediaforge`. Use `python -m pip install mediaforge-cli`
-  once the PyPI release is available.
+- **`pip install mediaforge` installs the wrong project** — mediaforge-cli's
+  PyPI distribution name is `mediaforge-cli`; the Python import package is
+  `mediaforge_cli` and the console command is `mediaforge-cli`. Use
+  `python -m pip install mediaforge-cli`.
 - **`mediaforge-cli` cannot be found on PyPI** — confirm the release has been
   published through the Trusted Publishing workflow and that you are using the
-  distribution name `mediaforge-cli` (not `mediaforge`). Until the package is
-  available on PyPI, install from a GitHub Release source archive, a built
-  wheel or source distribution, or a local checkout.
+  distribution name `mediaforge-cli` (not the unrelated `mediaforge` project).
+  If installation from PyPI is unavailable in your environment, install from a
+  GitHub Release source archive, a built wheel or source distribution, or a
+  local checkout.
 - **CLI exits with code 2** — the command line was invalid or incomplete.
   `argparse` prints usage and the error to standard error; run
-  `mediaforge COMMAND --help` (or `mediaforge process OPERATION --help`) to
+  `mediaforge-cli COMMAND --help` (or `mediaforge-cli process OPERATION --help`) to
   see the accepted arguments.
-- **CLI exits with code 1** — an expected MediaForge error occurred and was
+- **CLI exits with code 1** — an expected mediaforge-cli error occurred and was
   printed to standard error as `Error: ...`; follow the message to correct
   the URL, format selection, output path, FFmpeg/FFprobe installation, or
   media validation failure.
@@ -1407,14 +1437,14 @@ no duration, processing continues and progress is shown without a percentage.
   error, non-interactive execution, `TERM=dumb`, and `TERM=unknown` print only
   the static result summaries. Operations that finish very quickly also clear
   their transient display immediately, leaving only the summary. Run
-  `mediaforge download URL` in an interactive terminal to see the staged
+  `mediaforge-cli download URL` in an interactive terminal to see the staged
   progress display; final results and errors are always available without it.
 - **Processing progress has no percentage** — the total media duration is
   probed with FFprobe on a best-effort basis. If FFprobe cannot report a
   duration for the inputs, processing rows show the reported processed media
   time and speed without inventing a percentage. Download progress percentages
   are omitted when neither exact nor estimated totals are reported by yt-dlp.
-- **Progress values are missing or unusual** — MediaForge never fabricates
+- **Progress values are missing or unusual** — mediaforge-cli never fabricates
   sizes, speeds, ETAs, or percentages. Missing, malformed, negative,
   non-finite, or `N/A` values are ignored, and estimated download totals are
   marked with `~`. The underlying download or processing operation is not
@@ -1432,17 +1462,17 @@ no duration, processing continues and progress is shown without a percentage.
   incomplete media, and a timeout leaves no newly published output.
 - **Unsupported output container** — FFmpeg processing and CLI `--container`
   options support only `mp4` and `mkv`; omit `container` in the library (or
-  `--container` in the CLI) to let MediaForge select a lossless target.
+  `--container` in the CLI) to let mediaforge-cli select a lossless target.
 - **FFmpeg processing failed** — inspect `FFmpegExecutionError.command`,
   `returncode`, and `stderr`; verify the input files are valid media and supply
   a compatible explicit container if needed. No processed output is published
   on failure.
 - **Unsupported URL** — not every site is supported by yt-dlp; check yt-dlp's
   supported-sites list.
-- **Authentication required** — MediaForge does not bypass logins or DRM.
+- **Authentication required** — mediaforge-cli does not bypass logins or DRM.
 - **Interrupted download** — re-run the command; resumable downloads are used
   where the source supports them.
-- **Restricted network destination** — MediaForge only accesses public HTTP(S)
+- **Restricted network destination** — mediaforge-cli only accesses public HTTP(S)
   destinations. URLs using loopback, private, link-local, unique-local,
   unspecified, reserved, multicast, special-use, or IPv4-mapped/6to4/Teredo/
   NAT64 restricted addresses, `localhost`/internal hostnames, or encoded host
@@ -1471,7 +1501,7 @@ no duration, processing continues and progress is shown without a percentage.
 ## Project structure
 
 ```
-MediaForge/
+mediaforge-cli/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml
@@ -1495,7 +1525,7 @@ MediaForge/
 ├── pyproject.toml
 ├── requirements.txt
 ├── src/
-│   └── mediaforge/
+│   └── mediaforge_cli/
 │       ├── __init__.py
 │       ├── __main__.py
 │       ├── _diagnostics.py
@@ -1550,9 +1580,9 @@ MediaForge/
     └── test_validation_metadata.py
 ```
 
-- `mediaforge.progress` contains terminal-independent event models, parsers,
+- `mediaforge_cli.progress` contains terminal-independent event models, parsers,
   and formatting helpers.
-- `mediaforge.cli._progress` contains the Rich terminal renderer used by the
+- `mediaforge_cli.cli._progress` contains the Rich terminal renderer used by the
   CLI command handlers.
 - `pyproject.toml`, `MANIFEST.in`, `CHANGELOG.md`, and
   `.github/workflows/ci.yml` define packaging, source distribution contents,
@@ -1568,7 +1598,7 @@ The deterministic suite includes complete-system verification in
 the real CLI handlers and library APIs with a deterministic fake yt-dlp
 transport (no network access). It verifies:
 
-- Full `mediaforge download` lifecycles for separate video/audio streams
+- Full `mediaforge-cli download` lifecycles for separate video/audio streams
   (including interactive progress and `--remove-sources`), muxed remuxing, and
   validation-only results that do not require FFmpeg.
 - Real FFprobe verification of output existence, non-empty size, container,
@@ -1588,16 +1618,16 @@ transport (no network access). It verifies:
 
 Optional live-network verification is in `tests/test_network_optional.py`. It
 is skipped by default so the routine suite stays deterministic and offline.
-Set `MEDIAFORGE_NETWORK_TESTS=1` to run real yt-dlp extraction, downloading,
-progress callbacks, FFprobe validation, `mediaforge info`, and
-`mediaforge download` against the public W3C Sintel trailer URL
+Set `MEDIAFORGE_CLI_NETWORK_TESTS=1` to run real yt-dlp extraction, downloading,
+progress callbacks, FFprobe validation, `mediaforge-cli info`, and
+`mediaforge-cli download` against the public W3C Sintel trailer URL
 (`https://media.w3.org/2010/05/sintel/trailer.mp4`). Override the URL with
-`MEDIAFORGE_NETWORK_URL` if needed. These tests require network access,
+`MEDIAFORGE_CLI_NETWORK_URL` if needed. These tests require network access,
 yt-dlp network operation, FFprobe, and reachable external media; they are not
 part of the routine offline suite:
 
 ```bash
-MEDIAFORGE_NETWORK_TESTS=1 pytest tests/test_network_optional.py
+MEDIAFORGE_CLI_NETWORK_TESTS=1 pytest tests/test_network_optional.py
 ```
 
 Known verification limits:
@@ -1620,32 +1650,37 @@ Known verification limits:
 - Packaging installation tests build distributions and install runtime
   dependencies into clean virtual environments, so they require network access
   to the package index and the `.[dev,release]` tooling. They are skipped in
-  the routine offline suite unless `MEDIAFORGE_PACKAGING_TESTS=1` is set.
+  the routine offline suite unless `MEDIAFORGE_CLI_PACKAGING_TESTS=1` is set.
 
 ## Publishing to PyPI
 
-MediaForge is prepared for distribution on PyPI under the distribution name
-`mediaforge-cli`. Version 1.0.1 is the prepared first PyPI release; publishing
-is performed by the tag-triggered Trusted Publishing workflow below, not by
-this repository preparation itself. The existing `v1.0.0` tag and GitHub
-Release remain unchanged and must not be reused for the renamed PyPI
-distribution.
+The existing PyPI project is
+[mediaforge-cli](https://pypi.org/project/mediaforge-cli/) and remains the
+same project for versions 1.0.1 and 1.0.2. Version 1.0.2 is the complete
+namespace-migration release; versions 1.0.0 and 1.0.1 remain unchanged. The
+GitHub repository was renamed from `MediaForge` to `mediaforge-cli`, preserving
+history, issues, pull requests, Actions, Releases, tags, default branch, and
+visibility.
 
 ### Trusted Publishing workflow
 
-[`.github/workflows/publish.yml`](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/.github/workflows/publish.yml)
+[`.github/workflows/publish.yml`](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/.github/workflows/publish.yml)
 contains two jobs and runs only when a version tag matching `v*` is pushed:
 
 - **Build job:** runs with read-only `contents: read` permissions, verifies
   that the tag is a `vMAJOR.MINOR.PATCH` tag whose version matches
-  `src/mediaforge/__init__.py`, that the distribution is `mediaforge-cli`, and
-  that `v1.0.0` is rejected; builds the wheel and source distribution;
-  validates metadata and the rendered README with
-  `python -m twine check dist/*` using the PyPI Markdown renderer; inspects
-  archive contents and metadata; installs the wheel into a clean virtual
-  environment and verifies `pip check`, `import mediaforge`, and
-  `mediaforge --version`; then uploads the two distributions as a workflow
-  artifact.
+  `src/mediaforge_cli/__init__.py`, that the distribution is `mediaforge-cli`,
+  that the only console entry point is
+  `mediaforge-cli = mediaforge_cli.cli:main`, that `src/mediaforge` no longer
+  exists, and that historical tags `v1.0.0` and `v1.0.1` are rejected; builds
+  the wheel and source distribution; validates metadata and the rendered README
+  with `python -m twine check dist/*` using the PyPI Markdown renderer;
+  inspects archive contents and metadata, rejecting the legacy `mediaforge/`
+  namespace and legacy entry point; installs the wheel into a clean virtual
+  environment and verifies `pip check`, `import mediaforge_cli`, the absence
+  of the legacy `mediaforge` import namespace and executable, and
+  `mediaforge-cli --version`/`--help`; then uploads the two distributions as
+  a workflow artifact.
 - **Publish job:** depends on the build job, runs in the GitHub Environment
   `pypi` with required approval, receives only `id-token: write`, downloads
   the verified artifact, re-verifies the exact `mediaforge_cli-*` filenames,
@@ -1655,66 +1690,59 @@ contains two jobs and runs only when a version tag matching `v*` is pushed:
 
 The workflow uses `pypa/gh-action-pypi-publish@release/v1` with PyPI's
 default attestation generation and `print-hash: true`. It never publishes on
-branch pushes or pull requests, and the `v1.0.0` guard prevents the existing
-GitHub Release tag from being published under the new distribution name.
+branch pushes or pull requests, and the historical-tag guard prevents the
+existing v1.0.0 and v1.0.1 releases from being republished.
 
 ### PyPI Trusted Publisher configuration
 
-Before the first publication (while `mediaforge-cli` does not yet exist on
-PyPI), the repository owner must create a **pending Trusted Publisher** on
-PyPI (this external manual step has not been performed in this repository):
+The PyPI project already exists. Its Trusted Publisher must match the renamed
+GitHub repository:
 
-1. Sign in to PyPI (with 2FA enabled) and open the account publishing page:
-   [https://pypi.org/manage/account/publishing/](https://pypi.org/manage/account/publishing/).
-2. Under **Add a new pending publisher**, choose **GitHub Actions** and enter:
+| Field | Value |
+| --- | --- |
+| PyPI Project Name | `mediaforge-cli` |
+| Owner | `taji-mohammadmahdi` |
+| Repository name | `mediaforge-cli` |
+| Workflow name | `publish.yml` |
+| Environment name | `pypi` |
 
-   | Field | Value |
-   | --- | --- |
-   | PyPI Project Name | `mediaforge-cli` |
-   | Owner | `taji-mohammadmahdi` |
-   | Repository name | `MediaForge` |
-   | Workflow name | `publish.yml` |
-   | Environment name | `pypi` |
+Update the existing Trusted Publisher's repository field from `MediaForge` to
+`mediaforge-cli` in the PyPI project's publishing settings before publishing
+v1.0.2. The GitHub Environment `pypi` is configured with a required reviewer
+for manual deployment approval and a tag deployment policy restricted to `v*`
+tags. Verify or change that environment in the repository's
+**Settings → Environments → pypi** page.
 
-3. Save the pending publisher. PyPI converts it into a normal publisher after
-   the first successful publication.
-4. Do not add a TestPyPI publisher unless TestPyPI publication is separately
-   desired; the workflow currently targets production PyPI only.
-
-The PyPI pending publisher is the only externally pending setup step. The
-workflow file is committed to the repository, and the GitHub Environment
-`pypi` is configured with a required reviewer for manual deployment approval
-and a tag deployment policy restricted to `v*` tags. Verify or change that
-environment in the repository's **Settings → Environments → pypi** page.
-
-### Publication procedure (future, explicitly authorized)
+### Publication procedure
 
 1. Confirm the `main` commit is green in the routine CI workflow.
-2. Create an annotated `v1.0.1` tag on the audited commit and push only that
-   tag (do not modify `v1.0.0`).
-3. The `publish.yml` workflow builds and verifies the distributions; approve
+2. Confirm the PyPI Trusted Publisher uses repository `mediaforge-cli`,
+   workflow `publish.yml`, and environment `pypi`.
+3. Create an annotated `v1.0.2` tag on the verified commit and push only that
+   tag (do not modify `v1.0.0` or `v1.0.1`).
+4. The `publish.yml` workflow builds and verifies the distributions; approve
    the `pypi` environment deployment when prompted.
-4. Verify the PyPI project page and run
+5. Verify the PyPI project page and run
    `python -m pip install mediaforge-cli` in a clean virtual environment, then
-   verify `mediaforge --version` and `import mediaforge`.
-5. Confirm the existing `v1.0.0` tag and GitHub Release are unchanged.
-
-No package has been uploaded to PyPI or TestPyPI as part of this preparation.
+   verify `mediaforge-cli --version`, `mediaforge-cli --help`, and
+   `import mediaforge_cli`.
+6. Confirm the existing `v1.0.0` and `v1.0.1` tags and GitHub Releases are
+   unchanged.
 
 ## Release preparation
 
-MediaForge v1.0.0 is the first stable release and is published as a GitHub
-Release with GitHub's automatically generated source archives. The current
-development tree prepares version 1.0.1 for PyPI distribution as
-`mediaforge-cli`; publishing is performed by the tag-triggered Trusted
-Publishing workflow, not by the repository preparation itself.
-See [Publishing to PyPI](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#publishing-to-pypi).
+mediaforge-cli v1.0.2 is the complete namespace-migration release. Version
+1.0.0 was the first stable release, and version 1.0.1 was the first PyPI
+release under the distribution name `mediaforge-cli`; both historical releases
+and their tags remain unchanged. Publishing is performed by the tag-triggered
+Trusted Publishing workflow.
+See [Publishing to PyPI](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md#publishing-to-pypi).
 
 Release checklist:
 
 1. Confirm the MIT License and its package metadata are included in the
    release distributions, and verify the repository's license visibility.
-2. Update the single-source version in `src/mediaforge/__init__.py` (the build
+2. Update the single-source version in `src/mediaforge_cli/__init__.py` (the build
    backend reads it dynamically), finalize the corresponding `CHANGELOG.md`
    entry, and keep `requirements.txt` in sync with the runtime dependencies in
    `pyproject.toml`.
@@ -1722,8 +1750,8 @@ Release checklist:
    Ruff, compile checks, and dependency checks:
    ```bash
    pytest -q
-   MEDIAFORGE_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
-   MEDIAFORGE_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
+   MEDIAFORGE_CLI_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
+   MEDIAFORGE_CLI_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
    python -m ruff check .
    python -m compileall -q src tests
    python -m pip check
@@ -1744,17 +1772,17 @@ Release checklist:
    on the exact verified commit. For a GitHub Release, publish it manually;
    for PyPI, push the tag to trigger `publish.yml`, approve the `pypi`
    environment deployment, and verify the PyPI project page. Do not reuse the
-   historical `v1.0.0` tag for the renamed PyPI distribution.
+   historical `v1.0.0` or `v1.0.1` tags for a new publication.
 
-The v1.0.0 release and the v1.0.1 preparation use the stable
+The v1.0.0, v1.0.1, and v1.0.2 releases use the stable
 `Development Status :: 5 - Production/Stable` classifier. Routine CI does not
 publish packages, create tags, or create GitHub Releases.
 
 ## Development
 
-See [CONTRIBUTING.md](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/CONTRIBUTING.md)
+See [CONTRIBUTING.md](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/CONTRIBUTING.md)
 for development and pull-request guidance and
-[SECURITY.md](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/SECURITY.md)
+[SECURITY.md](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/SECURITY.md)
 for security reporting expectations.
 
 ```bash
@@ -1798,13 +1826,13 @@ clean-environment wheel/sdist installation, and installed CLI execution.
 These routine tests do not require external websites or network access;
 real-media integration tests skip cleanly when FFmpeg, FFprobe, or
 required encoders are unavailable. Optional live-network tests are skipped
-unless `MEDIAFORGE_NETWORK_TESTS=1` is set, and packaging installation tests
-are skipped unless `MEDIAFORGE_PACKAGING_TESTS=1` is set and the build/twine
+unless `MEDIAFORGE_CLI_NETWORK_TESTS=1` is set, and packaging installation tests
+are skipped unless `MEDIAFORGE_CLI_PACKAGING_TESTS=1` is set and the build/twine
 tooling is available.
 
 ## License
 
-MediaForge is licensed under the
-[MIT License](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/LICENSE).
-See [LICENSE](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/LICENSE)
+mediaforge-cli is licensed under the
+[MIT License](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/LICENSE).
+See [LICENSE](https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/LICENSE)
 for the full license text.

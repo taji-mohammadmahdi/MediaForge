@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-    { name = "MediaForge contributors" },
+    { name = "mediaforge-cli contributors" },
 ]
 keywords = ["yt-dlp", "ffmpeg", "media", "downloader", "cli"]
 classifiers = [
@@ -44,21 +44,21 @@ release = [
 ]
 
 [project.scripts]
-mediaforge = "mediaforge.cli:main"
+mediaforge-cli = "mediaforge_cli.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/taji-mohammadmahdi/MediaForge"
-Documentation = "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md"
-Repository = "https://github.com/taji-mohammadmahdi/MediaForge"
-Issues = "https://github.com/taji-mohammadmahdi/MediaForge/issues"
-Changelog = "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/taji-mohammadmahdi/mediaforge-cli"
+Documentation = "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md"
+Repository = "https://github.com/taji-mohammadmahdi/mediaforge-cli"
+Issues = "https://github.com/taji-mohammadmahdi/mediaforge-cli/issues"
+Changelog = "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/CHANGELOG.md"
 
 [tool.setuptools.dynamic]
-version = {attr = "mediaforge.__version__"}
+version = {attr = "mediaforge_cli.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["mediaforge*"]
+include = ["mediaforge_cli*"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

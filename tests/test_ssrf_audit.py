@@ -25,25 +25,25 @@ import yt_dlp.downloader.external as external_downloader_module
 import yt_dlp.downloader.rtmp as rtmp_module
 import yt_dlp.postprocessor.ffmpeg as ffmpeg_pp_module
 
-from mediaforge import _network
-from mediaforge import downloader as downloader_module
-from mediaforge import extraction as extraction_module
-from mediaforge import validation as validation_module
-from mediaforge._network import (
+from mediaforge_cli import _network
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import extraction as extraction_module
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli._network import (
     RestrictedNetworkError,
     SecureYoutubeDL,
     is_restricted_address,
     validate_proxy_url,
 )
-from mediaforge.cli import build_parser
-from mediaforge.errors import InvalidURLError, NetworkError
-from mediaforge.extraction import (
+from mediaforge_cli.cli import build_parser
+from mediaforge_cli.errors import InvalidURLError, NetworkError
+from mediaforge_cli.extraction import (
     ExtractionResult,
     MediaMetadata,
     extract_media,
     validate_media_url,
 )
-from mediaforge.formats import MediaFormat, select_format
+from mediaforge_cli.formats import MediaFormat, select_format
 
 PAGE = (
     b"<html><head><title>Proxy Fixture Page</title></head>"
@@ -986,7 +986,7 @@ def blocked(name, *args, **kwargs):
     return original(name, *args, **kwargs)
 
 builtins.__import__ = blocked
-from mediaforge._network import SecureYoutubeDL
+from mediaforge_cli._network import SecureYoutubeDL
 
 with SecureYoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
     handlers = ydl._request_director.handlers
@@ -1010,8 +1010,8 @@ class TestCliProxyForwarding:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        from mediaforge.cli import info as info_command
-        from mediaforge.cli import main
+        from mediaforge_cli.cli import info as info_command
+        from mediaforge_cli.cli import main
 
         captured: dict[str, Any] = {}
         extraction = ExtractionResult(
@@ -1055,8 +1055,8 @@ class TestCliProxyForwarding:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        from mediaforge.cli import download as download_command
-        from mediaforge.cli import main
+        from mediaforge_cli.cli import download as download_command
+        from mediaforge_cli.cli import main
 
         captured: dict[str, Any] = {}
         extraction = ExtractionResult(
@@ -1120,7 +1120,7 @@ class TestCliProxyForwarding:
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        from mediaforge.cli import main
+        from mediaforge_cli.cli import main
 
         with pytest.raises(SystemExit) as excinfo:
             main(

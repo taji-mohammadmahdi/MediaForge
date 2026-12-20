@@ -1,4 +1,4 @@
-"""Deterministic end-to-end verification for the complete MediaForge system.
+"""Deterministic end-to-end verification for the complete mediaforge-cli system.
 
 These tests combine real local FFmpeg/FFprobe fixtures and the real CLI and
 library workflows with a deterministic fake yt-dlp transport. They do not
@@ -28,24 +28,24 @@ from ._integration_helpers import (
     run_real_ffmpeg,
     strip_ansi,
 )
-from mediaforge import downloader as downloader_module
-from mediaforge.cli import build_parser, main
-from mediaforge.cli import download as download_command
-from mediaforge.downloader import download_media
-from mediaforge.errors import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli.cli import build_parser, main
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.downloader import download_media
+from mediaforge_cli.errors import (
     FFmpegExecutionError,
     FormatUnavailableError,
     InvalidFormatError,
 )
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.ffmpeg import merge_video_audio, process_download, remux_media
-from mediaforge.formats import (
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.ffmpeg import merge_video_audio, process_download, remux_media
+from mediaforge_cli.formats import (
     FormatSelection,
     MediaFormat,
     select_format,
     select_formats_by_id,
 )
-from mediaforge.validation import inspect_media
+from mediaforge_cli.validation import inspect_media
 
 VALID_URL = "https://example.com/watch?v=e2e123"
 

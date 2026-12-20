@@ -1,4 +1,4 @@
-"""The ``mediaforge download`` command."""
+"""The ``mediaforge-cli download`` command."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import argparse
 from rich.console import Console
 from rich.markup import escape
 
-from mediaforge._redact import redact_sensitive_text
-from mediaforge.cli._common import (
+from mediaforge_cli._redact import redact_sensitive_text
+from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
     format_size,
     operation_label,
@@ -16,17 +16,17 @@ from mediaforge.cli._common import (
     processing_container,
     proxy_url,
 )
-from mediaforge.cli._output import make_console
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.downloader import DownloadResult, download_media
-from mediaforge.errors import InvalidQualityError
-from mediaforge.extraction import (
+from mediaforge_cli.cli._output import make_console
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.downloader import DownloadResult, download_media
+from mediaforge_cli.errors import InvalidQualityError
+from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     extract_media,
 )
-from mediaforge.ffmpeg import ProcessedMedia, process_download
-from mediaforge.formats import (
+from mediaforge_cli.ffmpeg import ProcessedMedia, process_download
+from mediaforge_cli.formats import (
     Quality,
     parse_quality,
     select_format,
@@ -195,7 +195,7 @@ def render_download_result(
         console.print(
             "[yellow]Note:[/yellow] Separate video and audio streams were "
             "downloaded but not merged. Run "
-            "`mediaforge process merge VIDEO AUDIO` to combine them."
+            "`mediaforge-cli process merge VIDEO AUDIO` to combine them."
         )
 
 

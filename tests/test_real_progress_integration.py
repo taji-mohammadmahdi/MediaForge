@@ -18,13 +18,13 @@ from ._integration_helpers import (
     require_tool,
     run_real_ffmpeg,
 )
-from mediaforge.cli import build_parser
-from mediaforge.downloader import DownloadedFile, DownloadResult
-from mediaforge.extraction import MediaMetadata
-from mediaforge.ffmpeg import merge_video_audio, process_download, remux_media
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.progress import ProcessingProgress
-from mediaforge.validation import inspect_media
+from mediaforge_cli.cli import build_parser
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult
+from mediaforge_cli.extraction import MediaMetadata
+from mediaforge_cli.ffmpeg import merge_video_audio, process_download, remux_media
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.progress import ProcessingProgress
+from mediaforge_cli.validation import inspect_media
 
 VALID_URL = "https://example.com/watch?v=abc123"
 requires_real_ffmpeg = pytest.mark.skipif(

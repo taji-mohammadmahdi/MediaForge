@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from mediaforge import filenames
-from mediaforge.errors import FilenameError
-from mediaforge.filenames import (
+from mediaforge_cli import filenames
+from mediaforge_cli.errors import FilenameError
+from mediaforge_cli.filenames import (
     DEFAULT_FILENAME_STEM,
     build_filename,
     normalize_extension,

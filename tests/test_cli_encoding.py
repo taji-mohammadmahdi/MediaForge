@@ -14,17 +14,17 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from mediaforge import __version__
-from mediaforge.cli import main
-from mediaforge.cli import download as download_command
-from mediaforge.cli import info as info_command
-from mediaforge.cli._output import SafeTextStream, make_console
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.downloader import DownloadedFile, DownloadResult
-from mediaforge.errors import NetworkError
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.progress import DownloadProgress, ProcessingProgress
+from mediaforge_cli import __version__
+from mediaforge_cli.cli import main
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.cli import info as info_command
+from mediaforge_cli.cli._output import SafeTextStream, make_console
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult
+from mediaforge_cli.errors import NetworkError
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.progress import DownloadProgress, ProcessingProgress
 
 VALID_URL = "https://example.com/watch?v=abc123"
 PERSIAN_TITLE = "سلام دنیا"
@@ -327,7 +327,7 @@ class TestStrictNonUTF8Streams:
         help_output = stream_text(
             streams.out_stream, streams.out_raw
         )
-        assert "usage: mediaforge" in help_output
+        assert "usage: mediaforge-cli" in help_output
         assert "download" in help_output
         assert stream_text(streams.err_stream, streams.err_raw) == ""
 
@@ -343,8 +343,8 @@ class TestStrictNonUTF8Streams:
             streams.out_stream, streams.out_raw
         )
         assert version_output in (
-            f"mediaforge {__version__}\n",
-            f"mediaforge {__version__}\r\n",
+            f"mediaforge-cli {__version__}\n",
+            f"mediaforge-cli {__version__}\r\n",
         )
 
         streams = install_text_streams(
@@ -366,7 +366,7 @@ class TestStrictNonUTF8Streams:
             streams.err_stream, streams.err_raw
         )
         assert stream_text(streams.out_stream, streams.out_raw) == ""
-        assert "usage: mediaforge download" in error_output
+        assert "usage: mediaforge-cli download" in error_output
         assert "Unsupported quality" in error_output
         assert "?" in error_output
         assert PERSIAN_TITLE not in error_output
@@ -417,11 +417,11 @@ class TestStrictNonUTF8Streams:
             "errors='strict', write_through=True)\n"
             "sys.stdout = out\n"
             "sys.stderr = err\n"
-            "from mediaforge.cli import main\n"
-            "from mediaforge.cli import info as info_command\n"
-            "from mediaforge.extraction import ExtractionResult, "
+            "from mediaforge_cli.cli import main\n"
+            "from mediaforge_cli.cli import info as info_command\n"
+            "from mediaforge_cli.extraction import ExtractionResult, "
             "MediaMetadata\n"
-            "from mediaforge.formats import MediaFormat\n"
+            "from mediaforge_cli.formats import MediaFormat\n"
             "url = 'https://example.com/watch?v=abc123'\n"
             f"title = {title_literal}\n"
             "extraction = ExtractionResult(\n"
@@ -581,7 +581,7 @@ class TestStreamIsolation:
             "errors='strict', write_through=True)\n"
             "sys.stdout = out\n"
             "sys.stderr = err\n"
-            "import mediaforge.cli\n"
+            "import mediaforge_cli.cli\n"
             "assert sys.stdout is out\n"
             "assert sys.stderr is err\n"
             "assert out.errors == 'strict'\n"

@@ -1,4 +1,4 @@
-# Source distribution contents for MediaForge.
+# Source distribution contents for mediaforge-cli.
 # Runtime and development dependencies are declared in pyproject.toml.
 
 include README.md
@@ -7,7 +7,7 @@ include CONTRIBUTING.md
 include SECURITY.md
 include requirements.txt
 
-recursive-include src/mediaforge *.py
+recursive-include src/mediaforge_cli *.py
 recursive-include tests *.py
 
 global-exclude __pycache__/* *.py[cod] .DS_Store

@@ -1,4 +1,4 @@
-"""Shared helpers for MediaForge command-line commands.
+"""Shared helpers for mediaforge-cli command-line commands.
 
 This module contains argument validators and small formatting helpers used
 by the CLI layer. It does not contain media processing or download logic;
@@ -10,14 +10,14 @@ from __future__ import annotations
 import argparse
 import math
 
-from mediaforge._network import validate_proxy_url
-from mediaforge.progress import format_bytes, format_duration as _format_duration
+from mediaforge_cli._network import validate_proxy_url
+from mediaforge_cli.progress import format_bytes, format_duration as _format_duration
 
 EXIT_SUCCESS = 0
 """Exit code for a successful command."""
 
 EXIT_ERROR = 1
-"""Exit code for an expected MediaForge domain or operational failure."""
+"""Exit code for an expected mediaforge-cli domain or operational failure."""
 
 EXIT_INTERRUPTED = 130
 """Exit code used when the user interrupts a command."""

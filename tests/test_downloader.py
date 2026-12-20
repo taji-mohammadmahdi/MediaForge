@@ -1,4 +1,4 @@
-"""Tests for the MediaForge yt-dlp download engine."""
+"""Tests for the mediaforge-cli yt-dlp download engine."""
 
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ from yt_dlp.utils import (
     UnsupportedError,
 )
 
-from mediaforge import downloader as downloader_module
-from mediaforge import extraction as extraction_module
-from mediaforge.downloader import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import extraction as extraction_module
+from mediaforge_cli.downloader import (
     DownloadedFile,
     DownloadResult,
     download_media,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
     DownloadError,
@@ -41,13 +41,13 @@ from mediaforge.errors import (
     PermissionDeniedError,
     UnsupportedURLError,
 )
-from mediaforge.extraction import (
+from mediaforge_cli.extraction import (
     ExtractionResult,
     MediaMetadata,
     extract_media,
 )
-from mediaforge.filenames import MAX_FILENAME_BYTES, build_filename
-from mediaforge.formats import (
+from mediaforge_cli.filenames import MAX_FILENAME_BYTES, build_filename
+from mediaforge_cli.formats import (
     FormatSelection,
     MediaFormat,
     select_format,
@@ -1638,7 +1638,7 @@ def read_child_line(
 
 def assert_no_temporary_artifacts(directory: Path) -> None:
     for entry in directory.iterdir():
-        assert not entry.name.startswith(".mediaforge-download-"), entry.name
+        assert not entry.name.startswith(".mediaforge-cli-download-"), entry.name
         assert not entry.name.endswith((".part", ".ytdl")), entry.name
 
 
@@ -1647,9 +1647,9 @@ import json
 import sys
 from pathlib import Path
 
-from mediaforge import downloader as downloader_module
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.formats import FormatSelection, MediaFormat
 
 output_dir = Path(sys.argv[1])
 content = sys.argv[2].encode("utf-8")
@@ -2133,7 +2133,7 @@ class TestConcurrentDownloads:
         fake_ytdlp: Any,
         tmp_path: Path,
     ) -> None:
-        stale_workspace = tmp_path / ".mediaforge-download-orphan"
+        stale_workspace = tmp_path / ".mediaforge-cli-download-orphan"
         stale_workspace.mkdir()
         stale_file = stale_workspace / "partial.bin"
         stale_file.write_bytes(b"stale-workspace-content")
@@ -2222,7 +2222,7 @@ class TestDownloadConcurrencyFailureHandling:
         entries = list(tmp_path.iterdir())
         assert len(entries) == 1
         assert entries[0].is_dir()
-        assert entries[0].name.startswith(".mediaforge-download-")
+        assert entries[0].name.startswith(".mediaforge-cli-download-")
 
     def test_success_cleanup_failure_is_reported_without_losing_output(
         self,
@@ -2257,7 +2257,7 @@ class TestDownloadConcurrencyFailureHandling:
         assert len(entries) == 2
         workspace = next(entry for entry in entries if entry != final)
         assert workspace.is_dir()
-        assert workspace.name.startswith(".mediaforge-download-")
+        assert workspace.name.startswith(".mediaforge-cli-download-")
 
     def test_system_exit_cleans_workspace_and_propagates(
         self,
@@ -2313,7 +2313,7 @@ def test_concurrent_download_processes_publish_distinct_outputs(
         assert len(entries) == 2
         assert all(
             entry.is_dir()
-            and entry.name.startswith(".mediaforge-download-")
+            and entry.name.startswith(".mediaforge-cli-download-")
             for entry in entries
         )
         assert not any(entry.name.startswith("Shared") for entry in entries)

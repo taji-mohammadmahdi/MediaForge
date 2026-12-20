@@ -1,11 +1,11 @@
-"""Optional live-network verification for MediaForge.
+"""Optional live-network verification for mediaforge-cli.
 
 These tests exercise real yt-dlp extraction and downloading against a public
-media URL. They are skipped unless ``MEDIAFORGE_NETWORK_TESTS=1`` is set, so
+media URL. They are skipped unless ``MEDIAFORGE_CLI_NETWORK_TESTS=1`` is set, so
 the routine deterministic test suite never requires network access.
 
 The default URL is the public W3C Sintel trailer sample. Override it with the
-``MEDIAFORGE_NETWORK_URL`` environment variable if needed.
+``MEDIAFORGE_CLI_NETWORK_URL`` environment variable if needed.
 """
 
 from __future__ import annotations
@@ -19,23 +19,23 @@ import pytest
 from rich.console import Console
 
 from ._integration_helpers import plain
-from mediaforge.cli import build_parser, main
-from mediaforge.downloader import download_media
-from mediaforge.extraction import extract_media
-from mediaforge.ffmpeg import process_download
-from mediaforge.formats import select_format
-from mediaforge.validation import inspect_media
+from mediaforge_cli.cli import build_parser, main
+from mediaforge_cli.downloader import download_media
+from mediaforge_cli.extraction import extract_media
+from mediaforge_cli.ffmpeg import process_download
+from mediaforge_cli.formats import select_format
+from mediaforge_cli.validation import inspect_media
 
 NETWORK_URL = os.environ.get(
-    "MEDIAFORGE_NETWORK_URL",
+    "MEDIAFORGE_CLI_NETWORK_URL",
     "https://media.w3.org/2010/05/sintel/trailer.mp4",
 )
 
 pytestmark = [
     pytest.mark.skipif(
-        os.environ.get("MEDIAFORGE_NETWORK_TESTS") != "1",
+        os.environ.get("MEDIAFORGE_CLI_NETWORK_TESTS") != "1",
         reason=(
-            "Set MEDIAFORGE_NETWORK_TESTS=1 to run live network tests"
+            "Set MEDIAFORGE_CLI_NETWORK_TESTS=1 to run live network tests"
         ),
     ),
     pytest.mark.skipif(

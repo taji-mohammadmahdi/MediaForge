@@ -1,4 +1,4 @@
-"""Real local-media integration tests for the MediaForge CLI."""
+"""Real local-media integration tests for the mediaforge-cli CLI."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from ._integration_helpers import (
     require_tool,
     run_real_ffmpeg,
 )
-from mediaforge import downloader as downloader_module
-from mediaforge.cli import download as download_command
-from mediaforge.cli import main
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.formats import MediaFormat
-from mediaforge.validation import inspect_media
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.cli import main
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.formats import MediaFormat
+from mediaforge_cli.validation import inspect_media
 
 VALID_URL = "https://example.com/watch?v=abc123"
 requires_real_ffmpeg = pytest.mark.skipif(

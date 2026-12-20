@@ -1,6 +1,6 @@
 # Security Policy
 
-MediaForge takes a defense-in-depth approach to URL handling, media-tool
+mediaforge-cli takes a defense-in-depth approach to URL handling, media-tool
 execution, and diagnostic output. Security reports are welcome through the
 repository's GitHub issue and security-advisory facilities.
 
@@ -11,7 +11,7 @@ repository's GitHub issue and security-advisory facilities.
 - If private reporting is not available, open a concise GitHub issue using the
   repository issue tracker and avoid including credentials, private URLs, or
   other sensitive material.
-- Include the affected MediaForge version/commit, operating system and Python
+- Include the affected mediaforge-cli version/commit, operating system and Python
   version, a minimal reproduction, and the observed impact.
 - Redact URL userinfo, tokens, API keys, proxy credentials, and sensitive
   query/fragment values from reports and logs.
@@ -33,10 +33,10 @@ canonical reporting channel.
 
 ## Scope and expectations
 
-- MediaForge validates public HTTP(S) destinations for in-process requests and
+- mediaforge-cli validates public HTTP(S) destinations for in-process requests and
   pins direct connections to validated addresses. Explicit proxies are trusted
   infrastructure; proxy-side DNS/connection and deployment-level egress policy
-  remain outside MediaForge's direct control.
+  remain outside mediaforge-cli's direct control.
 - Optional yt-dlp plugins/custom extractors, live external services, and
   user-supplied logging of compatibility surfaces (such as raw `progress_hook`
   payloads or FFprobe JSON stdout) are outside the redaction boundary.

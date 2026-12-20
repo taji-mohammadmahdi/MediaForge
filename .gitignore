@@ -31,7 +31,7 @@ htmlcov/
 .ruff_cache/
 .pyright/
 
-# MediaForge download output and generated local test media
+# mediaforge-cli download output and generated local test media
 downloads/
 *.part
 *.ytdl

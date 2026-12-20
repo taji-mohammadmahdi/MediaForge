@@ -1,4 +1,4 @@
-"""Sensitive URL and credential redaction helpers for MediaForge.
+"""Sensitive URL and credential redaction helpers for mediaforge-cli.
 
 Redaction keeps useful diagnostic context (scheme, host, port, path, and
 non-sensitive query parameters) while replacing credentials, sensitive query or

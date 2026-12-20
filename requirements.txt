@@ -1,4 +1,4 @@
-# Runtime dependencies for MediaForge.
+# Runtime dependencies for mediaforge-cli.
 # Development and release dependencies are declared in pyproject.toml under
 # [project.optional-dependencies].
 yt-dlp>=2024.1.1

@@ -1,6 +1,6 @@
-"""Command-line interface for MediaForge.
+"""Command-line interface for mediaforge-cli.
 
-The CLI exposes MediaForge's existing media information, download, and
+The CLI exposes mediaforge-cli's existing media information, download, and
 lossless FFmpeg processing capabilities through argparse subcommands. The
 CLI layer validates command-line arguments, delegates all media work to the
 library packages, and translates expected domain errors into concise stderr
@@ -14,24 +14,24 @@ from collections.abc import Sequence
 
 from rich.markup import escape
 
-from mediaforge import __version__
-from mediaforge._redact import redact_sensitive_text
-from mediaforge.cli import download, info, process
-from mediaforge.cli._common import (
+from mediaforge_cli import __version__
+from mediaforge_cli._redact import redact_sensitive_text
+from mediaforge_cli.cli import download, info, process
+from mediaforge_cli.cli._common import (
     EXIT_ERROR,
     EXIT_INTERRUPTED,
     EXIT_SUCCESS,
 )
-from mediaforge.cli._output import SafeArgumentParser, make_console
-from mediaforge.errors import MediaForgeError
+from mediaforge_cli.cli._output import SafeArgumentParser, make_console
+from mediaforge_cli.errors import MediaForgeError
 
 __all__ = ["build_parser", "main"]
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the top-level MediaForge argument parser."""
+    """Create the top-level mediaforge-cli argument parser."""
     parser = SafeArgumentParser(
-        prog="mediaforge",
+        prog="mediaforge-cli",
         description=(
             "Inspect, download, and losslessly process media from the "
             "command line with yt-dlp, FFmpeg, and FFprobe."
@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the MediaForge CLI.
+    """Run the mediaforge-cli CLI.
 
     Args:
         argv: Optional argument list, primarily for testing. Defaults to

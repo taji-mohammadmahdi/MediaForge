@@ -1,6 +1,6 @@
-# Contributing to MediaForge
+# Contributing to mediaforge-cli
 
-MediaForge is a Python 3.11+ CLI and library project. Contributions are
+mediaforge-cli is a Python 3.11+ CLI and library project. Contributions are
 welcome through focused issues and pull requests on the GitHub repository.
 
 ## Development setup
@@ -35,8 +35,8 @@ python -m pytest -q tests/test_validation.py tests/test_validation_metadata.py
 Optional verification groups:
 
 ```bash
-MEDIAFORGE_PACKAGING_TESTS=1 python -m pytest -q tests/test_packaging.py
-MEDIAFORGE_NETWORK_TESTS=1 python -m pytest -q tests/test_network_optional.py
+MEDIAFORGE_CLI_PACKAGING_TESTS=1 python -m pytest -q tests/test_packaging.py
+MEDIAFORGE_CLI_NETWORK_TESTS=1 python -m pytest -q tests/test_network_optional.py
 ```
 
 Packaging tests build and install distributions in clean environments and need

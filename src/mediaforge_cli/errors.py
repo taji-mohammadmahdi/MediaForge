@@ -1,6 +1,6 @@
-"""Domain-specific exception hierarchy for MediaForge.
+"""Domain-specific exception hierarchy for mediaforge-cli.
 
-All errors raised deliberately by MediaForge application code derive from
+All errors raised deliberately by mediaforge-cli application code derive from
 :class:`MediaForgeError`, so callers such as the CLI can catch one base type
 when only a user-facing error message is needed, while still allowing more
 specific handling where appropriate.
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from mediaforge._redact import redact_sensitive_text
+from mediaforge_cli._redact import redact_sensitive_text
 
 __all__ = [
     "AuthenticationRequiredError",
@@ -40,7 +40,7 @@ __all__ = [
 
 
 class MediaForgeError(Exception):
-    """Base class for all MediaForge domain errors."""
+    """Base class for all mediaforge-cli domain errors."""
 
     def __init__(self, *args: object) -> None:
         redacted = tuple(

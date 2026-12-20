@@ -1,6 +1,6 @@
-"""Terminal-independent progress reporting for MediaForge.
+"""Terminal-independent progress reporting for mediaforge-cli.
 
-This module defines the structured progress events emitted by MediaForge's
+This module defines the structured progress events emitted by mediaforge-cli's
 download and FFmpeg layers, pure parsers that translate yt-dlp and FFmpeg
 progress output into those events, and human-readable formatting helpers.
 Nothing here writes to the terminal or depends on Rich; the CLI renders
@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from mediaforge._redact import redact_sensitive_text
+from mediaforge_cli._redact import redact_sensitive_text
 
 __all__ = [
     "DownloadProgress",
@@ -127,7 +127,7 @@ class DownloadProgress:
         eta: Estimated remaining download time in seconds, when reported.
         elapsed: Elapsed download time in seconds, when reported.
         filename: Final or temporary output filename, when reported.
-        format_id: MediaForge/yt-dlp format identifier being downloaded.
+        format_id: mediaforge-cli/yt-dlp format identifier being downloaded.
         title: Media title associated with the download, when reported.
         fragment_index: Current fragment number for segmented downloads.
         fragment_count: Total fragment count for segmented downloads.

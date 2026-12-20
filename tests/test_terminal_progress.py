@@ -1,4 +1,4 @@
-"""Tests for Rich terminal progress rendering in the MediaForge CLI."""
+"""Tests for Rich terminal progress rendering in the mediaforge-cli CLI."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ import pytest
 from rich.console import Console
 
 from ._integration_helpers import plain
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.formats import MediaFormat
-from mediaforge.progress import DownloadProgress, ProcessingProgress
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.formats import MediaFormat
+from mediaforge_cli.progress import DownloadProgress, ProcessingProgress
 
 
 class BrokenStream:

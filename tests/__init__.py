@@ -1,1 +1,1 @@
-"""Test suite for MediaForge."""
+"""Test suite for mediaforge-cli."""

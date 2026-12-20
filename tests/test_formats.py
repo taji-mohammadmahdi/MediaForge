@@ -6,13 +6,13 @@ from typing import Any
 
 import pytest
 
-from mediaforge import formats as formats_module
-from mediaforge.errors import (
+from mediaforge_cli import formats as formats_module
+from mediaforge_cli.errors import (
     FormatUnavailableError,
     InvalidFormatError,
     InvalidQualityError,
 )
-from mediaforge.formats import (
+from mediaforge_cli.formats import (
     FormatSelection,
     MediaFormat,
     Quality,

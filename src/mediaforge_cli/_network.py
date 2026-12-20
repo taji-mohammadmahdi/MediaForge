@@ -1,4 +1,4 @@
-"""SSRF protection for MediaForge network access.
+"""SSRF protection for mediaforge-cli network access.
 
 Only HTTP and HTTPS destinations on public network addresses are allowed.
 The policy rejects loopback, private, link-local, unique-local, unspecified,
@@ -43,12 +43,12 @@ from yt_dlp.networking._urllib import (
 from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils.networking import select_proxy
 
-from mediaforge._redact import (
+from mediaforge_cli._redact import (
     redact_exception_chain_in_place,
     redact_proxy_url,
     redact_sensitive_text,
 )
-from mediaforge.errors import InvalidURLError
+from mediaforge_cli.errors import InvalidURLError
 
 _HOSTNAME_MAX_LENGTH = 253
 _UNICODE_DOTS = str.maketrans(
@@ -731,7 +731,7 @@ class SecureYoutubeDL(YoutubeDL):
             live = " live" if info.get("is_live") else ""
             raise RestrictedNetworkError(
                 f"Blocked download protocol {info.get('protocol')!r}{live}: "
-                f"downloader {display!r} runs outside MediaForge's verified "
+                f"downloader {display!r} runs outside mediaforge-cli's verified "
                 f"SSRF boundary"
             )
         _validate_download_info_urls(info)
@@ -770,6 +770,6 @@ class SecureYoutubeDL(YoutubeDL):
             ):
                 raise RestrictedNetworkError(
                     "Blocked HLS fallback to external FFmpeg: fallback "
-                    "is disabled by MediaForge's SSRF policy"
+                    "is disabled by mediaforge-cli's SSRF policy"
                 ) from exc
             raise

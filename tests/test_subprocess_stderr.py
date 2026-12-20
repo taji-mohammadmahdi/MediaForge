@@ -13,23 +13,23 @@ from types import SimpleNamespace
 
 import pytest
 
-from mediaforge import ffmpeg as ffmpeg_module
-from mediaforge import validation as validation_module
-from mediaforge._subprocess import (
+from mediaforge_cli import ffmpeg as ffmpeg_module
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli._subprocess import (
     BoundedTextBuffer,
     iter_bounded_lines,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
 )
-from mediaforge.ffmpeg import merge_video_audio
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.validation import inspect_media
+from mediaforge_cli.ffmpeg import merge_video_audio
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.validation import inspect_media
 
-_MODE_ENV = "MEDIAFORGE_D2_MODE"
-_PID_ENV = "MEDIAFORGE_D2_PID_FILE"
+_MODE_ENV = "MEDIAFORGE_CLI_D2_MODE"
+_PID_ENV = "MEDIAFORGE_CLI_D2_PID_FILE"
 
 _FFPROBE_JSON = (
     b'{"format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}, '
@@ -65,10 +65,10 @@ import sys
 import time
 from pathlib import Path
 
-mode = os.environ.get("MEDIAFORGE_D2_MODE", "ok")
+mode = os.environ.get("MEDIAFORGE_CLI_D2_MODE", "ok")
 stderr = sys.stderr.buffer
 stdout = sys.stdout.buffer
-pid_file = os.environ.get("MEDIAFORGE_D2_PID_FILE")
+pid_file = os.environ.get("MEDIAFORGE_CLI_D2_PID_FILE")
 
 if mode == "small_failure":
     stderr.write(b"small failure detail\\n")
@@ -129,10 +129,10 @@ import sys
 import time
 from pathlib import Path
 
-mode = os.environ.get("MEDIAFORGE_D2_MODE", "ok")
+mode = os.environ.get("MEDIAFORGE_CLI_D2_MODE", "ok")
 stderr = sys.stderr.buffer
 payload = {_FFPROBE_JSON!r}
-pid_file = os.environ.get("MEDIAFORGE_D2_PID_FILE")
+pid_file = os.environ.get("MEDIAFORGE_CLI_D2_PID_FILE")
 
 if mode == "small_failure":
     stderr.write(b"probe small failure\\n")
@@ -288,9 +288,9 @@ def assert_mediaforge_reader_threads_finished() -> None:
         thread.name
         for thread in threading.enumerate()
         if thread.name in (
-            "mediaforge-stdout",
-            "mediaforge-stderr",
-            "mediaforge-ffmpeg-stderr",
+            "mediaforge-cli-stdout",
+            "mediaforge-cli-stderr",
+            "mediaforge-cli-ffmpeg-stderr",
         )
         and thread.is_alive()
     ]
@@ -353,7 +353,7 @@ class TestFFmpegBoundedStderr:
 
         assert result.path.read_bytes() == b"processed media bytes"
         assert list(setup.output_dir.iterdir()) == [result.path]
-        assert list(setup.output_dir.glob(".mediaforge-*")) == []
+        assert list(setup.output_dir.glob(".mediaforge-cli-*")) == []
 
     def test_timeout_with_large_stderr_kills_process_and_cleans(
         self,

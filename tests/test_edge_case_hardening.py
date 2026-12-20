@@ -12,37 +12,37 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from mediaforge import downloader as downloader_module
-from mediaforge import validation as validation_module
-from mediaforge import extraction as extraction_module
-from mediaforge.cli import download as download_command
-from mediaforge.cli import main
-from mediaforge.cli._common import positive_timeout
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.downloader import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli import extraction as extraction_module
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.cli import main
+from mediaforge_cli.cli._common import positive_timeout
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.downloader import (
     DownloadedFile,
     DownloadResult,
     download_media,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     DiskSpaceError,
     DownloadError,
     ExtractionError,
     FFmpegError,
     InvalidFormatError,
 )
-from mediaforge.extraction import (
+from mediaforge_cli.extraction import (
     ExtractionResult,
     MediaMetadata as ExtractionMediaMetadata,
 )
-from mediaforge.filenames import build_filename, sanitize_filename
-from mediaforge.ffmpeg import ProcessedMedia, merge_video_audio, remux_media
-from mediaforge.formats import (
+from mediaforge_cli.filenames import build_filename, sanitize_filename
+from mediaforge_cli.ffmpeg import ProcessedMedia, merge_video_audio, remux_media
+from mediaforge_cli.formats import (
     FormatSelection,
     MediaFormat,
     parse_formats,
 )
-from mediaforge.progress import (
+from mediaforge_cli.progress import (
     DownloadProgress,
     FFmpegProgressParser,
     ProcessingProgress,
@@ -52,7 +52,7 @@ from mediaforge.progress import (
     format_rate,
     parse_ytdlp_progress,
 )
-from mediaforge.validation import (
+from mediaforge_cli.validation import (
     MediaMetadata as ValidationMediaMetadata,
     MediaStream,
     ValidatedMedia,

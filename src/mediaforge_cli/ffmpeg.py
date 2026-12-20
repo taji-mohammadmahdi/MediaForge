@@ -1,4 +1,4 @@
-"""FFmpeg media processing for MediaForge.
+"""FFmpeg media processing for mediaforge-cli.
 
 This module locates and invokes FFmpeg to combine separately downloaded video
 and audio streams and to remux media into a compatible container without
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from mediaforge._diagnostics import (
+from mediaforge_cli._diagnostics import (
     DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
     add_cleanup_notes as _add_cleanup_notes_impl,
     clean_diagnostic as _clean_diagnostic,
@@ -34,15 +34,15 @@ from mediaforge._diagnostics import (
     strip_ansi,
     validate_timeout as _validate_timeout,
 )
-from mediaforge._fsutil import (
+from mediaforge_cli._fsutil import (
     DISK_PATTERNS as _DISK_PATTERNS,
     PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
     numbered_safe_stem as _numbered_safe_stem,
     os_error_kind as _os_error_kind,
     remove_owned_file as _remove_owned_file,
 )
-from mediaforge._redact import redact_exception_chain_in_place
-from mediaforge._subprocess import (
+from mediaforge_cli._redact import redact_exception_chain_in_place
+from mediaforge_cli._subprocess import (
     BoundedTextBuffer,
     DEFAULT_DIAGNOSTIC_LIMIT,
     LOCAL_MEDIA_PROTOCOL_WHITELIST,
@@ -51,8 +51,8 @@ from mediaforge._subprocess import (
     run_bounded_subprocess,
     terminate_process_tree,
 )
-from mediaforge.downloader import DownloadResult
-from mediaforge.errors import (
+from mediaforge_cli.downloader import DownloadResult
+from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegError,
     FFmpegExecutionError,
@@ -62,18 +62,18 @@ from mediaforge.errors import (
     OutputValidationError,
     PermissionDeniedError,
 )
-from mediaforge.filenames import (
+from mediaforge_cli.filenames import (
     MAX_FILENAME_BYTES,
     _stem_byte_budget,
     sanitize_filename,
 )
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.progress import (
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.progress import (
     FFmpegProgressParser,
     ProcessingProgress,
     ProcessingProgressCallback,
 )
-from mediaforge.validation import inspect_media, validate_media
+from mediaforge_cli.validation import inspect_media, validate_media
 
 __all__ = [
     "ProcessedMedia",
@@ -88,8 +88,8 @@ ProcessingOperation = Literal["merge", "remux", "none"]
 
 _MAX_FILENAME_ATTEMPTS = 1000
 _FORMAT_TOKEN_MAX_BYTES = 40
-_TRANSIENT_OUTPUT_PREFIX = ".mediaforge-"
-_PUBLICATION_STAGING_PREFIX = ".mediaforge-stage-"
+_TRANSIENT_OUTPUT_PREFIX = ".mediaforge-cli-"
+_PUBLICATION_STAGING_PREFIX = ".mediaforge-cli-stage-"
 
 _SUPPORTED_CONTAINERS = frozenset({"mp4", "mkv"})
 _MP4_VIDEO_CODECS = frozenset(
@@ -996,7 +996,7 @@ def _run_ffmpeg_with_progress(
     stderr_thread = threading.Thread(
         target=drain_text_stream,
         args=(process.stderr, stderr_buffer),
-        name="mediaforge-ffmpeg-stderr",
+        name="mediaforge-cli-ffmpeg-stderr",
         daemon=True,
     )
     stderr_thread.start()
@@ -1356,7 +1356,7 @@ def merge_video_audio(
         output_dir: Destination directory. Defaults to the video file's
             directory.
         output_stem: Optional raw output filename stem. When omitted, the stem
-            is derived from the video path, removing a MediaForge stream token
+            is derived from the video path, removing a mediaforge-cli stream token
             when a selection is available.
         ffmpeg_executable: Optional FFmpeg name or path. Defaults to searching
             for ``"ffmpeg"`` on ``PATH``.
@@ -1365,7 +1365,7 @@ def merge_video_audio(
         ffprobe_executable: Optional FFprobe name or path. Defaults to
             searching for ``"ffprobe"`` on ``PATH``.
         progress_callback: Optional callback receiving normalized
-            :class:`mediaforge.progress.ProcessingProgress` snapshots while
+            :class:`mediaforge_cli.progress.ProcessingProgress` snapshots while
             FFmpeg runs. Total media duration is probed from the inputs on a
             best-effort basis for progress percentage; missing durations are
             reported as ``None``. Callback exceptions are ignored so progress
@@ -1492,7 +1492,7 @@ def remux_media(
         ffprobe_executable: Optional FFprobe name or path. Defaults to
             searching for ``"ffprobe"`` on ``PATH``.
         progress_callback: Optional callback receiving normalized
-            :class:`mediaforge.progress.ProcessingProgress` snapshots while
+            :class:`mediaforge_cli.progress.ProcessingProgress` snapshots while
             FFmpeg runs. Total media duration is probed from the source on a
             best-effort basis for progress percentage; missing durations are
             reported as ``None``. Callback exceptions are ignored so progress
@@ -1671,7 +1671,7 @@ def process_download(
     processed output has been successfully published and validated.
 
     Args:
-        result: Download result returned by :func:`mediaforge.downloader.download_media`.
+        result: Download result returned by :func:`mediaforge_cli.downloader.download_media`.
         container: Optional explicit output container (``"mp4"`` or
             ``"mkv"``). For single-file downloads, omitting it avoids any
             FFmpeg processing but still validates the file.
@@ -1686,7 +1686,7 @@ def process_download(
         ffprobe_executable: Optional FFprobe name or path. Defaults to
             searching for ``"ffprobe"`` on ``PATH``.
         progress_callback: Optional callback receiving normalized
-            :class:`mediaforge.progress.ProcessingProgress` snapshots while
+            :class:`mediaforge_cli.progress.ProcessingProgress` snapshots while
             FFmpeg merges or remuxes media. Validation-only ``"none"``
             results do not invoke FFmpeg and therefore emit no processing
             progress. Callback exceptions are ignored.

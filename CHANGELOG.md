@@ -1,8 +1,44 @@
 # Changelog
 
-All notable changes to MediaForge are documented in this file.
+All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [1.0.2] - 2026-12-20
+
+### Changed
+
+- Completed the namespace migration to the canonical `mediaforge-cli` identity:
+  renamed the Python package directory from `src/mediaforge/` to
+  `src/mediaforge_cli/`, updated every internal import and test fixture, and
+  replaced the console-script entry point with
+  `mediaforge-cli = mediaforge_cli.cli:main`.
+- Renamed the GitHub repository from `MediaForge` to `mediaforge-cli` while
+  preserving Git history, issues, pull requests, Actions, Releases, tags,
+  default branch, and visibility, and updated all active repository URLs.
+- Updated package metadata, project URLs, workflows, documentation, examples,
+  installation instructions, temporary prefixes, environment variable names,
+  and packaging tests for the new canonical identity.
+- Updated the PyPI Trusted Publishing configuration for the renamed GitHub
+  repository (`mediaforge-cli`) while keeping the existing PyPI project
+  `mediaforge-cli`, workflow `publish.yml`, and GitHub Environment `pypi`
+  with its required reviewer policy.
+- Added regression coverage for the canonical distribution, version, import
+  package, CLI executable, absence of the legacy `mediaforge` namespace and
+  console entry point, clean wheel/sdist contents and installations, README
+  consistency, repository URLs, and the OIDC publishing workflow.
+- Updated the package version to `1.0.2`.
+
+### Packaging and release notes
+
+- The PyPI project remains `mediaforge-cli`; no second PyPI project was
+  registered.
+- Historical versions `1.0.0` and `1.0.1` and their GitHub Releases and tags
+  remain unchanged. They continue to use the legacy `mediaforge` Python import
+  package and console command.
+- Historical repository fix and security reports retain the names and paths
+  used when they were written.
+- mediaforge-cli remains licensed under the MIT License.
 
 ## [1.0.1] - 2026-12-20
 

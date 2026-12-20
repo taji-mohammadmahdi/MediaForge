@@ -1,10 +1,10 @@
-"""Tests for the MediaForge domain exception hierarchy."""
+"""Tests for the mediaforge-cli domain exception hierarchy."""
 
 from __future__ import annotations
 
 import pytest
 
-from mediaforge import errors
+from mediaforge_cli import errors
 
 ALL_ERROR_CLASSES = [
     errors.MediaForgeError,

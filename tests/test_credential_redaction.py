@@ -15,29 +15,29 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from mediaforge import _network
-from mediaforge import _redact
-from mediaforge import _subprocess
-from mediaforge import downloader as downloader_module
-from mediaforge import extraction as extraction_module
-from mediaforge import ffmpeg as ffmpeg_module
-from mediaforge import validation as validation_module
-from mediaforge.cli import info as info_command
-from mediaforge.cli import download as download_command
-from mediaforge.cli import main
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.errors import (
+from mediaforge_cli import _network
+from mediaforge_cli import _redact
+from mediaforge_cli import _subprocess
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import extraction as extraction_module
+from mediaforge_cli import ffmpeg as ffmpeg_module
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli.cli import info as info_command
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.cli import main
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.errors import (
     FFmpegExecutionError,
     InvalidMediaFormatError,
     InvalidURLError,
     NetworkError,
 )
-from mediaforge.extraction import (
+from mediaforge_cli.extraction import (
     ExtractionResult,
     MediaMetadata,
 )
-from mediaforge.formats import MediaFormat, FormatSelection, select_format
-from mediaforge.progress import DownloadProgress, parse_ytdlp_progress
+from mediaforge_cli.formats import MediaFormat, FormatSelection, select_format
+from mediaforge_cli.progress import DownloadProgress, parse_ytdlp_progress
 
 USER_SECRET = "S3USER_a91c"
 PASS_SECRET = "S3PASS_b72d"

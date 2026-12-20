@@ -13,28 +13,28 @@ from typing import Any, Callable
 
 import pytest
 
-from mediaforge import downloader as downloader_module
-from mediaforge import ffmpeg as ffmpeg_module
-from mediaforge import validation as validation_module
-from mediaforge.downloader import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import ffmpeg as ffmpeg_module
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli.downloader import (
     DownloadResult,
     DownloadedFile,
     download_media,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     OutputValidationError,
     PermissionDeniedError,
 )
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.ffmpeg import merge_video_audio, process_download, remux_media
-from mediaforge.formats import (
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.ffmpeg import merge_video_audio, process_download, remux_media
+from mediaforge_cli.formats import (
     MediaFormat,
     select_formats_by_id,
 )
-from mediaforge.validation import (
+from mediaforge_cli.validation import (
     MediaInspection,
     MediaStream,
     ValidatedMedia,
@@ -1448,7 +1448,7 @@ class TestDownloaderValidationIntegration:
             assert validation_path.parent.parent.parent == output_dir.resolve()
             assert validation_path.parent.name.startswith("format-")
             assert validation_path.parent.parent.name.startswith(
-                ".mediaforge-download-"
+                ".mediaforge-cli-download-"
             )
             assert call["existed"] is True
             expected_kwargs = {
@@ -1682,9 +1682,9 @@ class TestFFmpegValidationIntegration:
         workspace = validated_path.parent
         root = workspace.parent
         assert root.parent == Path(tempfile.gettempdir()).resolve()
-        assert root.name.startswith(".mediaforge-")
-        assert workspace.name.startswith(".mediaforge-")
-        assert validated_path.name.startswith(".mediaforge-")
+        assert root.name.startswith(".mediaforge-cli-")
+        assert workspace.name.startswith(".mediaforge-cli-")
+        assert validated_path.name.startswith(".mediaforge-cli-")
         assert validated_path.suffix == f".{expected_container}"
         assert validated_path != processed.path
         assert not validated_path.exists()
@@ -1794,7 +1794,7 @@ class TestFFmpegValidationIntegration:
         assert len(workflow.validate_calls) == 1
         validated_path, kwargs = workflow.validate_calls[0]
         assert validated_path.suffix == ".mkv"
-        assert validated_path.name.startswith(".mediaforge-")
+        assert validated_path.name.startswith(".mediaforge-cli-")
         assert not validated_path.exists()
         assert kwargs == {
             "expected_container": "mkv",

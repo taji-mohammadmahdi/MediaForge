@@ -1,4 +1,4 @@
-"""Tests for FFmpeg media processing in MediaForge."""
+"""Tests for FFmpeg media processing in mediaforge-cli."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from typing import Any, Callable
 
 import pytest
 
-from mediaforge import ffmpeg as ffmpeg_module
-from mediaforge.downloader import DownloadedFile, DownloadResult
-from mediaforge.errors import (
+from mediaforge_cli import ffmpeg as ffmpeg_module
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult
+from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegError,
     FFmpegExecutionError,
@@ -28,8 +28,8 @@ from mediaforge.errors import (
     OutputValidationError,
     PermissionDeniedError,
 )
-from mediaforge.extraction import MediaMetadata
-from mediaforge.ffmpeg import (
+from mediaforge_cli.extraction import MediaMetadata
+from mediaforge_cli.ffmpeg import (
     ProcessedMedia,
     find_ffmpeg,
     merge_video_audio,
@@ -37,7 +37,7 @@ from mediaforge.ffmpeg import (
     remux_media,
     select_container,
 )
-from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge_cli.formats import FormatSelection, MediaFormat
 
 VALID_URL = "https://example.com/watch?v=abc123"
 BASE_ARGUMENTS = [
@@ -731,9 +731,9 @@ class TestMergeExecution:
         workspace = temp_path.parent
         root = workspace.parent
         assert root.parent == Path(tempfile.gettempdir()).resolve()
-        assert root.name.startswith(".mediaforge-")
-        assert workspace.name.startswith(".mediaforge-")
-        assert temp_path.name.startswith(".mediaforge-")
+        assert root.name.startswith(".mediaforge-cli-")
+        assert workspace.name.startswith(".mediaforge-cli-")
+        assert temp_path.name.startswith(".mediaforge-cli-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
         assert len(fake.options) == 1
@@ -1117,7 +1117,7 @@ class TestMergeExecution:
         )
         for index, path in enumerate(existing):
             assert path.read_bytes() == f"existing {index}".encode()
-        assert not list(output_dir.glob(".mediaforge-*"))
+        assert not list(output_dir.glob(".mediaforge-cli-*"))
 
 
 class TestFFmpegExecutionErrors:
@@ -1713,9 +1713,9 @@ class TestRemuxMedia:
         workspace = temp_path.parent
         root = workspace.parent
         assert root.parent == Path(tempfile.gettempdir()).resolve()
-        assert root.name.startswith(".mediaforge-")
-        assert workspace.name.startswith(".mediaforge-")
-        assert temp_path.name.startswith(".mediaforge-")
+        assert root.name.startswith(".mediaforge-cli-")
+        assert workspace.name.startswith(".mediaforge-cli-")
+        assert temp_path.name.startswith(".mediaforge-cli-")
         assert temp_path.suffix == ".mp4"
         assert not temp_path.exists()
         assert fake.options[0]["timeout"] is None
@@ -1767,7 +1767,7 @@ class TestRemuxMedia:
             Path(tempfile.gettempdir()).resolve()
         )
         assert not temp_path.is_relative_to(tmp_path.resolve())
-        assert temp_path.name.startswith(".mediaforge-")
+        assert temp_path.name.startswith(".mediaforge-cli-")
 
     def test_sanitizes_explicit_output_stem(
         self,
@@ -2299,14 +2299,14 @@ class TestFFmpegTemporaryOutputSecurity:
             root = workspace.parent
             observed.append((root, workspace, temp_path))
             assert root.parent == private_temp_base
-            assert root.name.startswith(".mediaforge-")
-            assert workspace.name.startswith(".mediaforge-")
+            assert root.name.startswith(".mediaforge-cli-")
+            assert workspace.name.startswith(".mediaforge-cli-")
             assert root.is_dir()
             assert workspace.is_dir()
             assert not workspace.is_relative_to(output_dir)
             assert output_dir.exists()
-            assert not list(output_dir.glob(".mediaforge-*"))
-            assert temp_path.name.startswith(".mediaforge-")
+            assert not list(output_dir.glob(".mediaforge-cli-*"))
+            assert temp_path.name.startswith(".mediaforge-cli-")
             assert temp_path.suffix == ".mp4"
             if os.name == "posix":
                 assert stat.S_IMODE(root.stat().st_mode) == 0o700
@@ -2331,7 +2331,7 @@ class TestFFmpegTemporaryOutputSecurity:
         assert not workspace.exists()
         assert not temp_path.exists()
         assert list(output_dir.iterdir()) == [result.path]
-        assert not list(output_dir.glob(".mediaforge-*"))
+        assert not list(output_dir.glob(".mediaforge-cli-*"))
         assert list(private_temp_base.iterdir()) == []
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
@@ -2614,7 +2614,7 @@ class TestFFmpegTemporaryOutputSecurity:
 
         assert keep.read_bytes() == b"keep me"
         assert list(output_dir.iterdir()) == [keep]
-        assert not list(output_dir.glob(".mediaforge-*"))
+        assert not list(output_dir.glob(".mediaforge-cli-*"))
         assert list(private_temp_base.iterdir()) == []
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
@@ -2763,7 +2763,7 @@ class TestFFmpegTemporaryOutputSecurity:
         staging_path, candidate = replace_calls[0]
         assert staging_path.parent == output_dir
         assert staging_path != observed_temp_paths[0]
-        assert staging_path.name.startswith(".mediaforge-stage-")
+        assert staging_path.name.startswith(".mediaforge-cli-stage-")
         assert staging_path.suffix == ".mp4"
         assert candidate == result.path
         assert not staging_path.exists()
@@ -2822,7 +2822,7 @@ class TestFFmpegTemporaryOutputSecurity:
         assert len(replaced_sources) == 1
         staging_path = replaced_sources[0]
         assert staging_path.parent == output_dir
-        assert staging_path.name.startswith(".mediaforge-stage-")
+        assert staging_path.name.startswith(".mediaforge-cli-stage-")
         assert not staging_path.exists()
         assert list(output_dir.iterdir()) == [keep]
         assert list(private_temp_base.iterdir()) == []
@@ -3101,7 +3101,7 @@ class TestFFmpegOutputPermissions:
         assert len(replace_observations) == 1
         staging_path, candidate, staging_mode = replace_observations[0]
         assert staging_path.parent == output_dir
-        assert staging_path.name.startswith(".mediaforge-stage-")
+        assert staging_path.name.startswith(".mediaforge-cli-stage-")
         assert staging_mode == expected_mode
         assert candidate == result.path
         assert not staging_path.exists()

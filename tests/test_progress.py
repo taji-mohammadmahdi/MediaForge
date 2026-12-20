@@ -1,4 +1,4 @@
-"""Tests for MediaForge's terminal-independent progress model."""
+"""Tests for mediaforge-cli's terminal-independent progress model."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from mediaforge.progress import (
+from mediaforge_cli.progress import (
     DownloadProgress,
     FFmpegProgressParser,
     ProcessingProgress,

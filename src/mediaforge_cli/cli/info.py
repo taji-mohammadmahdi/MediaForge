@@ -1,4 +1,4 @@
-"""The ``mediaforge info`` command."""
+"""The ``mediaforge-cli info`` command."""
 
 from __future__ import annotations
 
@@ -8,23 +8,23 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from mediaforge._redact import redact_sensitive_text
-from mediaforge.cli._common import (
+from mediaforge_cli._redact import redact_sensitive_text
+from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
     format_duration,
     format_size,
     positive_timeout,
     proxy_url,
 )
-from mediaforge.cli._output import make_console
-from mediaforge.cli._progress import TerminalProgress
-from mediaforge.extraction import (
+from mediaforge_cli.cli._output import make_console
+from mediaforge_cli.cli._progress import TerminalProgress
+from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     MediaMetadata,
     extract_media,
 )
-from mediaforge.formats import MediaFormat
+from mediaforge_cli.formats import MediaFormat
 
 __all__ = ["add_parser", "render_media_info", "run"]
 
@@ -36,7 +36,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Inspect a media URL and display its metadata and formats",
         description=(
             "Inspect a media URL with yt-dlp and print the media information "
-            "and available formats supported by MediaForge."
+            "and available formats supported by mediaforge-cli."
         ),
     )
     parser.add_argument("url", help="HTTP(S) media URL to inspect")

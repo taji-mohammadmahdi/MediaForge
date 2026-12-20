@@ -55,10 +55,10 @@ jobs:
               sys.exit(f"Expected a vMAJOR.MINOR.PATCH release tag, got {tag!r}")
 
           version = match.group(1)
-          if version == "1.0.0":
+          if version in {"1.0.0", "1.0.1"}:
               sys.exit(
-                  "Refusing to publish v1.0.0: it is the existing GitHub "
-                  "Release snapshot, not the renamed PyPI distribution."
+                  "Refusing to publish a historical tag: v1.0.0 and v1.0.1 "
+                  "are existing releases and must not be republished."
               )
 
           pyproject = tomllib.loads(
@@ -67,12 +67,21 @@ jobs:
           project = pyproject["project"]
           if project["name"] != "mediaforge-cli":
               sys.exit(f"Unexpected distribution name: {project['name']!r}")
-          if project.get("scripts", {}).get("mediaforge") != "mediaforge.cli:main":
-              sys.exit("Unexpected mediaforge console entry point.")
+          if project.get("scripts") != {
+              "mediaforge-cli": "mediaforge_cli.cli:main",
+          }:
+              sys.exit(f"Unexpected console scripts: {project.get('scripts')!r}")
+          if pathlib.Path("src/mediaforge").exists():
+              sys.exit("Legacy src/mediaforge package directory still exists.")
+          package_init = pathlib.Path("src/mediaforge_cli/__init__.py")
+          if not package_init.is_file():
+              sys.exit("Missing src/mediaforge_cli/__init__.py package file.")
+          if pyproject.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get(
+              "version"
+          ) != {"attr": "mediaforge_cli.__version__"}:
+              sys.exit("Unexpected dynamic version configuration.")
 
-          module = ast.parse(
-              pathlib.Path("src/mediaforge/__init__.py").read_text(encoding="utf-8")
-          )
+          module = ast.parse(package_init.read_text(encoding="utf-8"))
           versions = []
           for node in module.body:
               if not isinstance(node, ast.Assign):
@@ -120,7 +129,7 @@ jobs:
           name = project["name"]
           normalized = name.replace("-", "_")
           module = ast.parse(
-              pathlib.Path("src/mediaforge/__init__.py").read_text(encoding="utf-8")
+              pathlib.Path("src/mediaforge_cli/__init__.py").read_text(encoding="utf-8")
           )
           version = None
           for node in module.body:
@@ -150,10 +159,12 @@ jobs:
           dist_info = f"{normalized}-{version}.dist-info"
           with zipfile.ZipFile(wheel_path) as wheel:
               members = wheel.namelist()
-              allowed_prefixes = ("mediaforge/", f"{dist_info}/")
+              allowed_prefixes = ("mediaforge_cli/", f"{dist_info}/")
               for member in members:
                   if not member.startswith(allowed_prefixes):
                       sys.exit(f"Unexpected wheel member: {member}")
+                  if member.startswith("mediaforge/"):
+                      sys.exit(f"Legacy namespace member in wheel: {member}")
                   if (
                       member.startswith("tests/")
                       or "__pycache__" in member
@@ -180,8 +191,10 @@ jobs:
               entry_points = wheel.read(
                   f"{dist_info}/entry_points.txt"
               ).decode("utf-8")
-              if "mediaforge = mediaforge.cli:main" not in entry_points:
-                  sys.exit("Missing mediaforge console entry point in wheel.")
+              if "mediaforge-cli = mediaforge_cli.cli:main" not in entry_points:
+                  sys.exit("Missing mediaforge-cli console entry point in wheel.")
+              if "mediaforge = mediaforge.cli:main" in entry_points:
+                  sys.exit("Legacy mediaforge console entry point in wheel.")
 
           prefix = f"{normalized}-{version}"
           required_sdist_files = {
@@ -193,8 +206,8 @@ jobs:
               "LICENSE",
               "requirements.txt",
               "MANIFEST.in",
-              "src/mediaforge/__init__.py",
-              "src/mediaforge/cli/download.py",
+              "src/mediaforge_cli/__init__.py",
+              "src/mediaforge_cli/cli/download.py",
               "tests/test_packaging.py",
           }
           with tarfile.open(sdist_path) as sdist:
@@ -207,6 +220,8 @@ jobs:
           if missing:
               sys.exit(f"Missing sdist members: {sorted(missing)!r}")
           for member in members:
+              if f"{prefix}/src/mediaforge/" in member:
+                  sys.exit(f"Legacy namespace member in sdist: {member}")
               for forbidden in (
                   "/.git/",
                   "/.venv/",
@@ -232,7 +247,7 @@ jobs:
           import pathlib
 
           module = ast.parse(
-              pathlib.Path("src/mediaforge/__init__.py").read_text(encoding="utf-8")
+              pathlib.Path("src/mediaforge_cli/__init__.py").read_text(encoding="utf-8")
           )
           for node in module.body:
               if not isinstance(node, ast.Assign):
@@ -246,13 +261,15 @@ jobs:
                       print(node.value.value)
           PY
           )"
-          python -m venv /tmp/mediaforge-pypi-verify
-          /tmp/mediaforge-pypi-verify/bin/python -m pip install --upgrade pip
-          /tmp/mediaforge-pypi-verify/bin/python -m pip install dist/*.whl
-          /tmp/mediaforge-pypi-verify/bin/python -m pip check
-          /tmp/mediaforge-pypi-verify/bin/python -c "import importlib.metadata as md, mediaforge; assert md.version('mediaforge-cli') == mediaforge.__version__; print(mediaforge.__version__)"
-          test "$(/tmp/mediaforge-pypi-verify/bin/mediaforge --version)" = "mediaforge ${expected_version}"
-          /tmp/mediaforge-pypi-verify/bin/mediaforge --help >/dev/null
+          python -m venv /tmp/mediaforge-cli-pypi-verify
+          /tmp/mediaforge-cli-pypi-verify/bin/python -m pip install --upgrade pip
+          /tmp/mediaforge-cli-pypi-verify/bin/python -m pip install dist/*.whl
+          /tmp/mediaforge-cli-pypi-verify/bin/python -m pip check
+          /tmp/mediaforge-cli-pypi-verify/bin/python -c "import importlib.metadata as md, importlib.util, mediaforge_cli; assert md.version('mediaforge-cli') == mediaforge_cli.__version__; assert importlib.util.find_spec('mediaforge') is None; print(mediaforge_cli.__version__)"
+          test -x /tmp/mediaforge-cli-pypi-verify/bin/mediaforge-cli
+          test ! -e /tmp/mediaforge-cli-pypi-verify/bin/mediaforge
+          test "$(/tmp/mediaforge-cli-pypi-verify/bin/mediaforge-cli --version)" = "mediaforge-cli ${expected_version}"
+          /tmp/mediaforge-cli-pypi-verify/bin/mediaforge-cli --help >/dev/null
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7

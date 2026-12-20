@@ -14,28 +14,28 @@ from typing import Any
 import pytest
 from yt_dlp.utils import DownloadCancelled
 
-from mediaforge import downloader as downloader_module
-from mediaforge import ffmpeg as ffmpeg_module
-from mediaforge.downloader import DownloadedFile, DownloadResult, download_media
-from mediaforge.errors import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import ffmpeg as ffmpeg_module
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult, download_media
+from mediaforge_cli.errors import (
     DownloadError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InterruptedDownloadError,
     PermissionDeniedError,
 )
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.ffmpeg import (
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.ffmpeg import (
     merge_video_audio,
     process_download,
     remux_media,
 )
-from mediaforge.formats import (
+from mediaforge_cli.formats import (
     FormatSelection,
     MediaFormat,
     select_formats_by_id,
 )
-from mediaforge.progress import DownloadProgress, ProcessingProgress
+from mediaforge_cli.progress import DownloadProgress, ProcessingProgress
 
 VALID_URL = "https://example.com/watch?v=abc123"
 FAKE_FFMPEG = Path("/fake/tools/ffmpeg")

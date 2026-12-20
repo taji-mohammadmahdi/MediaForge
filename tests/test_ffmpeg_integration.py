@@ -1,4 +1,4 @@
-"""Real local-media integration tests for MediaForge FFmpeg processing."""
+"""Real local-media integration tests for mediaforge-cli FFmpeg processing."""
 
 from __future__ import annotations
 
@@ -18,18 +18,18 @@ from ._integration_helpers import (
     require_tool,
     run_real_ffmpeg,
 )
-from mediaforge import downloader as downloader_module
-from mediaforge.downloader import DownloadedFile, DownloadResult, download_media
-from mediaforge.errors import FFmpegExecutionError, OutputValidationError
-from mediaforge.extraction import ExtractionResult, MediaMetadata
-from mediaforge.ffmpeg import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult, download_media
+from mediaforge_cli.errors import FFmpegExecutionError, OutputValidationError
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
+from mediaforge_cli.ffmpeg import (
     find_ffmpeg,
     merge_video_audio,
     process_download,
     remux_media,
 )
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.validation import (
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.validation import (
     find_ffprobe,
     inspect_media,
     validate_media,

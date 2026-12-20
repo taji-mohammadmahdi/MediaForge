@@ -1,4 +1,4 @@
-"""FFprobe media inspection and output validation for MediaForge.
+"""FFprobe media inspection and output validation for mediaforge-cli.
 
 This module locates FFprobe, inspects media files by parsing FFprobe JSON
 output, normalizes technical metadata, and validates that an output file exists
@@ -20,25 +20,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
-from mediaforge._diagnostics import (
+from mediaforge_cli._diagnostics import (
     clean_diagnostic as _clean_diagnostic,
     coerce_text as _coerce_text,
     strip_ansi,
     validate_timeout as _validate_timeout,
 )
-from mediaforge._fsutil import (
+from mediaforge_cli._fsutil import (
     DISK_PATTERNS as _DISK_PATTERNS,
     PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
     os_error_kind as _os_error_kind,
 )
-from mediaforge._redact import redact_exception_chain_in_place
-from mediaforge._subprocess import (
+from mediaforge_cli._redact import redact_exception_chain_in_place
+from mediaforge_cli._subprocess import (
     DEFAULT_DIAGNOSTIC_LIMIT,
     LOCAL_MEDIA_PROTOCOL_WHITELIST,
     PROBE_STDOUT_LIMIT,
     run_bounded_subprocess,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
@@ -298,7 +298,7 @@ class MediaMetadata:
     This is the public metadata model returned by :func:`inspect_media`
     (through :class:`MediaInspection`, its backwards-compatible alias) and
     exposed by :class:`ValidatedMedia`. It is deliberately distinct from
-    :class:`mediaforge.extraction.MediaMetadata`, which describes extracted
+    :class:`mediaforge_cli.extraction.MediaMetadata`, which describes extracted
     source metadata from yt-dlp; the two models share some field names but
     are not interchangeable.
 
@@ -540,7 +540,7 @@ ExpectedMediaMetadata: TypeAlias = (
 """Accepted reference metadata for :func:`validate_media`.
 
 Validation metadata, extracted source metadata from
-:mod:`mediaforge.extraction`, and compatible objects exposing duration,
+:mod:`mediaforge_cli.extraction`, and compatible objects exposing duration,
 width, and/or height attributes are accepted. Codec expectations are used
 when the supplied object also exposes ``video_codec`` or ``audio_codec``.
 """

@@ -10,9 +10,9 @@ from __future__ import annotations
 import errno
 from pathlib import Path
 
-from mediaforge._diagnostics import clean_message
-from mediaforge.errors import DiskSpaceError, PermissionDeniedError
-from mediaforge.filenames import DEFAULT_FILENAME_STEM, sanitize_filename
+from mediaforge_cli._diagnostics import clean_message
+from mediaforge_cli.errors import DiskSpaceError, PermissionDeniedError
+from mediaforge_cli.filenames import DEFAULT_FILENAME_STEM, sanitize_filename
 
 DISK_ERRNOS = frozenset(
     {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}

@@ -1,9 +1,9 @@
-"""Media metadata extraction for MediaForge using the yt-dlp Python API.
+"""Media metadata extraction for mediaforge-cli using the yt-dlp Python API.
 
 The extraction component validates a media URL, runs yt-dlp metadata
 extraction without downloading, normalizes the returned formats into the
-existing :mod:`mediaforge.formats` representation, and translates yt-dlp
-failures into MediaForge domain errors.
+existing :mod:`mediaforge_cli.formats` representation, and translates yt-dlp
+failures into mediaforge-cli domain errors.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from yt_dlp.utils import (
     UserNotLive,
 )
 
-from mediaforge._diagnostics import (
+from mediaforge_cli._diagnostics import (
     NETWORK_PATTERNS as _NETWORK_PATTERNS,
     clean_message as _clean_message,
     collect_messages as _collect_messages,
@@ -32,13 +32,13 @@ from mediaforge._diagnostics import (
     coerce_positive_float as _optional_positive_float,
     iter_exception_chain as _iter_exception_chain,
 )
-from mediaforge._network import SecureYoutubeDL as YoutubeDL
-from mediaforge._network import validate_proxy_url, validate_public_url
-from mediaforge._redact import (
+from mediaforge_cli._network import SecureYoutubeDL as YoutubeDL
+from mediaforge_cli._network import validate_proxy_url, validate_public_url
+from mediaforge_cli._redact import (
     redact_exception_chain_in_place,
     redact_sensitive_text,
 )
-from mediaforge.errors import (
+from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     ExtractionError,
     InvalidFormatError,
@@ -48,7 +48,7 @@ from mediaforge.errors import (
     NetworkError,
     UnsupportedURLError,
 )
-from mediaforge.formats import MediaFormat, parse_formats
+from mediaforge_cli.formats import MediaFormat, parse_formats
 
 __all__ = [
     "DEFAULT_SOCKET_TIMEOUT",
@@ -173,7 +173,7 @@ class MediaMetadata:
 
     This is source/extraction metadata describing the item returned by
     yt-dlp. It is deliberately distinct from
-    :class:`mediaforge.validation.MediaMetadata`, which represents technical
+    :class:`mediaforge_cli.validation.MediaMetadata`, which represents technical
     FFprobe inspection results for a local media file; the two models share
     some field names but are not interchangeable.
 
@@ -293,7 +293,7 @@ class ExtractionResult:
     Attributes:
         metadata: Descriptive metadata for the media item.
         formats: Normalized available formats compatible with
-            :mod:`mediaforge.formats` selection functions.
+            :mod:`mediaforge_cli.formats` selection functions.
     """
 
     metadata: MediaMetadata
@@ -661,11 +661,11 @@ def extract_media(
     """Extract metadata and available formats for a media URL using yt-dlp.
 
     Extraction is metadata-only: yt-dlp is never asked to download media.
-    The returned formats are normalized :class:`~mediaforge.formats.MediaFormat`
+    The returned formats are normalized :class:`~mediaforge_cli.formats.MediaFormat`
     instances and can be passed directly to the format selection functions.
 
     Playlists and other multi-item results are rejected with
-    :class:`UnsupportedURLError` because MediaForge currently handles single
+    :class:`UnsupportedURLError` because mediaforge-cli currently handles single
     media items. Missing or malformed format information raises
     :class:`ExtractionError`.
 
@@ -673,7 +673,7 @@ def extract_media(
         url: An HTTP or HTTPS media URL supported by yt-dlp.
         socket_timeout: Positive network timeout in seconds, or ``None`` to
             disable the timeout.
-        proxy: Optional explicit proxy URL. By default MediaForge connects
+        proxy: Optional explicit proxy URL. By default mediaforge-cli connects
             directly and ignores ambient proxy environment variables so DNS
             resolution and destination IP validation stay under its control.
             An explicit proxy is trusted infrastructure; target hostnames are

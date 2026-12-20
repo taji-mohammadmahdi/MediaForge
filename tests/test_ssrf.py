@@ -22,9 +22,9 @@ from typing import Any
 import pytest
 from yt_dlp.networking import Request
 
-from mediaforge import _network
-from mediaforge import downloader as downloader_module
-from mediaforge._network import (
+from mediaforge_cli import _network
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli._network import (
     SecureYoutubeDL,
     is_restricted_address,
     parse_ip_literal,
@@ -32,14 +32,14 @@ from mediaforge._network import (
     validate_public_url,
     validate_transport_url,
 )
-from mediaforge.errors import InvalidURLError, NetworkError
-from mediaforge.extraction import (
+from mediaforge_cli.errors import InvalidURLError, NetworkError
+from mediaforge_cli.extraction import (
     ExtractionResult,
     MediaMetadata,
     extract_media,
     validate_media_url,
 )
-from mediaforge.formats import MediaFormat, select_format
+from mediaforge_cli.formats import MediaFormat, select_format
 
 PAGE = (
     b"<html><head><title>SSRF Fixture Page</title></head>"
@@ -379,7 +379,7 @@ class TestPublicURLValidation:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from mediaforge import extraction as extraction_module
+        from mediaforge_cli import extraction as extraction_module
 
         class FakeYoutubeDL:
             instances: list[Any] = []

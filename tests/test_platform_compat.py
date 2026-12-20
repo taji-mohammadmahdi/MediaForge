@@ -1,4 +1,4 @@
-"""Cross-platform compatibility checks for MediaForge.
+"""Cross-platform compatibility checks for mediaforge-cli.
 
 These tests run on every supported operating system. Windows error-code
 mapping is simulated with OSError subclasses carrying ``winerror`` so it can be
@@ -17,17 +17,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from mediaforge import downloader as downloader_module
-from mediaforge import ffmpeg as ffmpeg_module
-from mediaforge import validation as validation_module
-from mediaforge.errors import (
+from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli import ffmpeg as ffmpeg_module
+from mediaforge_cli import validation as validation_module
+from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegNotFoundError,
     PermissionDeniedError,
 )
-from mediaforge.ffmpeg import find_ffmpeg, merge_video_audio
-from mediaforge.formats import FormatSelection, MediaFormat
-from mediaforge.validation import find_ffprobe, inspect_media
+from mediaforge_cli.ffmpeg import find_ffmpeg, merge_video_audio
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.validation import find_ffprobe, inspect_media
 
 FFMPEG_PATH = shutil.which("ffmpeg")
 FFPROBE_PATH = shutil.which("ffprobe")
@@ -168,7 +168,7 @@ def space_path_media(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespac
     )
     if "libx264" not in encoders.stdout or "aac" not in encoders.stdout:
         pytest.skip("FFmpeg encoders libx264 and aac are required")
-    root = tmp_path_factory.mktemp("mediaforge space path fixtures")
+    root = tmp_path_factory.mktemp("mediaforge-cli space path fixtures")
     source_dir = root / "source dir é"
     source_dir.mkdir()
 

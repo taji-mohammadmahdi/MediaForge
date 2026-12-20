@@ -1,4 +1,4 @@
-"""Encoding-safe terminal output helpers for the MediaForge CLI.
+"""Encoding-safe terminal output helpers for the mediaforge-cli CLI.
 
 The CLI may run with standard streams whose encoding can represent fewer
 Unicode characters than user-visible media metadata, error messages, or file
@@ -19,7 +19,7 @@ from typing import IO, Any
 
 from rich.console import Console
 
-from mediaforge._redact import redact_sensitive_text
+from mediaforge_cli._redact import redact_sensitive_text
 
 __all__ = ["SafeArgumentParser", "SafeTextStream", "make_console", "write_safe"]
 

@@ -1,4 +1,4 @@
-"""Tests for the MediaForge command-line interface."""
+"""Tests for the mediaforge-cli command-line interface."""
 
 from __future__ import annotations
 
@@ -12,20 +12,20 @@ from unittest.mock import Mock
 import pytest
 from rich.console import Console
 
-from mediaforge import __version__
-from mediaforge.cli import build_parser, main
-from mediaforge.cli import download as download_command
-from mediaforge.cli import info as info_command
-from mediaforge.cli import process as process_command
-from mediaforge.cli._common import (
+from mediaforge_cli import __version__
+from mediaforge_cli.cli import build_parser, main
+from mediaforge_cli.cli import download as download_command
+from mediaforge_cli.cli import info as info_command
+from mediaforge_cli.cli import process as process_command
+from mediaforge_cli.cli._common import (
     format_duration,
     format_size,
     operation_label,
     positive_timeout,
     processing_container,
 )
-from mediaforge.downloader import DownloadedFile, DownloadResult
-from mediaforge.errors import (
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult
+from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
     DownloadError,
@@ -43,13 +43,13 @@ from mediaforge.errors import (
     PermissionDeniedError,
     UnsupportedURLError,
 )
-from mediaforge.extraction import (
+from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     MediaMetadata,
 )
-from mediaforge.ffmpeg import ProcessedMedia
-from mediaforge.formats import FormatSelection, MediaFormat
+from mediaforge_cli.ffmpeg import ProcessedMedia
+from mediaforge_cli.formats import FormatSelection, MediaFormat
 
 VALID_URL = "https://example.com/watch?v=abc123"
 VALID_FFMPEG = "/custom/tools/ffmpeg"
@@ -311,7 +311,7 @@ def test_version_flag_exits_zero(
 
     assert excinfo.value.code == 0
     captured = capsys.readouterr()
-    assert "mediaforge" in captured.out.lower()
+    assert "mediaforge-cli" in captured.out.lower()
 
 
 def test_main_returns_zero_without_arguments() -> None:
@@ -324,7 +324,7 @@ class TestParserRegistration:
     ) -> None:
         assert main([]) == 0
         captured = capsys.readouterr()
-        assert "usage: mediaforge" in captured.out
+        assert "usage: mediaforge-cli" in captured.out
         assert "info" in captured.out
         assert "download" in captured.out
         assert "process" in captured.out
@@ -338,7 +338,7 @@ class TestParserRegistration:
 
         assert excinfo.value.code == 0
         captured = capsys.readouterr()
-        assert "usage: mediaforge" in captured.out
+        assert "usage: mediaforge-cli" in captured.out
         assert "info" in captured.out
         assert "download" in captured.out
         assert "process" in captured.out
@@ -363,7 +363,7 @@ class TestParserRegistration:
 
         assert excinfo.value.code == 0
         captured = capsys.readouterr()
-        assert f"usage: mediaforge {argv[0]}" in captured.out
+        assert f"usage: mediaforge-cli {argv[0]}" in captured.out
         assert captured.err == ""
 
     def test_info_help_lists_options(
@@ -572,7 +572,7 @@ class TestUsageErrors:
 
         assert excinfo.value.code == 2
         captured = capsys.readouterr()
-        assert "usage: mediaforge" in captured.err
+        assert "usage: mediaforge-cli" in captured.err
         assert "required" in captured.err
 
     def test_unknown_command_exits_two(
@@ -1241,7 +1241,7 @@ class TestDownloadCommand:
         assert "Downloaded files:" in captured.out
         assert "Note:" in captured.out
         assert "not merged" in captured.out
-        assert "mediaforge" in captured.out
+        assert "mediaforge-cli" in captured.out
         assert "Merged:" not in captured.out
         assert captured.err == ""
 

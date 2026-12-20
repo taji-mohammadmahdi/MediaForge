@@ -1,4 +1,4 @@
-"""Media format representation and selection for MediaForge.
+"""Media format representation and selection for mediaforge-cli.
 
 This module is intentionally independent of yt-dlp's download machinery. It
 parses yt-dlp format dictionaries into immutable :class:`MediaFormat` objects
@@ -14,12 +14,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from mediaforge._diagnostics import (
+from mediaforge_cli._diagnostics import (
     coerce_optional_text as _coerce_text,
     coerce_positive_float as _coerce_positive_float,
 )
-from mediaforge._redact import redact_sensitive_text
-from mediaforge.errors import (
+from mediaforge_cli._redact import redact_sensitive_text
+from mediaforge_cli.errors import (
     FormatUnavailableError,
     InvalidFormatError,
     InvalidQualityError,

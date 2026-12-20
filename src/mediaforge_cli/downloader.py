@@ -4,10 +4,14 @@ The download engine connects the normalized extraction and format-selection
 representations to yt-dlp's actual download machinery. Selected formats are
 downloaded individually: muxed or audio-only selections produce one file, while
 a separate video/audio selection produces two independent files that can be
-combined losslessly with :func:`mediaforge_cli.ffmpeg.process_download`. Downloaded
+combined losslessly with :func:`mediaforge_cli.ffmpeg.process_download`.
+Native HLS formats with an ``mp4``/``m4a`` extension are container-corrected
+after download through MediaForge's own lossless, local-protocol-whitelisted
+FFmpeg remux path so downloaded container and extension agree. Downloaded
 outputs are validated with FFprobe before success is reported. This module
-itself does not invoke FFmpeg or render a terminal progress UI, but it can
-forward normalized progress snapshots through an optional callback.
+delegates the local remux to :mod:`mediaforge_cli.ffmpeg` and does not render a
+terminal progress UI, but it can forward normalized progress snapshots through
+an optional callback.
 """
 
 from __future__ import annotations
@@ -84,7 +88,7 @@ from mediaforge_cli.filenames import (
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.progress import DownloadProgressCallback, parse_ytdlp_progress
-from mediaforge_cli.validation import find_ffprobe, validate_media
+from mediaforge_cli.validation import find_ffprobe, inspect_media, validate_media
 
 __all__ = [
     "DownloadResult",
@@ -651,6 +655,26 @@ def _make_progress_callback_hook(
     return hook
 
 
+def _needs_hls_container_fixup(fmt: object) -> bool:
+    """Whether native HLS output needs MediaForge container correction.
+
+    Native HLS downloads concatenate segments into the format's output
+    extension. MPEG-TS segments therefore leave an MPEG-TS stream inside an
+    ``.mp4``/``.m4a`` file unless MediaForge losslessly remuxes it into the
+    selected target container before validation and publication.
+    """
+    protocol = getattr(fmt, "protocol", None)
+    extension = getattr(fmt, "ext", None)
+    if not isinstance(protocol, str) or not isinstance(extension, str):
+        return False
+    normalized_protocol = protocol.strip().lower()
+    normalized_extension = extension.strip().lower().lstrip(".")
+    return (
+        normalized_protocol.startswith("m3u8")
+        and normalized_extension in ("mp4", "m4a")
+    )
+
+
 def _build_download_options(
     plan: _DownloadPlan,
     socket_timeout: float | None,
@@ -672,6 +696,9 @@ def _build_download_options(
         "ignoreerrors": False,
         "nopart": False,
         "continuedl": True,
+        # Keep yt-dlp post-download fixups disabled: MediaForge performs the
+        # HLS MPEG-TS container correction itself with explicit local protocol
+        # restrictions and configured executable paths.
         "fixup": "never",
         "external_downloader": {"default": "native"},
         "proxy": proxy if proxy is not None else "",
@@ -1288,6 +1315,7 @@ def download_media(
     progress_hook: Callable[[Mapping[str, Any]], Any] | None = None,
     progress_callback: DownloadProgressCallback | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
+    ffmpeg_executable: str | os.PathLike[str] | None = None,
     proxy: str | None = None,
 ) -> DownloadResult:
     """Download the selected formats using yt-dlp and validate the outputs.
@@ -1345,6 +1373,9 @@ def download_media(
         ffprobe_executable: Optional FFprobe name or path used to validate all
             downloaded outputs. Defaults to searching for ``"ffprobe"`` on
             ``PATH``.
+        ffmpeg_executable: Optional FFmpeg name or path used for the lossless
+            local container correction of native HLS MPEG-TS downloads.
+            Defaults to searching for ``"ffmpeg"`` on ``PATH``.
         proxy: Optional explicit proxy URL. By default mediaforge-cli connects
             directly and ignores ambient proxy environment variables so DNS
             resolution and destination IP validation stay under its control.
@@ -1365,8 +1396,11 @@ def download_media(
             cannot be accessed or executed.
         DiskSpaceError: If the known selected size exceeds free space or the
             filesystem reports an out-of-space error.
-        FFmpegNotFoundError: If FFprobe cannot be located or started.
-        FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
+        FFmpegNotFoundError: If FFprobe cannot be located or started, or if
+            FFmpeg cannot be located or started for required HLS container
+            correction.
+        FFmpegExecutionError: If FFprobe validation or the HLS container
+            correction exits unsuccessfully or times out.
         OutputValidationError: If a downloaded file is not valid media or
             does not satisfy its expected container, stream layout,
             duration, resolution, or codec expectations.
@@ -1396,6 +1430,12 @@ def download_media(
         progress_callback,
         proxy,
     )
+    if ffmpeg_executable is not None and not isinstance(
+        ffmpeg_executable, (str, os.PathLike)
+    ):
+        raise TypeError(
+            "ffmpeg_executable must be a string, path-like object, or None"
+        )
     ffprobe_path = find_ffprobe(ffprobe_executable)
 
     _prepare_output_directory(directory)
@@ -1422,10 +1462,38 @@ def download_media(
             _validate_download_info(info, plan)
             output_path = _resolve_downloaded_path(info, plan)
             downloaded_file = _verify_downloaded_file(output_path, plan)
-            downloaded.append(downloaded_file)
             expected_container = (
                 (plan.format.ext or "").strip().lower().lstrip(".") or None
             )
+            if _needs_hls_container_fixup(plan.format):
+                source_inspection = inspect_media(
+                    downloaded_file.path,
+                    ffprobe_executable=ffprobe_path,
+                )
+                if source_inspection.container == "mpegts":
+                    from mediaforge_cli.ffmpeg import _remux_media_impl
+
+                    audio_codec = (
+                        (source_inspection.audio_codec or "").strip().lower()
+                    )
+                    extra_input_arguments = (
+                        ("-bsf:a", "aac_adtstoasc")
+                        if audio_codec == "aac"
+                        else ()
+                    )
+                    corrected = _remux_media_impl(
+                        downloaded_file.path,
+                        container="mp4",
+                        output_dir=plan.workspace,
+                        output_stem=plan.expected_path.stem,
+                        ffmpeg_executable=ffmpeg_executable,
+                        ffprobe_executable=ffprobe_path,
+                        extra_input_arguments=extra_input_arguments,
+                    )
+                    downloaded_file = _verify_downloaded_file(
+                        corrected.path, plan
+                    )
+            downloaded.append(downloaded_file)
             validate_media(
                 downloaded_file.path,
                 expected_container=expected_container,

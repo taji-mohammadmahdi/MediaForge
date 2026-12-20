@@ -120,8 +120,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "--no-process",
         action="store_true",
         help=(
-            "Skip post-download merging and processing; leave downloaded "
-            "files as they are."
+            "Skip optional post-download merging/processing; leave verified "
+            "downloaded files as they are. Required HLS container correction "
+            "still runs during download."
         ),
     )
     parser.add_argument(
@@ -136,13 +137,19 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "--ffmpeg",
         default=None,
         metavar="PATH",
-        help="FFmpeg executable name or path (default: search PATH).",
+        help=(
+            "FFmpeg executable name or path used for processing and HLS "
+            "container correction (default: search PATH)."
+        ),
     )
     parser.add_argument(
         "--ffprobe",
         default=None,
         metavar="PATH",
-        help="FFprobe executable name or path (default: search PATH).",
+        help=(
+            "FFprobe executable name or path used for validation, HLS "
+            "container checks, and processing (default: search PATH)."
+        ),
     )
     parser.add_argument(
         "--process-timeout",
@@ -230,6 +237,7 @@ def run(
             "filename_stem": args.filename,
             "socket_timeout": args.socket_timeout,
             "ffprobe_executable": args.ffprobe,
+            "ffmpeg_executable": args.ffmpeg,
         }
         if proxy is not None:
             download_kwargs["proxy"] = proxy

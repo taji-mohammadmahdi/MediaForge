@@ -1517,6 +1517,30 @@ def remux_media(
         DiskSpaceError: If the filesystem reports insufficient space.
         FilenameError: If no unique output filename can be allocated.
     """
+    return _remux_media_impl(
+        source_path,
+        container=container,
+        output_dir=output_dir,
+        output_stem=output_stem,
+        ffmpeg_executable=ffmpeg_executable,
+        timeout=timeout,
+        ffprobe_executable=ffprobe_executable,
+        progress_callback=progress_callback,
+    )
+
+
+def _remux_media_impl(
+    source_path: str | os.PathLike[str],
+    *,
+    container: str,
+    output_dir: str | os.PathLike[str] | None = None,
+    output_stem: str | None = None,
+    ffmpeg_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
+    progress_callback: ProcessingProgressCallback | None = None,
+    extra_input_arguments: Sequence[str] = (),
+) -> ProcessedMedia:
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
     validated_progress = _validate_progress_callback(progress_callback)
@@ -1536,6 +1560,7 @@ def remux_media(
         "0",
         "-c",
         "copy",
+        *extra_input_arguments,
     ]
     return _process_to_output(
         ffmpeg_path=ffmpeg_path,

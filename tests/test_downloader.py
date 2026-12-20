@@ -183,6 +183,14 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
         "validate_media",
         lambda *args, **kwargs: None,
     )
+    monkeypatch.setattr(
+        downloader_module,
+        "inspect_media",
+        lambda *args, **kwargs: SimpleNamespace(
+            container="mp4",
+            audio_codec=None,
+        ),
+    )
 
     def configure(
         *,
@@ -342,6 +350,66 @@ class TestSuccessfulDownloads:
         assert options["progress_hooks"] == [hook]
         for method_name in ("debug", "info", "warning", "error"):
             assert getattr(options["logger"], method_name)("ignored") is None
+
+    @pytest.mark.parametrize(
+        ("extension", "protocol"),
+        [
+            ("mp4", "m3u8_native"),
+            ("m4a", "m3u8"),
+        ],
+    )
+    def test_keeps_yt_dlp_hls_fixup_disabled_for_mediaforge_remux(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+        extension: str,
+        protocol: str,
+    ) -> None:
+        fake = fake_ytdlp()
+        formats = (
+            MediaFormat(
+                format_id="hls-18",
+                ext=extension,
+                width=1920,
+                height=1080,
+                vcodec="avc1",
+                acodec="mp4a",
+                protocol=protocol,
+            ),
+        )
+        extraction = make_extraction(formats=formats)
+        selection = select_formats_by_id(extraction.formats, "hls-18")
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path.suffix == f".{extension}"
+        options = fake.instances[0].options
+        assert options["fixup"] == "never"
+        assert "ffmpeg_location" not in options
+
+    def test_keeps_yt_dlp_fixup_disabled_for_other_extensions(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+    ) -> None:
+        fake = fake_ytdlp()
+        formats = (
+            MediaFormat(
+                format_id="hls-18",
+                ext="ts",
+                width=1920,
+                height=1080,
+                vcodec="avc1",
+                acodec="mp4a",
+                protocol="m3u8_native",
+            ),
+        )
+        extraction = make_extraction(formats=formats)
+        selection = select_formats_by_id(extraction.formats, "hls-18")
+
+        download_media(extraction, selection, output_dir=tmp_path)
+
+        assert fake.instances[0].options["fixup"] == "never"
 
     @pytest.mark.parametrize(
         ("timeout", "expected"),

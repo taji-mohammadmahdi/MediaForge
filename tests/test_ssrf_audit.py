@@ -251,6 +251,14 @@ def _install_ffprobe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
         "validate_media",
         lambda *args, **kwargs: None,
     )
+    monkeypatch.setattr(
+        downloader_module,
+        "inspect_media",
+        lambda *args, **kwargs: SimpleNamespace(
+            container="mp4",
+            audio_codec=None,
+        ),
+    )
 
 
 def _make_download_extraction(source_url: str) -> ExtractionResult:

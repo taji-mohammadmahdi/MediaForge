@@ -7,6 +7,7 @@ import argparse
 from rich.console import Console
 from rich.markup import escape
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli._common import (
     EXIT_SUCCESS,
     format_size,
@@ -14,6 +15,7 @@ from mediaforge.cli._common import (
     positive_timeout,
     processing_container,
 )
+from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.ffmpeg import (
     ProcessedMedia,
@@ -123,13 +125,22 @@ def render_processed_media(console: Console, processed: ProcessedMedia) -> None:
     """Render the outcome of an FFmpeg processing command."""
     label = operation_label(processed.operation)
     console.print(
-        f"[bold green]{label}:[/bold green] {escape(str(processed.path))}"
+        f"[bold green]{label}:[/bold green] "
+        f"{escape(redact_sensitive_text(str(processed.path)))}"
     )
-    console.print(f"Operation: {escape(processed.operation)}")
-    console.print(f"Container: {escape(processed.container or 'unknown')}")
+    console.print(
+        f"Operation: {escape(redact_sensitive_text(processed.operation))}"
+    )
+    console.print(
+        "Container: "
+        f"{escape(redact_sensitive_text(processed.container or 'unknown'))}"
+    )
     console.print(f"Size: {format_size(processed.size_bytes)}")
     if processed.source_paths:
-        sources = ", ".join(str(path) for path in processed.source_paths)
+        sources = ", ".join(
+            redact_sensitive_text(str(path))
+            for path in processed.source_paths
+        )
         console.print(f"Sources: {escape(sources)}")
 
 
@@ -140,7 +151,7 @@ def run_merge(
     progress_console: Console | None = None,
 ) -> int:
     """Execute ``mediaforge process merge``."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     merge_kwargs: dict[str, object] = {
         "container": args.container,
         "output_dir": args.output,
@@ -165,7 +176,7 @@ def run_remux(
     progress_console: Console | None = None,
 ) -> int:
     """Execute ``mediaforge process remux``."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     remux_kwargs: dict[str, object] = {
         "container": args.container,
         "output_dir": args.output,

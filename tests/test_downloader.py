@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import errno
+import json
+import os
+import subprocess
+import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +32,6 @@ from mediaforge.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
     DownloadError,
-    FilenameError,
     FormatUnavailableError,
     InterruptedDownloadError,
     InvalidURLError,
@@ -1548,3 +1552,803 @@ def test_failures_do_not_leave_partial_files_or_sidecars(
         download_media(extraction, selection, output_dir=tmp_path)
 
     assert list(tmp_path.iterdir()) == []
+
+
+
+def install_concurrent_ytdlp(
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Any,
+) -> type:
+    class FakeYoutubeDL:
+        instances: list[FakeYoutubeDL] = []
+        lock = threading.Lock()
+        extension = "mp4"
+
+        def __init__(self, options: dict[str, Any]) -> None:
+            self.options = options
+            self.calls: list[tuple[str, bool]] = []
+            self.entered = False
+            self.exited = False
+            with type(self).lock:
+                type(self).instances.append(self)
+
+        def __enter__(self) -> FakeYoutubeDL:
+            self.entered = True
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            self.exited = True
+            return False
+
+        def extract_info(self, url: str, download: bool = True) -> Any:
+            self.calls.append((url, download))
+            return handler(self, url, download)
+
+    monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
+    monkeypatch.setattr(
+        downloader_module,
+        "find_ffprobe",
+        lambda executable=None: Path("/fake/tools/ffprobe"),
+    )
+    monkeypatch.setattr(
+        downloader_module, "validate_media", lambda *args, **kwargs: None
+    )
+    return FakeYoutubeDL
+
+
+def start_download_thread(
+    key: str,
+    function: Any,
+    outcomes: dict[str, tuple[str, Any]],
+    lock: threading.Lock,
+) -> threading.Thread:
+    def target() -> None:
+        try:
+            value = function()
+        except BaseException as exc:
+            with lock:
+                outcomes[key] = ("error", exc)
+        else:
+            with lock:
+                outcomes[key] = ("ok", value)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread
+
+
+def read_child_line(
+    process: subprocess.Popen[str],
+    timeout: float = 30.0,
+) -> str:
+    stream = process.stdout
+    assert stream is not None
+    lines: list[str] = []
+
+    def read() -> None:
+        lines.append(stream.readline())
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    assert not reader.is_alive(), "timed out waiting for child process"
+    assert lines and lines[0], "child process exited before signalling"
+    return lines[0].rstrip("\r\n")
+
+
+def assert_no_temporary_artifacts(directory: Path) -> None:
+    for entry in directory.iterdir():
+        assert not entry.name.startswith(".mediaforge-download-"), entry.name
+        assert not entry.name.endswith((".part", ".ytdl")), entry.name
+
+
+_PROCESS_DOWNLOAD_CHILD = r"""
+import json
+import sys
+from pathlib import Path
+
+from mediaforge import downloader as downloader_module
+from mediaforge.extraction import ExtractionResult, MediaMetadata
+from mediaforge.formats import FormatSelection, MediaFormat
+
+output_dir = Path(sys.argv[1])
+content = sys.argv[2].encode("utf-8")
+
+
+class FakeYoutubeDL:
+    def __init__(self, options):
+        self.options = options
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def extract_info(self, url, download=True):
+        template = self.options["outtmpl"]["default"]
+        path = Path(template.replace("%%", "%"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        print("READY", flush=True)
+        sys.stdin.readline()
+        format_id = self.options["format"]
+        return {
+            "format_id": format_id,
+            "filepath": str(path),
+            "requested_downloads": [
+                {"format_id": format_id, "filepath": str(path)}
+            ],
+        }
+
+
+downloader_module.YoutubeDL = FakeYoutubeDL
+downloader_module.find_ffprobe = (
+    lambda executable=None: Path("/fake/tools/ffprobe")
+)
+downloader_module.validate_media = lambda *args, **kwargs: None
+
+fmt = MediaFormat(
+    format_id="18",
+    ext="mp4",
+    height=720,
+    vcodec="avc1",
+    acodec="mp4a",
+)
+extraction = ExtractionResult(
+    metadata=MediaMetadata(
+        source_url="https://example.com/watch?v=process",
+        title="Process Shared",
+    ),
+    formats=(fmt,),
+)
+result = downloader_module.download_media(
+    extraction,
+    FormatSelection(video=fmt),
+    output_dir=output_dir,
+    filename_stem="Shared",
+)
+print(
+    json.dumps(
+        {"path": str(result.primary_path), "content": content.decode("utf-8")}
+    ),
+    flush=True,
+)
+"""
+
+
+class TestConcurrentDownloads:
+    def test_concurrent_same_filename_allocates_distinct_outputs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir()
+        extraction = make_extraction(title="Shared")
+        selection = select_format(extraction.formats, "720p")
+        barrier = threading.Barrier(2)
+        local = threading.local()
+        workspaces: dict[str, Path] = {}
+        outcomes: dict[str, tuple[str, Any]] = {}
+        lock = threading.Lock()
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            key = local.key
+            path = default_output_path(fake)
+            workspaces[key] = path.parent
+            path.write_bytes(local.content)
+            barrier.wait(timeout=5)
+            return success_info(fake, path)
+
+        install_concurrent_ytdlp(monkeypatch, handler)
+        contents = {"a": b"content-a", "b": b"content-b"}
+
+        def run(key: str) -> DownloadResult:
+            local.key = key
+            local.content = contents[key]
+            return download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                filename_stem="Shared",
+            )
+
+        threads = [
+            start_download_thread(
+                key, lambda key=key: run(key), outcomes, lock
+            )
+            for key in contents
+        ]
+        for thread in threads:
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+
+        assert set(outcomes) == set(contents)
+        results = {}
+        for key, (status, value) in outcomes.items():
+            assert status == "ok", value
+            results[key] = value
+        paths = {key: result.primary_path for key, result in results.items()}
+        assert len(set(paths.values())) == 2
+        assert {path.name for path in paths.values()} == {
+            "Shared.mp4",
+            "Shared (1).mp4",
+        }
+        assert len(set(workspaces.values())) == 2
+        for key, path in paths.items():
+            assert path.parent == output_dir.resolve()
+            assert path.read_bytes() == contents[key]
+        assert set(output_dir.resolve().iterdir()) == set(paths.values())
+        assert_no_temporary_artifacts(output_dir.resolve())
+
+    def test_multiple_concurrent_auto_named_downloads(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir()
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+        keys = ("first", "second", "third", "fourth")
+        barrier = threading.Barrier(len(keys))
+        local = threading.local()
+        outcomes: dict[str, tuple[str, Any]] = {}
+        lock = threading.Lock()
+        contents = {
+            key: f"auto-content-{index}".encode()
+            for index, key in enumerate(keys)
+        }
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            path = default_output_path(fake)
+            path.write_bytes(local.content)
+            barrier.wait(timeout=5)
+            return success_info(fake, path)
+
+        install_concurrent_ytdlp(monkeypatch, handler)
+
+        def run(key: str) -> DownloadResult:
+            local.content = contents[key]
+            return download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+            )
+
+        threads = [
+            start_download_thread(
+                key, lambda key=key: run(key), outcomes, lock
+            )
+            for key in keys
+        ]
+        for thread in threads:
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+
+        assert set(outcomes) == set(keys)
+        paths = {}
+        for key, (status, value) in outcomes.items():
+            assert status == "ok", value
+            paths[key] = value.primary_path
+        assert len(set(paths.values())) == len(keys)
+        assert all(path.name.startswith("Example Video") for path in paths.values())
+        for key, path in paths.items():
+            assert path.read_bytes() == contents[key]
+        assert set(output_dir.resolve().iterdir()) == set(paths.values())
+        assert_no_temporary_artifacts(output_dir.resolve())
+
+    def test_concurrent_different_filenames_same_directory(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir()
+        extraction = make_extraction(title="Different")
+        selection = select_format(extraction.formats, "720p")
+        stems = {"a": "Alpha", "b": "Beta"}
+        contents = {"a": b"alpha-bytes", "b": b"beta-bytes"}
+        barrier = threading.Barrier(2)
+        local = threading.local()
+        outcomes: dict[str, tuple[str, Any]] = {}
+        lock = threading.Lock()
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            path = default_output_path(fake)
+            path.write_bytes(local.content)
+            barrier.wait(timeout=5)
+            return success_info(fake, path)
+
+        install_concurrent_ytdlp(monkeypatch, handler)
+
+        def run(key: str) -> DownloadResult:
+            local.content = contents[key]
+            return download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                filename_stem=stems[key],
+            )
+
+        threads = [
+            start_download_thread(
+                key, lambda key=key: run(key), outcomes, lock
+            )
+            for key in stems
+        ]
+        for thread in threads:
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+
+        paths = {}
+        for key, (status, value) in outcomes.items():
+            assert status == "ok", value
+            paths[key] = value.primary_path
+        assert {path.name for path in paths.values()} == {
+            "Alpha.mp4",
+            "Beta.mp4",
+        }
+        for key, path in paths.items():
+            assert path.read_bytes() == contents[key]
+        assert set(output_dir.resolve().iterdir()) == set(paths.values())
+        assert_no_temporary_artifacts(output_dir.resolve())
+
+    def test_concurrent_downloads_preserve_existing_destination_files(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir()
+        existing = output_dir / "Shared.mp4"
+        existing.write_bytes(b"existing-content")
+        extraction = make_extraction(title="Shared")
+        selection = select_format(extraction.formats, "720p")
+        barrier = threading.Barrier(2)
+        local = threading.local()
+        outcomes: dict[str, tuple[str, Any]] = {}
+        lock = threading.Lock()
+        contents = {"a": b"new-a", "b": b"new-b"}
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            path = default_output_path(fake)
+            path.write_bytes(local.content)
+            barrier.wait(timeout=5)
+            return success_info(fake, path)
+
+        install_concurrent_ytdlp(monkeypatch, handler)
+
+        def run(key: str) -> DownloadResult:
+            local.content = contents[key]
+            return download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                filename_stem="Shared",
+            )
+
+        threads = [
+            start_download_thread(
+                key, lambda key=key: run(key), outcomes, lock
+            )
+            for key in contents
+        ]
+        for thread in threads:
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+
+        paths = {}
+        for key, (status, value) in outcomes.items():
+            assert status == "ok", value
+            paths[key] = value.primary_path
+        assert {path.name for path in paths.values()} == {
+            "Shared (1).mp4",
+            "Shared (2).mp4",
+        }
+        assert existing.read_bytes() == b"existing-content"
+        for key, path in paths.items():
+            assert path.read_bytes() == contents[key]
+        assert set(output_dir.resolve().iterdir()) == {
+            existing,
+            *paths.values(),
+        }
+        assert_no_temporary_artifacts(output_dir.resolve())
+
+    def test_failed_cleanup_preserves_active_operation_workspace(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir()
+        extraction = make_extraction(title="Shared")
+        selection = select_format(extraction.formats, "720p")
+        failure_ready = threading.Event()
+        success_ready = threading.Event()
+        continue_success = threading.Event()
+        local = threading.local()
+        workspaces: dict[str, Path] = {}
+        outcomes: dict[str, tuple[str, Any]] = {}
+        lock = threading.Lock()
+        failure_error = YtDlpDownloadError("ERROR: network connection reset")
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            key = local.key
+            path = default_output_path(fake)
+            workspaces[key] = path.parent
+            path.write_bytes(local.content)
+            if key == "failure":
+                failure_ready.set()
+                assert success_ready.wait(timeout=5)
+                raise failure_error
+            success_ready.set()
+            assert failure_ready.wait(timeout=5)
+            assert continue_success.wait(timeout=5)
+            return success_info(fake, path)
+
+        install_concurrent_ytdlp(monkeypatch, handler)
+
+        def run(key: str, content: bytes) -> DownloadResult:
+            local.key = key
+            local.content = content
+            return download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                filename_stem="Shared",
+            )
+
+        failure_thread = start_download_thread(
+            "failure",
+            lambda: run("failure", b"failure-content"),
+            outcomes,
+            lock,
+        )
+        success_thread = start_download_thread(
+            "success",
+            lambda: run("success", b"success-content"),
+            outcomes,
+            lock,
+        )
+        assert failure_ready.wait(timeout=5)
+        assert success_ready.wait(timeout=5)
+        failure_thread.join(timeout=10)
+        assert not failure_thread.is_alive()
+
+        status, error = outcomes["failure"]
+        assert status == "error"
+        assert isinstance(error, NetworkError)
+        assert not workspaces["failure"].exists()
+        assert workspaces["success"].exists()
+        assert list(output_dir.resolve().iterdir()) == [
+            workspaces["success"].parent
+        ]
+
+        continue_success.set()
+        success_thread.join(timeout=10)
+        assert not success_thread.is_alive()
+        status, result = outcomes["success"]
+        assert status == "ok", result
+        assert result.primary_path.name == "Shared.mp4"
+        assert result.primary_path.read_bytes() == b"success-content"
+        assert set(output_dir.resolve().iterdir()) == {
+            result.primary_path
+        }
+        assert_no_temporary_artifacts(output_dir.resolve())
+
+    def test_final_output_is_not_visible_until_download_completes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir()
+        extraction = make_extraction(title="Shared")
+        selection = select_format(extraction.formats, "720p")
+        started = threading.Event()
+        release = threading.Event()
+        workspaces: dict[str, Path] = {}
+        outcomes: dict[str, tuple[str, Any]] = {}
+        lock = threading.Lock()
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            path = default_output_path(fake)
+            workspaces["only"] = path.parent
+            path.write_bytes(b"final-content")
+            started.set()
+            assert release.wait(timeout=5)
+            return success_info(fake, path)
+
+        install_concurrent_ytdlp(monkeypatch, handler)
+
+        def run() -> DownloadResult:
+            return download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                filename_stem="Shared",
+            )
+
+        thread = start_download_thread("only", run, outcomes, lock)
+        assert started.wait(timeout=5)
+        root_workspace = workspaces["only"].parent
+        assert list(output_dir.resolve().iterdir()) == [root_workspace]
+        assert not (output_dir.resolve() / "Shared.mp4").exists()
+
+        release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        status, result = outcomes["only"]
+        assert status == "ok", result
+        assert result.primary_path.read_bytes() == b"final-content"
+        assert set(output_dir.resolve().iterdir()) == {
+            result.primary_path
+        }
+        assert_no_temporary_artifacts(output_dir.resolve())
+
+    def test_failed_download_can_be_retried_with_same_filename(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+    ) -> None:
+        calls: list[int] = []
+
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            path = default_output_path(fake)
+            path.write_bytes(b"partial" if not calls else b"retry-success")
+            calls.append(1)
+            if len(calls) == 1:
+                raise YtDlpDownloadError("ERROR: network connection reset")
+            return success_info(fake, path)
+
+        fake_ytdlp(handler=handler)
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        with pytest.raises(NetworkError):
+            download_media(
+                extraction,
+                selection,
+                output_dir=tmp_path,
+                filename_stem="Retry",
+            )
+        assert list(tmp_path.iterdir()) == []
+
+        result = download_media(
+            extraction,
+            selection,
+            output_dir=tmp_path,
+            filename_stem="Retry",
+        )
+
+        assert result.primary_path.name == "Retry.mp4"
+        assert result.primary_path.read_bytes() == b"retry-success"
+        assert set(tmp_path.resolve().iterdir()) == {result.primary_path}
+        assert_no_temporary_artifacts(tmp_path.resolve())
+
+    def test_preexisting_orphan_workspace_is_not_deleted(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+    ) -> None:
+        stale_workspace = tmp_path / ".mediaforge-download-orphan"
+        stale_workspace.mkdir()
+        stale_file = stale_workspace / "partial.bin"
+        stale_file.write_bytes(b"stale-workspace-content")
+        fake_ytdlp()
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        result = download_media(
+            extraction, selection, output_dir=tmp_path
+        )
+
+        assert result.primary_path.name == "Example Video.mp4"
+        assert result.primary_path.read_bytes() == b"downloaded media bytes"
+        assert stale_file.read_bytes() == b"stale-workspace-content"
+        assert set(tmp_path.resolve().iterdir()) == {
+            result.primary_path,
+            stale_workspace,
+        }
+
+
+class TestDownloadConcurrencyFailureHandling:
+    def test_publication_failure_rolls_back_only_owned_outputs(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp()
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "1080p")
+        real_replace = downloader_module.os.replace
+        calls: list[tuple[Path, Path]] = []
+
+        def failing_replace(source: Any, destination: Any) -> None:
+            calls.append((Path(source), Path(destination)))
+            if len(calls) == 2:
+                raise OSError(
+                    errno.EIO, "replace failed", str(destination)
+                )
+            real_replace(source, destination)
+
+        monkeypatch.setattr(
+            downloader_module.os, "replace", failing_replace
+        )
+
+        with pytest.raises(DownloadError, match="publish") as excinfo:
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert isinstance(excinfo.value.__cause__, OSError)
+        assert list(tmp_path.iterdir()) == []
+        assert len(calls) == 2
+
+    def test_cleanup_failure_preserves_original_failure_with_note(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        original = YtDlpDownloadError("ERROR: network connection reset")
+
+        def handler(fake: Any, url: str, download: bool) -> Any:
+            path = default_output_path(fake)
+            path.write_bytes(b"partial")
+            raise original
+
+        fake_ytdlp(handler=handler)
+        cleanup_error = PermissionError(
+            errno.EACCES, "cleanup denied"
+        )
+
+        def failing_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+            raise cleanup_error
+
+        monkeypatch.setattr(
+            downloader_module.shutil, "rmtree", failing_rmtree
+        )
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        with pytest.raises(NetworkError) as excinfo:
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert excinfo.value.__cause__ is original
+        notes = getattr(excinfo.value, "__notes__", ())
+        assert any("cleanup" in note.lower() for note in notes)
+        entries = list(tmp_path.iterdir())
+        assert len(entries) == 1
+        assert entries[0].is_dir()
+        assert entries[0].name.startswith(".mediaforge-download-")
+
+    def test_success_cleanup_failure_is_reported_without_losing_output(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp(content=b"published-content")
+        cleanup_error = PermissionError(
+            errno.EACCES, "workspace cleanup denied"
+        )
+
+        def failing_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+            raise cleanup_error
+
+        monkeypatch.setattr(
+            downloader_module.shutil, "rmtree", failing_rmtree
+        )
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        with pytest.raises(
+            DownloadError, match="workspace cleanup failed"
+        ) as excinfo:
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert excinfo.value.__cause__ is cleanup_error
+        final = tmp_path.resolve() / "Example Video.mp4"
+        assert final.read_bytes() == b"published-content"
+        entries = list(tmp_path.resolve().iterdir())
+        assert final in entries
+        assert len(entries) == 2
+        workspace = next(entry for entry in entries if entry != final)
+        assert workspace.is_dir()
+        assert workspace.name.startswith(".mediaforge-download-")
+
+    def test_system_exit_cleans_workspace_and_propagates(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+    ) -> None:
+        def handler(fake: Any, url: str, download: bool) -> Any:
+            path = default_output_path(fake)
+            path.write_bytes(b"partial")
+            raise SystemExit(7)
+
+        fake_ytdlp(handler=handler)
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        with pytest.raises(SystemExit) as excinfo:
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert excinfo.value.code == 7
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_concurrent_download_processes_publish_distinct_outputs(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "downloads"
+    output_dir.mkdir()
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    processes: list[tuple[subprocess.Popen[str], str]] = []
+    try:
+        for content in ("process-a", "process-b"):
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    _PROCESS_DOWNLOAD_CHILD,
+                    str(output_dir),
+                    content,
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+            )
+            processes.append((process, content))
+        for process, _ in processes:
+            assert read_child_line(process) == "READY"
+        entries = list(output_dir.resolve().iterdir())
+        assert len(entries) == 2
+        assert all(
+            entry.is_dir()
+            and entry.name.startswith(".mediaforge-download-")
+            for entry in entries
+        )
+        assert not any(entry.name.startswith("Shared") for entry in entries)
+        for process, _ in processes:
+            assert process.stdin is not None
+            process.stdin.write("go\n")
+            process.stdin.flush()
+        published: list[tuple[Path, bytes]] = []
+        for process, content in processes:
+            line = read_child_line(process)
+            payload = json.loads(line)
+            path = Path(payload["path"])
+            assert payload["content"] == content
+            assert process.stdin is not None
+            process.stdin.close()
+            returncode = process.wait(timeout=30)
+            stderr = process.stderr.read() if process.stderr is not None else ""
+            assert returncode == 0, stderr
+            assert stderr == ""
+            published.append((path, content.encode("utf-8")))
+    finally:
+        for process, _ in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+    assert {path.name for path, _ in published} == {
+        "Shared.mp4",
+        "Shared (1).mp4",
+    }
+    assert len({path for path, _ in published}) == 2
+    for path, content in published:
+        assert path.parent == output_dir.resolve()
+        assert path.read_bytes() == content
+    assert set(output_dir.resolve().iterdir()) == {
+        path for path, _ in published
+    }
+    assert_no_temporary_artifacts(output_dir.resolve())

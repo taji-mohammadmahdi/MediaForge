@@ -8,12 +8,15 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli._common import (
     EXIT_SUCCESS,
     format_duration,
     format_size,
     positive_timeout,
+    proxy_url,
 )
+from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
@@ -44,11 +47,24 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         metavar="SECONDS",
         help="Network timeout in seconds (default: %(default)s).",
     )
+    parser.add_argument(
+        "--proxy",
+        type=proxy_url,
+        default=None,
+        metavar="URL",
+        help=(
+            "Explicit HTTP or SOCKS proxy URL. By default connections "
+            "are direct and proxy environment variables are ignored."
+        ),
+    )
     parser.set_defaults(handler=run)
 
 
 def _field(console: Console, label: str, value: object) -> None:
-    console.print(f"[bold]{label}:[/bold] {escape(str(value))}")
+    console.print(
+        f"[bold]{label}:[/bold] "
+        f"{escape(redact_sensitive_text(str(value)))}"
+    )
 
 
 def _format_type(fmt: MediaFormat) -> str:
@@ -108,7 +124,8 @@ def _render_metadata(console: Console, metadata: MediaMetadata) -> None:
     if metadata.upload_date is not None:
         _field(console, "Upload date", metadata.upload_date.isoformat())
     if metadata.description:
-        description = " ".join(metadata.description.split())
+        description = redact_sensitive_text(metadata.description)
+        description = " ".join(description.split())
         if len(description) > 200:
             description = description[:197].rstrip() + "..."
         _field(console, "Description", description)
@@ -135,14 +152,14 @@ def _render_formats(console: Console, formats: tuple[MediaFormat, ...]) -> None:
         table.add_column(column)
     for fmt in formats:
         table.add_row(
-            escape(fmt.format_id),
+            escape(redact_sensitive_text(fmt.format_id)),
             _format_type(fmt),
-            escape(_format_resolution(fmt)),
-            escape(_format_codec(fmt.vcodec)),
-            escape(_format_codec(fmt.acodec)),
+            escape(redact_sensitive_text(_format_resolution(fmt))),
+            escape(redact_sensitive_text(_format_codec(fmt.vcodec))),
+            escape(redact_sensitive_text(_format_codec(fmt.acodec))),
             _format_bitrate(fmt),
             format_size(fmt.estimated_size),
-            escape(fmt.ext or "-"),
+            escape(redact_sensitive_text(fmt.ext or "-")),
         )
     console.print(table)
 
@@ -161,9 +178,15 @@ def run(
     progress_console: Console | None = None,
 ) -> int:
     """Execute the ``info`` command."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     with reporter:
         reporter.stage("Fetching media information")
-        result = extract_media(args.url, socket_timeout=args.socket_timeout)
+        extraction_kwargs: dict[str, object] = {
+            "socket_timeout": args.socket_timeout,
+        }
+        proxy = getattr(args, "proxy", None)
+        if proxy is not None:
+            extraction_kwargs["proxy"] = proxy
+        result = extract_media(args.url, **extraction_kwargs)
     render_media_info(result, console)
     return EXIT_SUCCESS

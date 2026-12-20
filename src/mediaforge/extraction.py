@@ -12,13 +12,11 @@ import math
 import re
 import socket
 import ssl
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
-from urllib.parse import urlsplit
 
-from yt_dlp import YoutubeDL
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import (
     GeoRestrictedError,
@@ -26,6 +24,20 @@ from yt_dlp.utils import (
     UserNotLive,
 )
 
+from mediaforge._diagnostics import (
+    NETWORK_PATTERNS as _NETWORK_PATTERNS,
+    clean_message as _clean_message,
+    collect_messages as _collect_messages,
+    coerce_optional_text as _optional_text,
+    coerce_positive_float as _optional_positive_float,
+    iter_exception_chain as _iter_exception_chain,
+)
+from mediaforge._network import SecureYoutubeDL as YoutubeDL
+from mediaforge._network import validate_proxy_url, validate_public_url
+from mediaforge._redact import (
+    redact_exception_chain_in_place,
+    redact_sensitive_text,
+)
 from mediaforge.errors import (
     AuthenticationRequiredError,
     ExtractionError,
@@ -50,7 +62,6 @@ __all__ = [
 DEFAULT_SOCKET_TIMEOUT = 30.0
 """Default timeout in seconds for yt-dlp network operations."""
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 _COLLECTION_TYPES = frozenset({"playlist", "multi_video", "compat_list"})
@@ -140,43 +151,6 @@ _UNAVAILABLE_PATTERNS = (
     "premieres in",
 )
 
-_NETWORK_PATTERNS = (
-    "unable to download webpage",
-    "unable to download api page",
-    "unable to download",
-    "unable to connect",
-    "failed to resolve",
-    "connection refused",
-    "connection reset",
-    "connection aborted",
-    "connection timed out",
-    "timed out",
-    "timeout",
-    "temporary failure in name resolution",
-    "name or service not known",
-    "nodename nor servname",
-    "getaddrinfo failed",
-    "network is unreachable",
-    "no route to host",
-    "remote end closed connection",
-    "certificate verify failed",
-    "ssl:",
-    "proxy",
-    "too many requests",
-    "rate limit",
-    "rate-limit",
-    "http error 429",
-    "http error 500",
-    "http error 502",
-    "http error 503",
-    "http error 504",
-    "http error 5",
-    "bad gateway",
-    "service unavailable",
-    "server error",
-)
-
-
 class _SilentLogger:
     """yt-dlp logger that suppresses direct console output."""
 
@@ -196,6 +170,12 @@ class _SilentLogger:
 @dataclass(frozen=True, slots=True)
 class MediaMetadata:
     """Descriptive metadata for a single extracted media item.
+
+    This is source/extraction metadata describing the item returned by
+    yt-dlp. It is deliberately distinct from
+    :class:`mediaforge.validation.MediaMetadata`, which represents technical
+    FFprobe inspection results for a local media file; the two models share
+    some field names but are not interchangeable.
 
     Optional fields are ``None`` when the source does not provide them or
     provides a value that cannot be interpreted safely. No values are
@@ -230,6 +210,80 @@ class MediaMetadata:
     fps: float | None = None
     view_count: int | None = None
     upload_date: date | None = None
+    _raw_source_url: str = field(
+        init=False,
+        repr=False,
+        compare=False,
+        default="",
+    )
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_url, str):
+            raise InvalidURLError(
+                "Media URL must be a string"
+            )
+        object.__setattr__(self, "_raw_source_url", self.source_url)
+        redacted_source_url = redact_sensitive_text(self.source_url)
+        if redacted_source_url != self.source_url:
+            object.__setattr__(self, "source_url", redacted_source_url)
+
+        for field_name in (
+            "webpage_url",
+            "id",
+            "title",
+            "description",
+            "uploader",
+            "extractor",
+        ):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ExtractionError(
+                    f"{field_name} must be a string or None"
+                )
+            cleaned = value.strip()
+            normalized = cleaned or None
+            if normalized != value:
+                object.__setattr__(self, field_name, normalized)
+            if normalized is not None:
+                redacted = redact_sensitive_text(normalized)
+                if redacted != normalized:
+                    object.__setattr__(self, field_name, redacted)
+
+        duration = _validate_optional_field_float(
+            self.duration, "duration"
+        )
+        if duration != self.duration:
+            object.__setattr__(self, "duration", duration)
+
+        for field_name in ("width", "height"):
+            normalized_int = _validate_optional_field_int(
+                getattr(self, field_name), field_name
+            )
+            if normalized_int != getattr(self, field_name):
+                object.__setattr__(self, field_name, normalized_int)
+
+        fps = _validate_optional_field_float(self.fps, "fps")
+        if fps != self.fps:
+            object.__setattr__(self, "fps", fps)
+
+        view_count = _validate_optional_field_nonnegative_int(
+            self.view_count, "view_count"
+        )
+        if view_count != self.view_count:
+            object.__setattr__(self, "view_count", view_count)
+
+        upload_date = self.upload_date
+        if upload_date is not None:
+            if not isinstance(upload_date, date):
+                raise ExtractionError(
+                    "upload_date must be a date or None"
+                )
+            if isinstance(upload_date, datetime):
+                object.__setattr__(
+                    self, "upload_date", upload_date.date()
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +299,21 @@ class ExtractionResult:
     metadata: MediaMetadata
     formats: tuple[MediaFormat, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.metadata, MediaMetadata):
+            raise ExtractionError(
+                "metadata must be a MediaMetadata instance"
+            )
+        if not isinstance(self.formats, tuple):
+            raise ExtractionError(
+                "formats must be a tuple of MediaFormat instances"
+            )
+        for fmt in self.formats:
+            if not isinstance(fmt, MediaFormat):
+                raise ExtractionError(
+                    "formats must contain MediaFormat instances"
+                )
+
     @property
     def has_formats(self) -> bool:
         """Whether at least one format was extracted."""
@@ -253,33 +322,7 @@ class ExtractionResult:
 
 def validate_media_url(url: object) -> str:
     """Validate and normalize a media URL for extraction or downloading."""
-    if not isinstance(url, str):
-        raise InvalidURLError("Media URL must be a string")
-    candidate = url.strip()
-    if not candidate:
-        raise InvalidURLError("Media URL must not be empty")
-    if any(
-        char.isspace() or ord(char) < 32 or ord(char) == 127
-        for char in candidate
-    ):
-        raise InvalidURLError(f"Invalid media URL: {url!r}")
-
-    try:
-        parsed = urlsplit(candidate)
-        # Accessing port validates numeric range and format.
-        _ = parsed.port
-        hostname = parsed.hostname
-    except ValueError as exc:
-        raise InvalidURLError(f"Invalid media URL: {url!r}") from exc
-
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        raise InvalidURLError(
-            f"Unsupported URL scheme in {url!r}; only http and https are supported"
-        )
-    if not hostname:
-        raise InvalidURLError(f"Invalid media URL (missing host): {url!r}")
-    return candidate
+    return validate_public_url(url)
 
 
 def validate_socket_timeout(socket_timeout: object) -> float | None:
@@ -303,7 +346,10 @@ def validate_socket_timeout(socket_timeout: object) -> float | None:
     return timeout
 
 
-def _build_ydl_options(socket_timeout: float | None) -> dict[str, Any]:
+def _build_ydl_options(
+    socket_timeout: float | None,
+    proxy: str | None = None,
+) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -312,17 +358,11 @@ def _build_ydl_options(socket_timeout: float | None) -> dict[str, Any]:
         "skip_download": True,
         "color": "no_color",
         "logger": _SilentLogger(),
+        "proxy": proxy if proxy is not None else "",
     }
     if socket_timeout is not None:
         options["socket_timeout"] = socket_timeout
     return options
-
-
-def _optional_text(value: Any) -> str | None:
-    if isinstance(value, str):
-        cleaned = value.strip()
-        return cleaned or None
-    return None
 
 
 def _first_text(info: Mapping[str, Any], *keys: str) -> str | None:
@@ -333,19 +373,85 @@ def _first_text(info: Mapping[str, Any], *keys: str) -> str | None:
     return None
 
 
-def _optional_positive_float(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
+def _validate_optional_field_float(
+    value: object, name: str
+) -> float | None:
+    if value is None:
         return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractionError(
+            f"{name} must be a positive finite number or None"
+        )
     try:
         number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
+    except OverflowError:
+        raise ExtractionError(
+            f"{name} must be a positive finite number or None"
+        ) from None
     if not math.isfinite(number) or number <= 0:
-        return None
+        raise ExtractionError(
+            f"{name} must be a positive finite number or None"
+        )
     return number
 
 
+def _validate_optional_field_int(
+    value: object, name: str
+) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractionError(
+            f"{name} must be a positive integer or None"
+        )
+    if isinstance(value, float):
+        if (
+            not math.isfinite(value)
+            or value <= 0
+            or not value.is_integer()
+        ):
+            raise ExtractionError(
+                f"{name} must be a positive integer or None"
+            )
+        return int(value)
+    if value <= 0:
+        raise ExtractionError(
+            f"{name} must be a positive integer or None"
+        )
+    return value
+
+
+def _validate_optional_field_nonnegative_int(
+    value: object, name: str
+) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractionError(
+            f"{name} must be a non-negative integer or None"
+        )
+    if isinstance(value, float):
+        if (
+            not math.isfinite(value)
+            or value < 0
+            or not value.is_integer()
+        ):
+            raise ExtractionError(
+                f"{name} must be a non-negative integer or None"
+            )
+        return int(value)
+    if value < 0:
+        raise ExtractionError(
+            f"{name} must be a non-negative integer or None"
+        )
+    return value
+
+
 def _optional_positive_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
     number = _optional_positive_float(value)
     if number is None:
         return None
@@ -356,6 +462,8 @@ def _optional_positive_int(value: Any) -> int | None:
 def _optional_nonnegative_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -439,54 +547,6 @@ def _build_result(info: Any, source_url: str) -> ExtractionResult:
     )
 
 
-def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
-    seen: set[int] = set()
-    stack: list[BaseException] = [exc]
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-
-        related: list[BaseException] = []
-        exc_info = getattr(current, "exc_info", None)
-        if (
-            isinstance(exc_info, tuple)
-            and len(exc_info) >= 2
-            and isinstance(exc_info[1], BaseException)
-        ):
-            related.append(exc_info[1])
-        cause_attr = getattr(current, "cause", None)
-        if isinstance(cause_attr, BaseException):
-            related.append(cause_attr)
-        if current.__cause__ is not None:
-            related.append(current.__cause__)
-        if current.__context__ is not None:
-            related.append(current.__context__)
-        stack.extend(reversed(related))
-
-
-def _clean_message(message: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", message)
-    cleaned = " ".join(cleaned.split())
-    if cleaned.upper().startswith("ERROR:"):
-        cleaned = cleaned[len("ERROR:") :].strip()
-    return cleaned
-
-
-def _collect_messages(chain: list[BaseException]) -> list[str]:
-    messages: list[str] = []
-    for item in chain:
-        raw = str(item)
-        if not raw.strip():
-            continue
-        cleaned = _clean_message(raw)
-        if cleaned and cleaned not in messages:
-            messages.append(cleaned)
-    return messages
-
-
 def _analysis_text(messages: list[str]) -> str:
     joined = " ".join(messages)
     without_urls = _URL_IN_TEXT_RE.sub(" ", joined)
@@ -495,11 +555,13 @@ def _analysis_text(messages: list[str]) -> str:
 
 def _classify_extraction_error(
     exc: BaseException, url: str
-) -> ExtractionError:
+) -> MediaForgeError:
     chain = list(_iter_exception_chain(exc))
+    redact_exception_chain_in_place(exc)
     messages = _collect_messages(chain)
     primary = messages[0] if messages else ""
     analysis = _analysis_text(messages)
+    safe_url = redact_sensitive_text(url)
 
     def item_message(item: BaseException, default: str) -> str:
         cleaned = _clean_message(str(item))
@@ -508,17 +570,17 @@ def _classify_extraction_error(
     for item in chain:
         if isinstance(item, UnsupportedError):
             return UnsupportedURLError(
-                item_message(item, f"Unsupported media URL: {url}")
+                item_message(item, f"Unsupported media URL: {safe_url}")
             )
         if isinstance(item, GeoRestrictedError):
             return MediaUnavailableError(
                 item_message(
-                    item, f"Media is not available in this region: {url}"
+                    item, f"Media is not available in this region: {safe_url}"
                 )
             )
         if isinstance(item, UserNotLive):
             return MediaUnavailableError(
-                item_message(item, f"Media is not currently live: {url}")
+                item_message(item, f"Media is not currently live: {safe_url}")
             )
         if isinstance(item, HTTPError):
             status = getattr(item, "status", None)
@@ -542,13 +604,13 @@ def _classify_extraction_error(
         if isinstance(item, TransportError):
             return NetworkError(
                 item_message(
-                    item, f"Network error while extracting media from {url}"
+                    item, f"Network error while extracting media from {safe_url}"
                 )
             )
         if isinstance(item, RequestError):
             return NetworkError(
                 item_message(
-                    item, f"Network error while extracting media from {url}"
+                    item, f"Network error while extracting media from {safe_url}"
                 )
             )
         if isinstance(
@@ -557,43 +619,44 @@ def _classify_extraction_error(
         ):
             return NetworkError(
                 item_message(
-                    item, f"Network error while extracting media from {url}"
+                    item, f"Network error while extracting media from {safe_url}"
                 )
             )
 
     if any(pattern in analysis for pattern in _INVALID_URL_PATTERNS):
-        return InvalidURLError(primary or f"Invalid media URL: {url}")
+        return InvalidURLError(primary or f"Invalid media URL: {safe_url}")
 
     if any(pattern in analysis for pattern in _UNSUPPORTED_URL_PATTERNS):
         return UnsupportedURLError(
-            primary or f"Unsupported media URL: {url}"
+            primary or f"Unsupported media URL: {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _AUTH_PATTERNS):
         return AuthenticationRequiredError(
             primary
-            or f"Authentication or access permission is required for {url}"
+            or f"Authentication or access permission is required for {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _UNAVAILABLE_PATTERNS):
         return MediaUnavailableError(
-            primary or f"Media is unavailable at {url}"
+            primary or f"Media is unavailable at {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _NETWORK_PATTERNS):
         return NetworkError(
-            primary or f"Network error while extracting media from {url}"
+            primary or f"Network error while extracting media from {safe_url}"
         )
 
     if primary:
         return ExtractionError(f"Media extraction failed: {primary}")
-    return ExtractionError(f"Media extraction failed for {url}")
+    return ExtractionError(f"Media extraction failed for {safe_url}")
 
 
 def extract_media(
     url: str,
     *,
     socket_timeout: float | None = DEFAULT_SOCKET_TIMEOUT,
+    proxy: str | None = None,
 ) -> ExtractionResult:
     """Extract metadata and available formats for a media URL using yt-dlp.
 
@@ -610,12 +673,19 @@ def extract_media(
         url: An HTTP or HTTPS media URL supported by yt-dlp.
         socket_timeout: Positive network timeout in seconds, or ``None`` to
             disable the timeout.
+        proxy: Optional explicit proxy URL. By default MediaForge connects
+            directly and ignores ambient proxy environment variables so DNS
+            resolution and destination IP validation stay under its control.
+            An explicit proxy is trusted infrastructure; target hostnames are
+            still pre-validated, but proxy-side DNS/connection is outside
+            socket pinning.
 
     Returns:
         An :class:`ExtractionResult` with metadata and available formats.
 
     Raises:
-        InvalidURLError: If the URL is missing, malformed, or not HTTP(S).
+        InvalidURLError: If the URL is missing, malformed, not HTTP(S), or
+            targets a restricted network destination.
         UnsupportedURLError: If the URL is unsupported or resolves to a
             playlist/multi-item result.
         AuthenticationRequiredError: If the source requires authentication,
@@ -626,12 +696,13 @@ def extract_media(
         ExtractionError: For incomplete results, invalid extracted format
             data, or other extraction failures.
         MediaForgeError: Other domain errors propagated without wrapping.
-        TypeError: If ``socket_timeout`` has an invalid type.
-        ValueError: If ``socket_timeout`` is not positive and finite.
+        TypeError: If ``socket_timeout`` or ``proxy`` has an invalid type.
+        ValueError: If ``socket_timeout`` or ``proxy`` is invalid.
     """
     clean_url = validate_media_url(url)
     timeout = validate_socket_timeout(socket_timeout)
-    options = _build_ydl_options(timeout)
+    validated_proxy = validate_proxy_url(proxy)
+    options = _build_ydl_options(timeout, validated_proxy)
 
     try:
         with YoutubeDL(options) as ydl:

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from mediaforge._redact import redact_sensitive_text
+
 __all__ = [
     "AuthenticationRequiredError",
     "ConfigurationError",
@@ -39,6 +41,15 @@ __all__ = [
 
 class MediaForgeError(Exception):
     """Base class for all MediaForge domain errors."""
+
+    def __init__(self, *args: object) -> None:
+        redacted = tuple(
+            redact_sensitive_text(argument)
+            if isinstance(argument, str)
+            else argument
+            for argument in args
+        )
+        super().__init__(*redacted)
 
 
 class ConfigurationError(MediaForgeError):
@@ -122,12 +133,26 @@ class FFmpegExecutionError(FFmpegError):
         returncode: int | None = None,
         stderr: str | None = None,
     ) -> None:
-        super().__init__(message)
-        self.command: tuple[str, ...] | None = (
-            tuple(command) if command is not None else None
+        redacted_message = redact_sensitive_text(message)
+        redacted_command = (
+            tuple(
+                redact_sensitive_text(argument)
+                if isinstance(argument, str)
+                else argument
+                for argument in command
+            )
+            if command is not None
+            else None
         )
+        redacted_stderr = (
+            redact_sensitive_text(stderr)
+            if isinstance(stderr, str)
+            else stderr
+        )
+        super().__init__(redacted_message)
+        self.command: tuple[str, ...] | None = redacted_command
         self.returncode = returncode
-        self.stderr = stderr
+        self.stderr = redacted_stderr
 
 
 class OutputValidationError(MediaForgeError):

@@ -7,13 +7,16 @@ import argparse
 from rich.console import Console
 from rich.markup import escape
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli._common import (
     EXIT_SUCCESS,
     format_size,
     operation_label,
     positive_timeout,
     processing_container,
+    proxy_url,
 )
+from mediaforge.cli._output import make_console
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.downloader import DownloadResult, download_media
 from mediaforge.errors import InvalidQualityError
@@ -93,6 +96,16 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Network timeout in seconds (default: %(default)s).",
     )
     parser.add_argument(
+        "--proxy",
+        type=proxy_url,
+        default=None,
+        metavar="URL",
+        help=(
+            "Explicit HTTP or SOCKS proxy URL. By default connections "
+            "are direct and proxy environment variables are ignored."
+        ),
+    )
+    parser.add_argument(
         "--container",
         type=processing_container,
         default=None,
@@ -144,8 +157,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
 def _render_files(console: Console, download: DownloadResult) -> None:
     console.print("[bold]Downloaded files:[/bold]")
     for item in download.files:
+        display_path = redact_sensitive_text(str(item.path))
         console.print(
-            f"  {escape(str(item.path))} ({format_size(item.size_bytes)})"
+            f"  {escape(display_path)} ({format_size(item.size_bytes)})"
         )
 
 
@@ -160,17 +174,21 @@ def render_download_result(
     """Render the outcome of a download and any processing step."""
     title = extraction.metadata.title or extraction.metadata.id
     if title:
-        console.print(f"[bold]Title:[/bold] {escape(title)}")
+        console.print(
+            f"[bold]Title:[/bold] {escape(redact_sensitive_text(title))}"
+        )
     console.print(
-        f"[bold]Format:[/bold] {escape(download.selection.format_spec)}"
+        "[bold]Format:[/bold] "
+        f"{escape(redact_sensitive_text(download.selection.format_spec))}"
     )
     _render_files(console, download)
     if processed is not None:
         label = operation_label(processed.operation)
         console.print(
             f"[bold green]{label}:[/bold green] "
-            f"{escape(str(processed.path))} ({processed.operation}, "
-            f"{escape(processed.container or 'unknown')}, "
+            f"{escape(redact_sensitive_text(str(processed.path)))} "
+            f"({processed.operation}, "
+            f"{escape(redact_sensitive_text(processed.container or 'unknown'))}, "
             f"{format_size(processed.size_bytes)})"
         )
     elif download.needs_merge and process_skipped:
@@ -188,12 +206,16 @@ def run(
     progress_console: Console | None = None,
 ) -> int:
     """Execute the ``download`` command."""
-    reporter = TerminalProgress(progress_console or Console(stderr=True))
+    reporter = TerminalProgress(progress_console or make_console(stderr=True))
     with reporter:
         reporter.stage("Fetching media information")
-        extraction = extract_media(
-            args.url, socket_timeout=args.socket_timeout
-        )
+        proxy = getattr(args, "proxy", None)
+        extraction_kwargs: dict[str, object] = {
+            "socket_timeout": args.socket_timeout,
+        }
+        if proxy is not None:
+            extraction_kwargs["proxy"] = proxy
+        extraction = extract_media(args.url, **extraction_kwargs)
         if args.format_spec is not None:
             selection = select_formats_by_id(
                 extraction.formats, args.format_spec
@@ -209,6 +231,8 @@ def run(
             "socket_timeout": args.socket_timeout,
             "ffprobe_executable": args.ffprobe,
         }
+        if proxy is not None:
+            download_kwargs["proxy"] = proxy
         if reporter.enabled:
             download_kwargs["progress_callback"] = (
                 reporter.download_progress

@@ -9,8 +9,6 @@ require network access; live external-service checks live separately in
 from __future__ import annotations
 
 import io
-import re
-import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +18,16 @@ from unittest.mock import Mock
 import pytest
 from rich.console import Console
 
+from ._integration_helpers import (
+    FFMPEG_PATH,
+    FFPROBE_PATH,
+    available_encoders,
+    copy_fixture,
+    plain,
+    require_tool,
+    run_real_ffmpeg,
+    strip_ansi,
+)
 from mediaforge import downloader as downloader_module
 from mediaforge.cli import build_parser, main
 from mediaforge.cli import download as download_command
@@ -39,10 +47,7 @@ from mediaforge.formats import (
 )
 from mediaforge.validation import inspect_media
 
-FFMPEG_PATH = shutil.which("ffmpeg")
-FFPROBE_PATH = shutil.which("ffprobe")
 VALID_URL = "https://example.com/watch?v=e2e123"
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 requires_real_ffmpeg = pytest.mark.skipif(
     FFMPEG_PATH is None or FFPROBE_PATH is None,
@@ -50,66 +55,9 @@ requires_real_ffmpeg = pytest.mark.skipif(
 )
 
 
-def require_tool(path: str | None, name: str) -> str:
-    if path is None:
-        pytest.skip(f"{name} executable is not available")
-    return path
-
-
-def run_real_ffmpeg(arguments: list[str]) -> None:
-    executable = require_tool(FFMPEG_PATH, "ffmpeg")
-    completed = subprocess.run(
-        [
-            executable,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-y",
-            *arguments,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=60,
-    )
-    assert completed.returncode == 0, completed.stderr
-
-
-def available_encoders(executable: str) -> set[str]:
-    completed = subprocess.run(
-        [executable, "-hide_banner", "-encoders"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-        timeout=60,
-    )
-    names: set[str] = set()
-    for line in completed.stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and len(parts[0]) == 6 and parts[0][0] in "VAS":
-            names.add(parts[1])
-    return names
-
-
-def copy_fixture(source: Path, destination: Path) -> Path:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-    return destination.resolve()
-
-
-def plain(stream: io.StringIO) -> str:
-    text = _ANSI_RE.sub("", stream.getvalue())
-    return text.replace("\r", "\n")
-
-
 def normalized_output(text: str) -> str:
     """Collapse terminal soft wrapping and styling for output assertions."""
-    return " ".join(_ANSI_RE.sub("", text).split())
+    return " ".join(strip_ansi(text).split())
 
 
 def terminal_console() -> tuple[Console, io.StringIO]:
@@ -1221,7 +1169,13 @@ class TestRealProcessingReliability:
         assert error.returncode is None
         assert "timed out after 0.0001 seconds" in str(error)
         assert error.command is not None
-        assert Path(error.command[0]).stem == "ffmpeg"
+        # With a very small timeout and a progress callback, Windows timer
+        # granularity can let the short FFmpeg merge finish before the timer
+        # thread runs; output validation then times out instead.
+        timeout_tools = {"ffmpeg"}
+        if progress_callback:
+            timeout_tools.add("ffprobe")
+        assert Path(error.command[0]).stem in timeout_tools
         assert isinstance(error.__cause__, subprocess.TimeoutExpired)
         assert video.read_bytes() == video_bytes
         assert audio.read_bytes() == audio_bytes

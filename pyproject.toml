@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,12 +8,14 @@ dynamic = ["version"]
 description = "A cross-platform Python CLI media downloader powered by yt-dlp, FFmpeg, and Rich."
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "MediaForge contributors" },
 ]
 keywords = ["yt-dlp", "ffmpeg", "media", "downloader", "cli"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: End Users/Desktop",
     "Programming Language :: Python :: 3",
@@ -34,6 +36,7 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
     "build>=1.0.0",
+    "ruff>=0.8.0",
 ]
 release = [
     "build>=1.0.0",
@@ -65,3 +68,6 @@ addopts = "-ra"
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

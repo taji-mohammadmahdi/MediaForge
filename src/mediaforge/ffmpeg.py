@@ -10,11 +10,10 @@ optional callback.
 
 from __future__ import annotations
 
-import errno
 import math
 import os
-import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -24,6 +23,34 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from mediaforge._diagnostics import (
+    DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
+    add_cleanup_notes as _add_cleanup_notes_impl,
+    clean_diagnostic as _clean_diagnostic,
+    cleanup_error_text as _cleanup_error_text_impl,
+    codec_expectation as _codec_expectation,
+    codec_name_expectation as _codec_name_expectation,
+    coerce_text as _coerce_text,
+    strip_ansi,
+    validate_timeout as _validate_timeout,
+)
+from mediaforge._fsutil import (
+    DISK_PATTERNS as _DISK_PATTERNS,
+    PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
+    numbered_safe_stem as _numbered_safe_stem,
+    os_error_kind as _os_error_kind,
+    remove_owned_file as _remove_owned_file,
+)
+from mediaforge._redact import redact_exception_chain_in_place
+from mediaforge._subprocess import (
+    BoundedTextBuffer,
+    DEFAULT_DIAGNOSTIC_LIMIT,
+    LOCAL_MEDIA_PROTOCOL_WHITELIST,
+    drain_text_stream,
+    iter_bounded_lines,
+    run_bounded_subprocess,
+    terminate_process_tree,
+)
 from mediaforge.downloader import DownloadResult
 from mediaforge.errors import (
     DiskSpaceError,
@@ -36,8 +63,8 @@ from mediaforge.errors import (
     PermissionDeniedError,
 )
 from mediaforge.filenames import (
-    DEFAULT_FILENAME_STEM,
     MAX_FILENAME_BYTES,
+    _stem_byte_budget,
     sanitize_filename,
 )
 from mediaforge.formats import FormatSelection, MediaFormat
@@ -62,7 +89,7 @@ ProcessingOperation = Literal["merge", "remux", "none"]
 _MAX_FILENAME_ATTEMPTS = 1000
 _FORMAT_TOKEN_MAX_BYTES = 40
 _TRANSIENT_OUTPUT_PREFIX = ".mediaforge-"
-_DIAGNOSTIC_LIMIT = 2000
+_PUBLICATION_STAGING_PREFIX = ".mediaforge-stage-"
 
 _SUPPORTED_CONTAINERS = frozenset({"mp4", "mkv"})
 _MP4_VIDEO_CODECS = frozenset(
@@ -70,37 +97,6 @@ _MP4_VIDEO_CODECS = frozenset(
 )
 _MP4_AUDIO_CODECS = frozenset({"aac", "mp4a", "mp3"})
 _MP4_FILE_EXTENSIONS = frozenset({"mp4", "m4v", "mov", "m4a", "aac", "mp3"})
-
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-_DISK_ERRNOS = frozenset(
-    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-)
-_PERMISSION_ERRNOS = frozenset(
-    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
-)
-# Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
-_DISK_WINERRORS = frozenset({39, 112, 1295})
-# Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
-_PERMISSION_WINERRORS = frozenset({5, 32, 33})
-
-_DISK_PATTERNS = (
-    "no space left on device",
-    "disk quota exceeded",
-    "not enough disk space",
-    "insufficient disk space",
-    "not enough space",
-    "disk full",
-    "no space available",
-)
-
-_PERMISSION_PATTERNS = (
-    "permission denied",
-    "operation not permitted",
-    "read-only file system",
-    "read only file system",
-    "access is denied",
-)
 
 _FFMPEG_BASE_ARGUMENTS = (
     "-hide_banner",
@@ -133,6 +129,44 @@ class ProcessedMedia:
     size_bytes: int
     operation: ProcessingOperation
     source_paths: tuple[Path, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, Path) or not self.path.is_absolute():
+            raise FFmpegError(
+                "Processed media path must be an absolute pathlib.Path"
+            )
+        if self.container is not None:
+            if (
+                not isinstance(self.container, str)
+                or not self.container.strip()
+            ):
+                raise FFmpegError(
+                    "Processed media container must be a non-empty string "
+                    "or None"
+                )
+        if (
+            isinstance(self.size_bytes, bool)
+            or not isinstance(self.size_bytes, int)
+            or self.size_bytes <= 0
+        ):
+            raise FFmpegError(
+                "Processed media size_bytes must be a positive integer"
+            )
+        if self.operation not in ("merge", "remux", "none"):
+            raise FFmpegError(
+                "Processed media operation must be 'merge', 'remux', or "
+                "'none'"
+            )
+        if not isinstance(self.source_paths, tuple) or not self.source_paths:
+            raise FFmpegError(
+                "Processed media source_paths must be a non-empty tuple"
+            )
+        for source in self.source_paths:
+            if not isinstance(source, Path) or not source.is_absolute():
+                raise FFmpegError(
+                    "Processed media source paths must be absolute "
+                    "pathlib.Path instances"
+                )
 
 
 def find_ffmpeg(
@@ -263,66 +297,14 @@ def _validate_container(container: object) -> str:
     return normalized
 
 
-def _validate_timeout(timeout: object) -> float | None:
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise TypeError("timeout must be a positive number or None")
-    value = float(timeout)
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("timeout must be positive and finite")
-    return value
-
-
 def _validate_output_stem(output_stem: object) -> str | None:
     if output_stem is not None and not isinstance(output_stem, str):
         raise TypeError("output_stem must be a string or None")
     return output_stem
 
 
-def _clean_diagnostic(text: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", text)
-    lines = [
-        " ".join(line.split())
-        for line in cleaned.splitlines()
-        if line.strip()
-    ]
-    result = "\n".join(lines)
-    if len(result) > _DIAGNOSTIC_LIMIT:
-        result = result[: _DIAGNOSTIC_LIMIT - 3].rstrip() + "..."
-    return result
-
-
-def _coerce_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
-
-
-def _os_error_kind(exc: OSError) -> type[MediaForgeError] | None:
-    code = getattr(exc, "errno", None)
-    winerror = getattr(exc, "winerror", None)
-    message = " ".join(
-        _clean_diagnostic(str(exc)).lower().split()
-    )
-    if (
-        code in _DISK_ERRNOS
-        or winerror in _DISK_WINERRORS
-        or any(pattern in message for pattern in _DISK_PATTERNS)
-    ):
-        return DiskSpaceError
-    if (
-        code in _PERMISSION_ERRNOS
-        or winerror in _PERMISSION_WINERRORS
-        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
-    ):
-        return PermissionDeniedError
-    return None
-
-
 def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
+    redact_exception_chain_in_place(exc)
     detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
     message = f"{context}: {detail}"
     kind = _os_error_kind(exc)
@@ -407,21 +389,6 @@ def _prepare_output_directory(directory: Path) -> None:
         )
 
 
-def _numbered_safe_stem(
-    stem: str, index: int, max_bytes: int
-) -> str | None:
-    numbering = "" if index == 0 else f" ({index})"
-    available = max_bytes - len(numbering.encode("utf-8"))
-    if available <= 0:
-        return None
-    safe_stem = sanitize_filename(
-        stem,
-        fallback=DEFAULT_FILENAME_STEM,
-        max_bytes=available,
-    )
-    return f"{safe_stem}{numbering}"
-
-
 def _entry_name_occupied(directory: Path, name: str) -> bool:
     folded_name = unicodedata.normalize("NFC", name).casefold()
     folded_prefix = f"{folded_name}."
@@ -451,22 +418,179 @@ def _unlink_best_effort(path: Path) -> None:
         pass
 
 
+def _remove_owned_tree(path: Path) -> list[OSError]:
+    errors: list[OSError] = []
+    try:
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        errors.append(exc)
+    return errors
+
+
+@dataclass(frozen=True, slots=True)
+class _TempWorkspace:
+    root: Path
+    workspace: Path
+
+
+def _cleanup_temp_workspace(workspace: _TempWorkspace) -> list[OSError]:
+    return _remove_owned_tree(workspace.root)
+
+
+def _cleanup_error_text(error: BaseException) -> str:
+    return _cleanup_error_text_impl(
+        error,
+        diagnostic_limit=DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
+    )
+
+
+def _add_cleanup_notes(
+    exc: BaseException, cleanup_errors: list[OSError]
+) -> None:
+    _add_cleanup_notes_impl(
+        exc,
+        cleanup_errors,
+        diagnostic_limit=DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT,
+    )
+
+
+def _cleanup_details(cleanup_errors: list[OSError]) -> str:
+    return "; ".join(
+        _cleanup_error_text(error) for error in cleanup_errors
+    )
+
+
 def _remove_sources(paths: Sequence[Path], protected: Path) -> None:
     for path in paths:
         if path != protected:
             _unlink_best_effort(path)
 
 
-def _create_temp_output(directory: Path, container: str) -> Path:
+def _trusted_temp_base() -> Path:
+    try:
+        base = Path(tempfile.gettempdir()).resolve()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, "Unable to resolve temporary output base directory"
+        ) from exc
+    if os.name == "nt":
+        return base
+    try:
+        info = base.stat()
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect temporary output base directory {base}"
+        ) from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise PermissionDeniedError(
+            f"Temporary output base is not a directory: {base}"
+        )
+    if not os.access(base, os.W_OK | os.X_OK):
+        raise PermissionDeniedError(
+            f"Temporary output base directory is not writable: {base}"
+        )
+    euid_getter = getattr(os, "geteuid", None)
+    if euid_getter is not None:
+        euid = euid_getter()
+        mode = stat.S_IMODE(info.st_mode)
+        sticky = bool(mode & stat.S_ISVTX)
+        if info.st_uid == euid:
+            protected = (mode & 0o022) == 0 or sticky
+        else:
+            protected = info.st_uid == 0 and sticky
+        if not protected:
+            raise PermissionDeniedError(
+                f"Temporary output base directory {base} is not protected "
+                "from other users by ownership, permissions, or sticky bit"
+            )
+    return base
+
+
+def _verify_private_directory(path: Path) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect temporary output directory {path}"
+        ) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise FFmpegError(
+            f"Temporary output path is not a private directory: {path}"
+        )
+    euid_getter = getattr(os, "geteuid", None)
+    if os.name != "nt" and euid_getter is not None:
+        if info.st_uid != euid_getter():
+            raise PermissionDeniedError(
+                f"Temporary output directory is not owned by the current "
+                f"user: {path}"
+            )
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise PermissionDeniedError(
+                f"Temporary output directory is accessible to other users: "
+                f"{path}"
+            )
+
+
+def _create_private_directory(parent: Path, context: str) -> Path:
+    try:
+        raw_path = tempfile.mkdtemp(
+            prefix=_TRANSIENT_OUTPUT_PREFIX,
+            dir=str(parent),
+        )
+    except OSError as exc:
+        raise _filesystem_error(exc, context) from exc
+
+    directory = Path(raw_path)
+    try:
+        if os.name != "nt":
+            try:
+                os.chmod(directory, 0o700)
+            except OSError as exc:
+                raise _filesystem_error(
+                    exc,
+                    f"Unable to secure temporary output directory {directory}",
+                ) from exc
+        _verify_private_directory(directory)
+    except BaseException as exc:
+        cleanup_errors = _remove_owned_tree(directory)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
+    return directory
+
+
+def _create_temp_workspace() -> _TempWorkspace:
+    base = _trusted_temp_base()
+    root = _create_private_directory(
+        base,
+        f"Unable to create temporary output directory in {base}",
+    )
+    try:
+        workspace = _create_private_directory(
+            root,
+            f"Unable to create temporary output workspace in {root}",
+        )
+    except BaseException as exc:
+        cleanup_errors = _remove_owned_tree(root)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
+    return _TempWorkspace(root=root, workspace=workspace)
+
+
+def _create_temp_output(workspace: Path, container: str) -> Path:
     try:
         file_descriptor, raw_path = tempfile.mkstemp(
             prefix=_TRANSIENT_OUTPUT_PREFIX,
             suffix=f".{container}",
-            dir=str(directory),
+            dir=str(workspace),
         )
     except OSError as exc:
         raise _filesystem_error(
-            exc, f"Unable to create temporary output in {directory}"
+            exc, f"Unable to create temporary output in {workspace}"
         ) from exc
 
     temp_path = Path(raw_path)
@@ -480,11 +604,11 @@ def _create_temp_output(directory: Path, container: str) -> Path:
     return temp_path
 
 
-def _verify_temp_output(temp_path: Path, directory: Path) -> int:
-    if temp_path.parent != directory:
+def _verify_temp_output(temp_path: Path, workspace: Path) -> int:
+    if temp_path.parent != workspace:
         raise FFmpegError(
-            f"FFmpeg temporary output escaped the destination directory: "
-            f"{temp_path}"
+            f"FFmpeg temporary output escaped the operation temporary "
+            f"directory: {temp_path}"
         )
     if temp_path.is_symlink():
         raise FFmpegError(
@@ -517,14 +641,166 @@ def _verify_temp_output(temp_path: Path, directory: Path) -> int:
     return size
 
 
+def _same_filesystem(source: Path, destination: Path) -> bool:
+    if os.name == "nt":
+        source_drive = os.path.splitdrive(str(source))[0].casefold()
+        destination_drive = os.path.splitdrive(
+            str(destination)
+        )[0].casefold()
+        if (
+            source_drive
+            and destination_drive
+            and source_drive != destination_drive
+        ):
+            return False
+    try:
+        source_device = os.stat(source).st_dev
+        destination_device = os.stat(destination).st_dev
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to compare filesystems for {destination}"
+        ) from exc
+    return source_device == destination_device
+
+
+def _verify_staged_file(
+    path: Path, expected_identity: tuple[int, int, int]
+) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to inspect publication staging file {path}"
+        ) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise FFmpegError(
+            f"Publication staging file is not a regular file: {path}"
+        )
+    identity = (info.st_dev, info.st_ino, info.st_size)
+    if identity != expected_identity:
+        raise FFmpegError(
+            f"Publication staging file was replaced before publication: "
+            f"{path}"
+        )
+
+
+def _stage_output_for_publication(
+    temp_path: Path,
+    directory: Path,
+    container: str,
+    expected_size: int,
+) -> tuple[Path, tuple[int, int, int]]:
+    try:
+        file_descriptor, raw_path = tempfile.mkstemp(
+            prefix=_PUBLICATION_STAGING_PREFIX,
+            suffix=f".{container}",
+            dir=str(directory),
+        )
+    except OSError as exc:
+        raise _filesystem_error(
+            exc,
+            f"Unable to create publication staging file in {directory}",
+        ) from exc
+
+    staging_path = Path(raw_path)
+    try:
+        destination_file = os.fdopen(file_descriptor, "wb")
+    except OSError as exc:
+        cleanup_errors: list[OSError] = []
+        try:
+            os.close(file_descriptor)
+        except OSError as close_error:
+            cleanup_errors.append(close_error)
+        cleanup_errors.extend(_remove_owned_file(staging_path))
+        mapped = _filesystem_error(
+            exc,
+            f"Unable to prepare publication staging file {staging_path}",
+        )
+        _add_cleanup_notes(mapped, cleanup_errors)
+        raise mapped from exc
+
+    try:
+        with destination_file:
+            with open(temp_path, "rb") as source_file:
+                shutil.copyfileobj(
+                    source_file,
+                    destination_file,
+                    length=1024 * 1024,
+                )
+            destination_file.flush()
+            info = os.fstat(destination_file.fileno())
+        if info.st_size != expected_size:
+            raise FFmpegError(
+                f"Publication staging file size mismatch: expected "
+                f"{expected_size} bytes, got {info.st_size} bytes"
+            )
+        identity = (info.st_dev, info.st_ino, info.st_size)
+        _verify_staged_file(staging_path, identity)
+    except OSError as exc:
+        cleanup_errors = _remove_owned_file(staging_path)
+        mapped = _filesystem_error(
+            exc,
+            f"Unable to stage processed output in {directory}",
+        )
+        _add_cleanup_notes(mapped, cleanup_errors)
+        raise mapped from exc
+    except BaseException as exc:
+        cleanup_errors = _remove_owned_file(staging_path)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
+    return staging_path, identity
+
+
+def _apply_publication_mode(
+    path: Path,
+    mode: int,
+    expected_identity: tuple[int, int, int] | None = None,
+) -> None:
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        file_descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise _filesystem_error(
+            exc, f"Unable to open output for permission update {path}"
+        ) from exc
+    try:
+        try:
+            info = os.fstat(file_descriptor)
+            if expected_identity is not None:
+                identity = (info.st_dev, info.st_ino, info.st_size)
+                if identity != expected_identity:
+                    raise FFmpegError(
+                        f"Publication staging file was replaced before "
+                        f"publication: {path}"
+                    )
+            if not stat.S_ISREG(info.st_mode):
+                raise FFmpegError(
+                    f"Publication source is not a regular file: {path}"
+                )
+            os.fchmod(file_descriptor, mode)
+        except OSError as exc:
+            raise _filesystem_error(
+                exc, f"Unable to set output permissions {path}"
+            ) from exc
+    finally:
+        try:
+            os.close(file_descriptor)
+        except OSError:
+            pass
+
+
 def _publish_output(
     temp_path: Path,
     directory: Path,
     stem: str,
     container: str,
+    *,
+    expected_identity: tuple[int, int, int] | None = None,
 ) -> Path:
     suffix = f".{container}"
-    max_stem_bytes = MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
+    max_stem_bytes = _stem_byte_budget(suffix, MAX_FILENAME_BYTES)
     for index in range(_MAX_FILENAME_ATTEMPTS + 1):
         safe_stem = _numbered_safe_stem(stem, index, max_stem_bytes)
         if safe_stem is None:
@@ -548,19 +824,49 @@ def _publish_output(
                 exc, f"Unable to create output file {candidate}"
             ) from exc
         try:
+            placeholder_mode = stat.S_IMODE(
+                os.fstat(file_descriptor).st_mode
+            )
+        except OSError as exc:
+            cleanup_errors = _remove_owned_file(candidate)
+            try:
+                os.close(file_descriptor)
+            except OSError as close_error:
+                cleanup_errors.append(close_error)
+            mapped = _filesystem_error(
+                exc, f"Unable to prepare output file {candidate}"
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
+        try:
             os.close(file_descriptor)
         except OSError as exc:
-            _unlink_best_effort(candidate)
-            raise _filesystem_error(
+            cleanup_errors = _remove_owned_file(candidate)
+            mapped = _filesystem_error(
                 exc, f"Unable to prepare output file {candidate}"
-            ) from exc
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
         try:
+            _apply_publication_mode(
+                temp_path,
+                placeholder_mode,
+                expected_identity=expected_identity,
+            )
+            if expected_identity is not None:
+                _verify_staged_file(temp_path, expected_identity)
             os.replace(temp_path, candidate)
         except OSError as exc:
-            _unlink_best_effort(candidate)
-            raise _filesystem_error(
+            cleanup_errors = _remove_owned_file(candidate)
+            mapped = _filesystem_error(
                 exc, f"Unable to finalize processed output {candidate}"
-            ) from exc
+            )
+            _add_cleanup_notes(mapped, cleanup_errors)
+            raise mapped from exc
+        except BaseException as exc:
+            cleanup_errors = _remove_owned_file(candidate)
+            _add_cleanup_notes(exc, cleanup_errors)
+            raise
         return candidate
 
     raise FilenameError(
@@ -572,7 +878,7 @@ def _publish_output(
 def _raise_classified_ffmpeg_failure(
     diagnostic: str, error: FFmpegExecutionError
 ) -> None:
-    cleaned = _ANSI_ESCAPE_RE.sub("", diagnostic)
+    cleaned = strip_ansi(diagnostic)
     analysis = " ".join(cleaned.lower().split())
     detail = _clean_diagnostic(diagnostic)
     if any(pattern in analysis for pattern in _DISK_PATTERNS):
@@ -629,7 +935,10 @@ def _probe_processing_duration(
             duration, (int, float)
         ):
             continue
-        value = float(duration)
+        try:
+            value = float(duration)
+        except OverflowError:
+            continue
         if math.isfinite(value) and value > 0:
             return value
     return None
@@ -638,6 +947,7 @@ def _probe_processing_duration(
 def _translate_launch_error(
     exc: OSError, executable: Path, command: list[str]
 ) -> MediaForgeError:
+    redact_exception_chain_in_place(exc)
     if isinstance(exc, FileNotFoundError):
         return FFmpegNotFoundError(
             f"FFmpeg executable could not be started: {executable}"
@@ -654,29 +964,8 @@ def _translate_launch_error(
     return FFmpegExecutionError(str(mapped), command=command)
 
 
-def _drain_stream(stream: Any, chunks: list[str]) -> None:
-    if stream is None:
-        return
-    try:
-        while True:
-            chunk = stream.read(4096)
-            if not chunk:
-                break
-            chunks.append(_coerce_text(chunk))
-    except (OSError, ValueError):
-        pass
-    finally:
-        try:
-            stream.close()
-        except (OSError, ValueError):
-            pass
-
-
 def _kill_process_quietly(process: subprocess.Popen[str]) -> None:
-    try:
-        process.kill()
-    except OSError:
-        pass
+    terminate_process_tree(process)
 
 
 def _run_ffmpeg_with_progress(
@@ -702,11 +991,11 @@ def _run_ffmpeg_with_progress(
     except OSError as exc:
         raise _translate_launch_error(exc, executable, command) from exc
 
-    stderr_chunks: list[str] = []
+    stderr_buffer = BoundedTextBuffer(DEFAULT_DIAGNOSTIC_LIMIT)
     stdout_parts: list[str] = []
     stderr_thread = threading.Thread(
-        target=_drain_stream,
-        args=(process.stderr, stderr_chunks),
+        target=drain_text_stream,
+        args=(process.stderr, stderr_buffer),
         name="mediaforge-ffmpeg-stderr",
         daemon=True,
     )
@@ -732,7 +1021,7 @@ def _run_ffmpeg_with_progress(
         try:
             stdout_stream = process.stdout
             if stdout_stream is not None:
-                for line in stdout_stream:
+                for line in iter_bounded_lines(stdout_stream):
                     event = parser.feed_line(line)
                     if event is not None:
                         _notify_processing_progress(progress_callback, event)
@@ -758,7 +1047,7 @@ def _run_ffmpeg_with_progress(
                 pass
         stderr_thread.join(timeout=5.0)
 
-    stderr = "".join(stderr_chunks)
+    stderr = stderr_buffer.get_text()
     stdout_text = "".join(stdout_parts)
     if timed_out.is_set() and returncode != 0:
         diagnostic = _clean_diagnostic(stderr or stdout_text)
@@ -774,6 +1063,7 @@ def _run_ffmpeg_with_progress(
             output=stdout_text or None,
             stderr=stderr or None,
         )
+        redact_exception_chain_in_place(timeout_error)
         raise FFmpegExecutionError(
             message,
             command=command,
@@ -814,16 +1104,14 @@ def _run_ffmpeg(
         return
     command = [str(executable), *arguments]
     try:
-        completed = subprocess.run(
+        completed = run_bounded_subprocess(
             command,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
-            check=False,
+            stdout_limit=DEFAULT_DIAGNOSTIC_LIMIT,
+            stderr_limit=DEFAULT_DIAGNOSTIC_LIMIT,
         )
     except subprocess.TimeoutExpired as exc:
+        redact_exception_chain_in_place(exc)
         stderr = _coerce_text(exc.stderr)
         stdout = _coerce_text(exc.stdout)
         diagnostic = _clean_diagnostic(stderr or stdout)
@@ -935,7 +1223,14 @@ def _process_to_output(
                 duration_seconds=duration_seconds,
             ),
         )
-    temp_path = _create_temp_output(directory, container)
+    workspace = _create_temp_workspace()
+    staged_path: Path | None = None
+    try:
+        temp_path = _create_temp_output(workspace.workspace, container)
+    except BaseException as exc:
+        cleanup_errors = _cleanup_temp_workspace(workspace)
+        _add_cleanup_notes(exc, cleanup_errors)
+        raise
     try:
         arguments = [*_FFMPEG_BASE_ARGUMENTS]
         if progress_callback is not None:
@@ -950,7 +1245,7 @@ def _process_to_output(
             duration_seconds=duration_seconds,
             operation=operation,
         )
-        size = _verify_temp_output(temp_path, directory)
+        size = _verify_temp_output(temp_path, workspace.workspace)
         _validate_temp_output(
             temp_path=temp_path,
             container=container,
@@ -960,10 +1255,39 @@ def _process_to_output(
             timeout=timeout,
             selection=selection,
         )
-        final_path = _publish_output(temp_path, directory, stem, container)
-    except BaseException:
-        _unlink_best_effort(temp_path)
+        publish_source = temp_path
+        staged_identity: tuple[int, int, int] | None = None
+        if not _same_filesystem(workspace.workspace, directory):
+            staged_path, staged_identity = _stage_output_for_publication(
+                temp_path,
+                directory,
+                container,
+                size,
+            )
+            publish_source = staged_path
+        final_path = _publish_output(
+            publish_source,
+            directory,
+            stem,
+            container,
+            expected_identity=staged_identity,
+        )
+    except BaseException as exc:
+        cleanup_errors = _cleanup_temp_workspace(workspace)
+        if staged_path is not None:
+            cleanup_errors.extend(_remove_owned_file(staged_path))
+        _add_cleanup_notes(exc, cleanup_errors)
         raise
+
+    cleanup_errors = _cleanup_temp_workspace(workspace)
+    if cleanup_errors:
+        message = (
+            "Processed output was published, but temporary output "
+            "directory cleanup failed: "
+            f"{_cleanup_details(cleanup_errors)}"
+        )
+        raise FFmpegError(message) from cleanup_errors[0]
+
     return ProcessedMedia(
         path=final_path,
         container=container,
@@ -1013,13 +1337,14 @@ def merge_video_audio(
     used. If no selection is supplied, file extensions are used as a
     conservative fallback.
 
-    The output is written to a temporary file in the destination directory,
-    verified as a non-empty regular file, and validated with FFprobe as media
-    in the target container containing both video and audio, plus the selected
-    resolution and stream codec expectations when available, before it is
-    published under a new, collision-free name. Pre-existing files are never
-    overwritten, and temporary, unvalidated, or failed output artifacts are
-    removed.
+    The output is written inside an operation-private temporary workspace
+    under a trusted private temporary directory outside the destination
+    directory, verified as a non-empty regular file, and validated with
+    FFprobe as media in the target container containing both video and audio,
+    plus the selected resolution and stream codec expectations when available,
+    before it is published under a new, collision-free name. Pre-existing
+    files are never overwritten, and temporary, unvalidated, or failed output
+    artifacts are removed.
 
     Args:
         video_path: Path to the video input file.
@@ -1102,8 +1427,12 @@ def merge_video_audio(
         stem = validated_stem
 
     input_arguments = [
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(video),
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(audio),
         "-map",
@@ -1142,11 +1471,12 @@ def remux_media(
     """Remux a media file into another container without re-encoding.
 
     All streams from the source are copied with FFmpeg (``-c copy``). The
-    temporary output is validated with FFprobe to confirm that it is valid
-    media in the requested container and preserves the source video and audio
-    stream layout, duration, resolution, and codecs when reported, before it
-    is published under a collision-free name. Existing files are never
-    overwritten.
+    output is written inside an operation-private temporary workspace under a
+    trusted private temporary directory outside the destination directory and
+    validated with FFprobe to confirm that it is valid media in the requested
+    container and preserves the source video and audio stream layout,
+    duration, resolution, and codecs when reported, before it is published
+    under a collision-free name. Existing files are never overwritten.
 
     Args:
         source_path: Path to the input media file.
@@ -1198,6 +1528,8 @@ def remux_media(
 
     stem = validated_stem if validated_stem is not None else source.stem
     input_arguments = [
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(source),
         "-map",
@@ -1231,22 +1563,6 @@ def _file_size(path: Path) -> int:
         raise _filesystem_error(
             exc, f"Unable to inspect media file {path}"
         ) from exc
-
-
-def _codec_expectation(codec: str | None) -> bool | None:
-    if codec is None:
-        return None
-    normalized = codec.strip().lower()
-    if not normalized:
-        return None
-    return normalized != "none"
-
-
-def _codec_name_expectation(codec: str | None) -> str | None:
-    if codec is None:
-        return None
-    normalized = codec.strip().lower()
-    return normalized or None
 
 
 def _format_technical_expectations(

@@ -27,6 +27,7 @@ from rich.progress import (
 from rich.table import Column
 from rich.text import Text
 
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.formats import MediaFormat
 from mediaforge.progress import (
     DownloadProgress,
@@ -43,6 +44,38 @@ __all__ = ["TerminalProgress"]
 
 _DESCRIPTION_WIDTH = 24
 _ERROR_LIMIT = 160
+
+
+def _progress_float_or_none(value: int | float) -> float | None:
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
+def _progress_float(value: int | float, default: float = 0.0) -> float:
+    number = _progress_float_or_none(value)
+    return default if number is None else number
+
+
+def _progress_fraction_total(
+    event: DownloadProgress,
+    expected: int,
+    downloaded: int | None,
+) -> tuple[float, float]:
+    try:
+        total = float(expected)
+    except OverflowError:
+        fraction = event.fraction
+        return 1.0, fraction if fraction is not None else 0.0
+    if downloaded is None:
+        return total, 0.0
+    try:
+        downloaded_value = float(downloaded)
+    except OverflowError:
+        fraction = event.fraction
+        return total, total * (fraction if fraction is not None else 0.0)
+    return total, min(max(downloaded_value, 0.0), total)
 
 
 class _OptionalBarColumn(BarColumn):
@@ -283,14 +316,14 @@ class TerminalProgress:
         if event.filename:
             name = os.path.basename(event.filename)
             if name:
-                return name
+                return redact_sensitive_text(name)
         return "media"
 
     def _download_view(
         self, event: DownloadProgress, label: str
     ) -> tuple[str, str, float, float, bool]:
         if event.status == "error":
-            message = event.message or ""
+            message = redact_sensitive_text(event.message or "")
             if message:
                 if len(message) > _ERROR_LIMIT:
                     message = message[: _ERROR_LIMIT - 3].rstrip() + "..."
@@ -308,7 +341,7 @@ class TerminalProgress:
             else:
                 info = "Completed"
             if expected is not None:
-                total = float(expected)
+                total = _progress_float(expected, 1.0)
                 return f"Downloaded {label}", info, total, total, True
             return f"Downloaded {label}", info, 1.0, 1.0, False
 
@@ -327,11 +360,8 @@ class TerminalProgress:
                 parts.append(size_text)
             else:
                 parts.append(f"total {total_text}")
-            total_value = float(expected)
-            completed = (
-                min(max(float(downloaded), 0.0), total_value)
-                if downloaded is not None
-                else 0.0
+            total_value, completed = _progress_fraction_total(
+                event, expected, downloaded
             )
             show_bar = True
         else:
@@ -437,7 +467,7 @@ class TerminalProgress:
                 info = "Completed"
             duration_seconds = event.duration_seconds
             if duration_seconds is not None and duration_seconds > 0:
-                total = float(duration_seconds)
+                total = _progress_float(duration_seconds, 1.0)
                 return description, info, total, total, True
             return description, info, 1.0, 1.0, False
 
@@ -448,7 +478,13 @@ class TerminalProgress:
             if duration_seconds is not None and duration_seconds > 0:
                 duration_text = format_duration(duration_seconds)
                 info = f"0:00 / {duration_text}" if duration_text else ""
-                return description, info, float(duration_seconds), 0.0, True
+                return (
+                    description,
+                    info,
+                    _progress_float(duration_seconds, 1.0),
+                    0.0,
+                    True,
+                )
             return description, "Starting...", 1.0, 0.0, False
 
         parts: list[str] = []
@@ -471,8 +507,27 @@ class TerminalProgress:
                 parts.append(speed_text)
         info = " | ".join(parts)
         if duration_seconds is not None and duration_seconds > 0:
-            total = float(duration_seconds)
-            completed = float(out_time) if out_time is not None else 0.0
+            total = _progress_float_or_none(duration_seconds)
+            if total is None:
+                fraction = event.fraction
+                return (
+                    description,
+                    info,
+                    1.0,
+                    fraction if fraction is not None else 0.0,
+                    True,
+                )
+            if out_time is None:
+                completed = 0.0
+            else:
+                out_value = _progress_float_or_none(out_time)
+                if out_value is None:
+                    fraction = event.fraction
+                    completed = total * (
+                        fraction if fraction is not None else 0.0
+                    )
+                else:
+                    completed = out_value
             completed = min(max(completed, 0.0), total)
             return description, info, total, completed, True
         if not parts:

@@ -718,6 +718,7 @@ class TestMessageBasedClassification:
                 NetworkError,
             ),
             ("ERROR: Too Many Requests", NetworkError),
+            ("ERROR: transfer throttled by server", NetworkError),
         ],
     )
     def test_classifies_download_error_messages(

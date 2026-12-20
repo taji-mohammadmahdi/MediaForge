@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import io
 import os
-import re
 import shutil
 from pathlib import Path
 
 import pytest
 from rich.console import Console
 
+from ._integration_helpers import plain
 from mediaforge.cli import build_parser, main
 from mediaforge.downloader import download_media
 from mediaforge.extraction import extract_media
@@ -30,7 +30,6 @@ NETWORK_URL = os.environ.get(
     "MEDIAFORGE_NETWORK_URL",
     "https://media.w3.org/2010/05/sintel/trailer.mp4",
 )
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 pytestmark = [
     pytest.mark.skipif(
@@ -44,11 +43,6 @@ pytestmark = [
         reason="FFprobe is required for live network validation tests",
     ),
 ]
-
-
-def plain(stream: io.StringIO) -> str:
-    text = _ANSI_RE.sub("", stream.getvalue())
-    return text.replace("\r", "\n")
 
 
 def test_live_library_extract_select_download_progress_validate(

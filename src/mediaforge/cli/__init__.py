@@ -12,16 +12,17 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from rich.console import Console
 from rich.markup import escape
 
 from mediaforge import __version__
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.cli import download, info, process
 from mediaforge.cli._common import (
     EXIT_ERROR,
     EXIT_INTERRUPTED,
     EXIT_SUCCESS,
 )
+from mediaforge.cli._output import SafeArgumentParser, make_console
 from mediaforge.errors import MediaForgeError
 
 __all__ = ["build_parser", "main"]
@@ -29,7 +30,7 @@ __all__ = ["build_parser", "main"]
 
 def build_parser() -> argparse.ArgumentParser:
     """Create the top-level MediaForge argument parser."""
-    parser = argparse.ArgumentParser(
+    parser = SafeArgumentParser(
         prog="mediaforge",
         description=(
             "Inspect, download, and losslessly process media from the "
@@ -67,15 +68,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return EXIT_SUCCESS
 
-    console = Console()
-    error_console = Console(stderr=True)
+    console = make_console()
+    error_console = make_console(stderr=True)
     handler = args.handler
 
     try:
         return handler(args, console)
     except MediaForgeError as exc:
         error_console.print(
-            f"[bold red]Error:[/bold red] {escape(str(exc))}"
+            f"[bold red]Error:[/bold red] {escape(redact_sensitive_text(str(exc)))}"
         )
         return EXIT_ERROR
     except KeyboardInterrupt:

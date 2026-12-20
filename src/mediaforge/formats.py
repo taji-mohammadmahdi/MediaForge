@@ -14,6 +14,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from mediaforge._diagnostics import (
+    coerce_optional_text as _coerce_text,
+    coerce_positive_float as _coerce_positive_float,
+)
+from mediaforge._redact import redact_sensitive_text
 from mediaforge.errors import (
     FormatUnavailableError,
     InvalidFormatError,
@@ -31,31 +36,16 @@ __all__ = [
 ]
 
 
-def _coerce_positive_float(value: Any) -> float | None:
+def _coerce_positive_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(number) or number <= 0:
-        return None
-    return number
-
-
-def _coerce_positive_int(value: Any) -> int | None:
+    if isinstance(value, int):
+        return value if value > 0 else None
     number = _coerce_positive_float(value)
     if number is None:
         return None
     result = int(number)
     return result if result > 0 else None
-
-
-def _coerce_text(value: Any) -> str | None:
-    if isinstance(value, str):
-        cleaned = value.strip()
-        return cleaned or None
-    return None
 
 
 def _codec_present(codec: str | None) -> bool:
@@ -98,30 +88,74 @@ class MediaFormat:
         if cleaned_id != self.format_id:
             object.__setattr__(self, "format_id", cleaned_id)
 
-        positive_fields = (
+        for field_name in (
+            "ext",
+            "vcodec",
+            "acodec",
+            "protocol",
+            "format_note",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise InvalidFormatError(
+                    f"{field_name} must be a string or None"
+                )
+        note = self.format_note
+        if isinstance(note, str):
+            redacted_note = redact_sensitive_text(note)
+            if redacted_note != note:
+                object.__setattr__(self, "format_note", redacted_note)
+
+        for field_name in (
             "width",
             "height",
-            "fps",
-            "tbr",
-            "vbr",
-            "abr",
             "audio_channels",
             "filesize",
             "filesize_approx",
-        )
-        for field_name in positive_fields:
+        ):
             value = getattr(self, field_name)
             if value is None:
                 continue
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value <= 0
-            ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise InvalidFormatError(
+                    f"{field_name} must be a positive integer or None"
+                )
+            if isinstance(value, float):
+                if (
+                    not math.isfinite(value)
+                    or value <= 0
+                    or not value.is_integer()
+                ):
+                    raise InvalidFormatError(
+                        f"{field_name} must be a positive integer or None"
+                    )
+                object.__setattr__(self, field_name, int(value))
+            elif value <= 0:
+                raise InvalidFormatError(
+                    f"{field_name} must be a positive integer or None"
+                )
+
+        for field_name in ("fps", "tbr", "vbr", "abr"):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise InvalidFormatError(
                     f"{field_name} must be a positive number when provided"
                 )
+            try:
+                number = float(value)
+            except OverflowError:
+                raise InvalidFormatError(
+                    f"{field_name} must be a finite positive number when "
+                    "provided"
+                ) from None
+            if not math.isfinite(number) or number <= 0:
+                raise InvalidFormatError(
+                    f"{field_name} must be a positive number when provided"
+                )
+            if isinstance(value, int):
+                object.__setattr__(self, field_name, number)
 
     @classmethod
     def from_ytdlp(cls, data: Mapping[str, Any]) -> MediaFormat:
@@ -279,6 +313,14 @@ class FormatSelection:
     audio: MediaFormat | None = None
 
     def __post_init__(self) -> None:
+        if self.video is not None and not isinstance(self.video, MediaFormat):
+            raise InvalidFormatError(
+                "video must be a MediaFormat or None"
+            )
+        if self.audio is not None and not isinstance(self.audio, MediaFormat):
+            raise InvalidFormatError(
+                "audio must be a MediaFormat or None"
+            )
         if self.video is None and self.audio is None:
             raise InvalidFormatError(
                 "FormatSelection requires at least one selected format"

@@ -1,9 +1,10 @@
 """MediaForge — a yt-dlp powered CLI media downloader.
 
-The download engine is implemented incrementally; see the project README for
-current status.
+The package provides media metadata extraction, format selection, downloading,
+lossless FFmpeg processing, FFprobe validation, and a Rich CLI. See the project
+README for usage, security boundaries, and current release status.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 __all__ = ["__version__"]

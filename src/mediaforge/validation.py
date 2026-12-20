@@ -10,23 +10,40 @@ their own cleanup policies.
 
 from __future__ import annotations
 
-import errno
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypeAlias
 
+from mediaforge._diagnostics import (
+    clean_diagnostic as _clean_diagnostic,
+    coerce_text as _coerce_text,
+    strip_ansi,
+    validate_timeout as _validate_timeout,
+)
+from mediaforge._fsutil import (
+    DISK_PATTERNS as _DISK_PATTERNS,
+    PERMISSION_PATTERNS as _PERMISSION_PATTERNS,
+    os_error_kind as _os_error_kind,
+)
+from mediaforge._redact import redact_exception_chain_in_place
+from mediaforge._subprocess import (
+    DEFAULT_DIAGNOSTIC_LIMIT,
+    LOCAL_MEDIA_PROTOCOL_WHITELIST,
+    PROBE_STDOUT_LIMIT,
+    run_bounded_subprocess,
+)
 from mediaforge.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
+    MediaForgeError,
     MediaNotFoundError,
     OutputValidationError,
     PermissionDeniedError,
@@ -34,6 +51,7 @@ from mediaforge.errors import (
 
 __all__ = [
     "DEFAULT_DURATION_TOLERANCE",
+    "ExpectedMediaMetadata",
     "MediaInspection",
     "MediaMetadata",
     "MediaStream",
@@ -45,39 +63,6 @@ __all__ = [
 
 DEFAULT_DURATION_TOLERANCE = 1.0
 """Default duration tolerance in seconds for output validation."""
-
-_DIAGNOSTIC_LIMIT = 2000
-
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-_DISK_ERRNOS = frozenset(
-    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-)
-_PERMISSION_ERRNOS = frozenset(
-    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
-)
-# Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
-_DISK_WINERRORS = frozenset({39, 112, 1295})
-# Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
-_PERMISSION_WINERRORS = frozenset({5, 32, 33})
-
-_DISK_PATTERNS = (
-    "no space left on device",
-    "disk quota exceeded",
-    "not enough disk space",
-    "insufficient disk space",
-    "not enough space",
-    "disk full",
-    "no space available",
-)
-
-_PERMISSION_PATTERNS = (
-    "permission denied",
-    "operation not permitted",
-    "read-only file system",
-    "read only file system",
-    "access is denied",
-)
 
 _INVALID_MEDIA_PATTERNS = (
     "invalid data found",
@@ -233,6 +218,68 @@ class MediaStream:
     attached_pic: bool = False
     bit_rate: int | None = None
 
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.index, bool)
+            or not isinstance(self.index, int)
+            or self.index < 0
+        ):
+            raise ValueError(
+                "MediaStream index must be a non-negative integer"
+            )
+        if not isinstance(self.codec_type, str) or not self.codec_type.strip():
+            raise ValueError(
+                "MediaStream codec_type must be a non-empty string"
+            )
+        normalized_type = self.codec_type.strip().lower()
+        if normalized_type != self.codec_type:
+            object.__setattr__(self, "codec_type", normalized_type)
+        for field_name in ("codec_name", "codec_long_name", "pix_fmt"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"MediaStream {field_name} must be a string or None"
+                )
+        for field_name in (
+            "width",
+            "height",
+            "sample_rate",
+            "channels",
+            "bit_rate",
+        ):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"MediaStream {field_name} must be an integer or None"
+                )
+            if value <= 0:
+                raise ValueError(
+                    f"MediaStream {field_name} must be positive"
+                )
+        if self.duration is not None:
+            if isinstance(self.duration, bool) or not isinstance(
+                self.duration, (int, float)
+            ):
+                raise TypeError(
+                    "MediaStream duration must be a number or None"
+                )
+            try:
+                duration = float(self.duration)
+            except OverflowError:
+                raise ValueError(
+                    "MediaStream duration must be a positive finite number"
+                ) from None
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError(
+                    "MediaStream duration must be a positive finite number"
+                )
+            if isinstance(self.duration, int):
+                object.__setattr__(self, "duration", duration)
+        if not isinstance(self.attached_pic, bool):
+            raise TypeError("MediaStream attached_pic must be a boolean")
+
     @property
     def is_video(self) -> bool:
         """Whether the stream is a playable video stream."""
@@ -250,10 +297,17 @@ class MediaMetadata:
 
     This is the public metadata model returned by :func:`inspect_media`
     (through :class:`MediaInspection`, its backwards-compatible alias) and
-    exposed by :class:`ValidatedMedia`. All summary fields are optional so a
-    metadata object can also be constructed for expectations or reference
-    comparisons; missing values are represented as ``None`` rather than
-    fabricated.
+    exposed by :class:`ValidatedMedia`. It is deliberately distinct from
+    :class:`mediaforge.extraction.MediaMetadata`, which describes extracted
+    source metadata from yt-dlp; the two models share some field names but
+    are not interchangeable.
+
+    All summary fields are optional so a metadata object can also be
+    constructed for expectations or reference comparisons; missing values are
+    represented as ``None`` rather than fabricated. Direct construction
+    accepts finite non-positive duration values for reference/expectation
+    use; ``validate_media`` rejects a non-positive expected duration when
+    checking a file.
 
     Attributes:
         path: Absolute path of the inspected regular file.
@@ -286,6 +340,64 @@ class MediaMetadata:
     bitrate: int | None = None
 
     def __post_init__(self) -> None:
+        if self.path is not None:
+            if not isinstance(self.path, Path):
+                raise TypeError(
+                    "MediaMetadata path must be a pathlib.Path or None"
+                )
+            if not self.path.is_absolute():
+                raise ValueError(
+                    f"MediaMetadata path must be absolute: {self.path}"
+                )
+        for field_name in (
+            "format_name",
+            "format_long_name",
+            "container",
+            "video_codec",
+            "audio_codec",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"MediaMetadata {field_name} must be a string or None"
+                )
+        if self.duration is not None:
+            if isinstance(self.duration, bool) or not isinstance(
+                self.duration, (int, float)
+            ):
+                raise TypeError(
+                    "MediaMetadata duration must be a number or None"
+                )
+            if isinstance(self.duration, float) and not math.isfinite(
+                self.duration
+            ):
+                raise ValueError(
+                    "MediaMetadata duration must be finite"
+                )
+        for field_name in ("size_bytes", "width", "height", "bitrate"):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"MediaMetadata {field_name} must be an integer or None"
+                )
+            if value <= 0:
+                raise ValueError(
+                    f"MediaMetadata {field_name} must be positive"
+                )
+        if not isinstance(self.streams, tuple):
+            raise TypeError(
+                "MediaMetadata streams must be a tuple of MediaStream "
+                "instances"
+            )
+        for stream in self.streams:
+            if not isinstance(stream, MediaStream):
+                raise TypeError(
+                    "MediaMetadata streams must contain MediaStream "
+                    "instances"
+                )
+
         video = self.primary_video_stream
         if video is not None:
             if self.width is None and video.width is not None:
@@ -294,13 +406,53 @@ class MediaMetadata:
                 object.__setattr__(self, "height", video.height)
             if self.video_codec is None and video.codec_name is not None:
                 object.__setattr__(self, "video_codec", video.codec_name)
+            if (
+                video.width is not None
+                and self.width is not None
+                and self.width != video.width
+            ):
+                raise ValueError(
+                    "MediaMetadata width does not match the primary video "
+                    "stream"
+                )
+            if (
+                video.height is not None
+                and self.height is not None
+                and self.height != video.height
+            ):
+                raise ValueError(
+                    "MediaMetadata height does not match the primary video "
+                    "stream"
+                )
+            if (
+                video.codec_name is not None
+                and self.video_codec is not None
+                and self.video_codec.strip().lower()
+                != _canonical_codec(video.codec_name)
+                and _canonical_codec(self.video_codec)
+                != _canonical_codec(video.codec_name)
+            ):
+                raise ValueError(
+                    "MediaMetadata video_codec does not match the primary "
+                    "video stream"
+                )
         audio = self.primary_audio_stream
-        if (
-            audio is not None
-            and self.audio_codec is None
-            and audio.codec_name is not None
-        ):
-            object.__setattr__(self, "audio_codec", audio.codec_name)
+        if audio is not None:
+            if (
+                audio.codec_name is not None
+                and self.audio_codec is None
+            ):
+                object.__setattr__(self, "audio_codec", audio.codec_name)
+            if (
+                audio.codec_name is not None
+                and self.audio_codec is not None
+                and _canonical_codec(self.audio_codec)
+                != _canonical_codec(audio.codec_name)
+            ):
+                raise ValueError(
+                    "MediaMetadata audio_codec does not match the primary "
+                    "audio stream"
+                )
 
     @property
     def format_names(self) -> tuple[str, ...]:
@@ -358,11 +510,61 @@ class MediaMetadata:
 MediaInspection = MediaMetadata
 
 
+class _HasDuration(Protocol):
+    """Structural contract for metadata providing an expected duration."""
+
+    @property
+    def duration(self) -> object: ...
+
+
+class _HasWidth(Protocol):
+    """Structural contract for metadata providing an expected width."""
+
+    @property
+    def width(self) -> object: ...
+
+
+class _HasHeight(Protocol):
+    """Structural contract for metadata providing an expected height."""
+
+    @property
+    def height(self) -> object: ...
+
+
+ExpectedMediaMetadata: TypeAlias = (
+    MediaMetadata
+    | _HasDuration
+    | _HasWidth
+    | _HasHeight
+)
+"""Accepted reference metadata for :func:`validate_media`.
+
+Validation metadata, extracted source metadata from
+:mod:`mediaforge.extraction`, and compatible objects exposing duration,
+width, and/or height attributes are accepted. Codec expectations are used
+when the supplied object also exposes ``video_codec`` or ``audio_codec``.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class ValidatedMedia:
     """Result of successfully validating a media output file."""
 
     inspection: MediaInspection
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.inspection, MediaMetadata):
+            raise TypeError(
+                "ValidatedMedia inspection must be a MediaMetadata instance"
+            )
+        if self.inspection.path is None:
+            raise ValueError(
+                "ValidatedMedia inspection must include a path"
+            )
+        if self.inspection.size_bytes is None:
+            raise ValueError(
+                "ValidatedMedia inspection must include size_bytes"
+            )
 
     @property
     def metadata(self) -> MediaMetadata:
@@ -517,20 +719,6 @@ def find_ffprobe(
     return path.resolve()
 
 
-def _validate_timeout(timeout: object) -> float | None:
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise TypeError("timeout must be a positive number or None")
-    try:
-        value = float(timeout)
-    except OverflowError as exc:
-        raise ValueError("timeout must be positive and finite") from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("timeout must be positive and finite")
-    return value
-
-
 def _validate_expected_container(expected_container: object) -> str | None:
     if expected_container is None:
         return None
@@ -674,47 +862,8 @@ def _metadata_value(metadata: object | None, attribute: str) -> object | None:
     return getattr(metadata, attribute, None)
 
 
-def _clean_diagnostic(text: str) -> str:
-    cleaned = _ANSI_ESCAPE_RE.sub("", text)
-    lines = [
-        " ".join(line.split())
-        for line in cleaned.splitlines()
-        if line.strip()
-    ]
-    result = "\n".join(lines)
-    if len(result) > _DIAGNOSTIC_LIMIT:
-        result = result[: _DIAGNOSTIC_LIMIT - 3].rstrip() + "..."
-    return result
-
-
-def _coerce_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
-
-
-def _os_error_kind(exc: OSError) -> type[Exception] | None:
-    code = getattr(exc, "errno", None)
-    winerror = getattr(exc, "winerror", None)
-    message = " ".join(_clean_diagnostic(str(exc)).lower().split())
-    if (
-        code in _DISK_ERRNOS
-        or winerror in _DISK_WINERRORS
-        or any(pattern in message for pattern in _DISK_PATTERNS)
-    ):
-        return DiskSpaceError
-    if (
-        code in _PERMISSION_ERRNOS
-        or winerror in _PERMISSION_WINERRORS
-        or any(pattern in message for pattern in _PERMISSION_PATTERNS)
-    ):
-        return PermissionDeniedError
-    return None
-
-
-def _filesystem_error(exc: OSError, context: str) -> Exception:
+def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
+    redact_exception_chain_in_place(exc)
     detail = " ".join(_clean_diagnostic(str(exc)).split()) or type(exc).__name__
     message = f"{context}: {detail}"
     kind = _os_error_kind(exc)
@@ -764,6 +913,7 @@ def _inspect_output_path(path: object) -> tuple[Path, int]:
             raise _filesystem_error(
                 exc, f"Unable to resolve output media path {candidate}"
             ) from exc
+        redact_exception_chain_in_place(exc)
         raise OutputValidationError(
             f"Unable to resolve output media path {candidate}: {exc}"
         ) from exc
@@ -784,7 +934,7 @@ def _classify_probe_failure(
     diagnostic: str,
     error: FFmpegExecutionError,
 ) -> None:
-    cleaned = _ANSI_ESCAPE_RE.sub("", diagnostic)
+    cleaned = strip_ansi(diagnostic)
     analysis = " ".join(cleaned.lower().split())
     detail = _clean_diagnostic(diagnostic)
     if any(pattern in analysis for pattern in _DISK_PATTERNS):
@@ -816,6 +966,8 @@ def _run_ffprobe(
         str(executable),
         "-v",
         "error",
+        "-protocol_whitelist",
+        LOCAL_MEDIA_PROTOCOL_WHITELIST,
         "-print_format",
         "json",
         "-show_format",
@@ -824,16 +976,14 @@ def _run_ffprobe(
         str(path),
     ]
     try:
-        completed = subprocess.run(
+        completed = run_bounded_subprocess(
             command,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
-            check=False,
+            stdout_limit=PROBE_STDOUT_LIMIT,
+            stderr_limit=DEFAULT_DIAGNOSTIC_LIMIT,
         )
     except subprocess.TimeoutExpired as exc:
+        redact_exception_chain_in_place(exc)
         stderr = _coerce_text(getattr(exc, "stderr", None))
         stdout = _coerce_text(getattr(exc, "stdout", None))
         diagnostic = _clean_diagnostic(stderr or stdout)
@@ -850,10 +1000,12 @@ def _run_ffprobe(
             stderr=stderr or None,
         ) from exc
     except FileNotFoundError as exc:
+        redact_exception_chain_in_place(exc)
         raise FFmpegNotFoundError(
             f"FFprobe executable could not be started: {executable}"
         ) from exc
     except PermissionError as exc:
+        redact_exception_chain_in_place(exc)
         raise PermissionDeniedError(
             f"Unable to execute FFprobe executable: {executable}"
         ) from exc
@@ -881,6 +1033,17 @@ def _run_ffprobe(
             stderr=stderr or None,
         )
         _classify_probe_failure(diagnostic_source, error)
+    if getattr(completed, "stdout_truncated", False):
+        omitted = getattr(completed, "stdout_omitted_length", 0)
+        detail = (
+            f" ({omitted} characters omitted)"
+            if omitted
+            else ""
+        )
+        raise InvalidMediaFormatError(
+            f"FFprobe output exceeded the {PROBE_STDOUT_LIMIT}-character "
+            f"retention limit for {path}{detail}"
+        )
     return stdout
 
 
@@ -921,7 +1084,10 @@ def _parse_optional_positive_int(value: Any) -> int | None:
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.isdigit():
-            parsed = int(stripped)
+            try:
+                parsed = int(stripped)
+            except (ValueError, OverflowError):
+                return None
             return parsed if parsed > 0 else None
     return None
 
@@ -1004,6 +1170,7 @@ def _parse_probe_output(
     try:
         payload = json.loads(stdout)
     except (json.JSONDecodeError, ValueError) as exc:
+        redact_exception_chain_in_place(exc)
         raise InvalidMediaFormatError(
             f"FFprobe returned malformed JSON for {path}: {exc}"
         ) from exc
@@ -1377,7 +1544,7 @@ def validate_media(
     expected_audio_codec: str | None = None,
     min_bitrate: float | None = None,
     max_bitrate: float | None = None,
-    expected_metadata: MediaMetadata | None = None,
+    expected_metadata: ExpectedMediaMetadata | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
 ) -> ValidatedMedia:
@@ -1425,7 +1592,8 @@ def validate_media(
             expected duration, dimensions, and/or codec values when explicit
             arguments are omitted. Validation metadata, extracted source
             metadata, or any compatible object with those attributes is
-            accepted.
+            accepted; the public type alias is
+            :data:`ExpectedMediaMetadata`.
         ffprobe_executable: Optional FFprobe name or path.
         timeout: Optional positive FFprobe execution timeout in seconds.
 

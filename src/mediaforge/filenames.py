@@ -43,6 +43,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     }
 )
 _EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9]+$")
+_SURROGATE_REPLACEMENT = "\ufffd"
 
 
 def _validate_max_bytes(max_bytes: int) -> None:
@@ -69,6 +70,32 @@ def _validate_replacement(replacement: str) -> None:
             )
 
 
+def _sanitize_surrogates(text: str) -> str:
+    """Replace unpaired surrogates and combine valid surrogate pairs."""
+    characters: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        code_point = ord(text[index])
+        if 0xD800 <= code_point <= 0xDBFF:
+            if index + 1 < length:
+                low = ord(text[index + 1])
+                if 0xDC00 <= low <= 0xDFFF:
+                    combined = 0x10000 + (
+                        (code_point - 0xD800) << 10
+                    ) + (low - 0xDC00)
+                    characters.append(chr(combined))
+                    index += 2
+                    continue
+            characters.append(_SURROGATE_REPLACEMENT)
+        elif 0xDC00 <= code_point <= 0xDFFF:
+            characters.append(_SURROGATE_REPLACEMENT)
+        else:
+            characters.append(text[index])
+        index += 1
+    return "".join(characters)
+
+
 def _truncate_utf8(text: str, max_bytes: int) -> str:
     """Truncate text to at most ``max_bytes`` UTF-8 bytes without splitting characters."""
     if max_bytes <= 0 or not text:
@@ -86,6 +113,8 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
 
 
 def _sanitize_candidate(text: str, replacement: str) -> str:
+    text = _sanitize_surrogates(text)
+    replacement = _sanitize_surrogates(replacement)
     normalized = unicodedata.normalize("NFC", text)
     characters: list[str] = []
     previous_was_space = False
@@ -209,6 +238,18 @@ def normalize_extension(extension: str) -> str:
     return cleaned.lower()
 
 
+def _filename_suffix(extension: str | None) -> tuple[str, str]:
+    """Return a normalized extension and its dot-prefixed suffix."""
+    normalized = normalize_extension(extension) if extension is not None else ""
+    suffix = f".{normalized}" if normalized else ""
+    return normalized, suffix
+
+
+def _stem_byte_budget(suffix: str, max_bytes: int) -> int:
+    """Return bytes available for a stem after reserving the suffix."""
+    return max_bytes - len(suffix.encode("utf-8"))
+
+
 def build_filename(
     stem: str,
     extension: str | None = None,
@@ -248,12 +289,8 @@ def build_filename(
     _validate_max_bytes(max_bytes)
     _validate_replacement(replacement)
 
-    normalized_extension = (
-        normalize_extension(extension) if extension is not None else ""
-    )
-    suffix = f".{normalized_extension}" if normalized_extension else ""
-    suffix_bytes = len(suffix.encode("utf-8"))
-    available_stem_bytes = max_bytes - suffix_bytes
+    normalized_extension, suffix = _filename_suffix(extension)
+    available_stem_bytes = _stem_byte_budget(suffix, max_bytes)
     if available_stem_bytes <= 0:
         raise FilenameError(
             f"Extension {suffix!r} leaves no room for a filename within {max_bytes} bytes."
@@ -283,12 +320,17 @@ def unique_path(
     `` (2)``, and so on are inserted before the file extension until a free
     name is found. Broken symbolic links are treated as occupied paths.
 
+    This is a non-atomic check-then-return helper: it does not create or
+    reserve the returned path. Another process or thread may create the path
+    between this call and the caller's subsequent write. Callers requiring
+    atomic collision protection must create/reserve the path exclusively.
+
     Args:
         path: Desired output path.
         max_attempts: Maximum number of numbered alternatives to try.
 
     Returns:
-        A non-existing path in the same directory.
+        A non-existing path in the same directory at the time of the call.
 
     Raises:
         TypeError: If ``path`` is not path-like or ``max_attempts`` is not an

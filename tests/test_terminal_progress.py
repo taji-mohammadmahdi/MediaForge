@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import io
-import re
-from typing import Any
 
 import pytest
 from rich.console import Console
 
+from ._integration_helpers import plain
 from mediaforge.cli._progress import TerminalProgress
 from mediaforge.formats import MediaFormat
 from mediaforge.progress import DownloadProgress, ProcessingProgress
-
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 class BrokenStream:
@@ -45,11 +42,6 @@ def make_terminal(
         _environ=environ,
     )
     return console, stream
-
-
-def plain(stream: io.StringIO) -> str:
-    text = _ANSI_RE.sub("", stream.getvalue())
-    return text.replace("\r", "\n")
 
 
 def video_format(format_id: str = "137") -> MediaFormat:

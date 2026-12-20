@@ -6,23 +6,28 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: Phase 9 packaging, cross-platform compatibility, and release engineering implemented.**
-> The repository contains an installable package scaffold and nine core
-> areas: domain error management, cross-platform filename handling, media
-> format parsing/selection, yt-dlp metadata extraction, a real yt-dlp download
-> engine, lossless FFmpeg merging/remuxing, FFprobe inspection and output
-> validation, a complete CLI exposing media information, downloading, and
-> lossless media processing, and structured progress reporting with a
+> **Project status: v1.0.0 stable release.**
+> MediaForge is a portfolio-quality cross-platform Python CLI media
+> downloader. The repository contains an installable package and implemented
+> core areas: domain error management, cross-platform filename handling,
+> media format parsing/selection, yt-dlp metadata extraction, a real yt-dlp
+> download engine, lossless FFmpeg merging/remuxing, FFprobe inspection and
+> output validation, a complete CLI exposing media information, downloading,
+> and lossless media processing, and structured progress reporting with a
 > transient Rich live display for interactive terminals. Non-interactive,
 > redirected, piped, and dumb-terminal executions remain static and print
 > only the existing summaries.
 >
-> Packaging and release engineering now provide dynamic single-source version
-> metadata, a `mediaforge` console entry point, runtime and optional
-> dependency declarations, source and wheel distribution builds, clean
-> environment installation tests, cross-platform CI configuration, and release
-> preparation documentation. No public package release, version tag, or GitHub
-> Release has been published yet, and no project license has been selected.
+> Security and reliability hardening covers SSRF/public-destination checks,
+> DNS validation and IP pinning, redirect and proxy handling, credential
+> redaction, bounded subprocess diagnostics, downloader concurrency, and
+> temporary-output/publication safety. Packaging and release engineering
+> provide dynamic single-source version metadata, a `mediaforge` console
+> entry point, runtime and optional dependency declarations, source and wheel
+> distribution builds, clean-environment installation tests, cross-platform
+> CI configuration, and release preparation documentation. Releases are
+> published through GitHub Releases; no PyPI or other package-registry
+> distribution is provided. MediaForge is licensed under the MIT License.
 >
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
@@ -51,6 +56,14 @@ for user-facing handling or catch specific subclasses:
   `InvalidMediaFormatError`
 - `FilenameError`, `ConfigurationError`, `DiskSpaceError`,
   `PermissionDeniedError`
+- Sensitive URL credentials, proxy credentials, tokens, API keys, passwords,
+  signatures, session/JWT values, and sensitive nested/encoded URL material
+  are redacted with `***` in domain exception messages and attributes,
+  FFmpeg command/stderr diagnostics, progress events, and CLI output.
+  Scheme, host, port, path, non-sensitive query parameters, error category,
+  and truncation context are preserved. Redaction is idempotent and applies
+  to exception chains in place without changing exception types or cause
+  identities.
 
 ### Filename management (`mediaforge.filenames`)
 
@@ -62,12 +75,18 @@ component:
   collapsing, stripping of trailing dots/spaces, prefixing of Windows reserved
   device names (`CON`, `NUL`, `COM1`, `LPT1`, etc.), UTF-8 byte-length limiting
   without splitting characters, and optional fallback for empty results.
+  Unpaired Unicode surrogates are replaced with U+FFFD and valid surrogate
+  pairs are combined into their supplementary code point rather than causing
+  UTF-8 encoding failures.
 - `normalize_extension` — validates extensions and normalizes them to lowercase
   without a leading dot.
 - `build_filename` — combines a sanitized stem and normalized extension while
   accounting for extension length in the overall byte limit.
-- `unique_path` — returns a non-existing path, appending ` (1)`, ` (2)`, etc.
-  when needed; existing directories and broken symlinks are treated as taken.
+- `unique_path` — returns a path that does not currently exist, appending
+  ` (1)`, ` (2)`, etc. when needed; existing directories and broken symlinks
+  are treated as taken. It is a non-atomic check-then-return helper and does
+  not create or reserve the path; callers needing atomic collision protection
+  must create the path exclusively themselves.
 
 ### Media format management and selection (`mediaforge.formats`)
 
@@ -95,32 +114,58 @@ component:
 
 ### Media metadata extraction (`mediaforge.extraction`)
 
-- `extract_media(url, *, socket_timeout=30.0)` — validates an HTTP(S) URL, runs
-  yt-dlp metadata extraction with downloading disabled, and returns an
-  `ExtractionResult`. Playlists and multi-item results are rejected with
-  `UnsupportedURLError`.
+- `extract_media(url, *, socket_timeout=30.0, proxy=None)` — validates an HTTP(S)
+  URL, runs yt-dlp metadata extraction with downloading disabled, and returns
+  an `ExtractionResult`. Playlists and multi-item results are rejected with
+  `UnsupportedURLError`. Only public network destinations are allowed:
+  loopback, private, link-local, unique-local, unspecified, reserved,
+  multicast, special-use IPv4/IPv6 ranges, and IPv4-mapped/6to4/Teredo/NAT64
+  restricted IPv6 addresses, and localhost/internal hostnames are rejected;
+  hostnames are resolved and validated (with all DNS answers required to be
+  public) at the request boundary and connections are pinned to a vetted IP.
+  Redirect destinations are validated before being followed. By default
+  connections are direct and ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
+  environment variables are ignored so destination pinning cannot be bypassed;
+  pass `proxy=` for explicitly trusted proxy infrastructure (target hostnames
+  are still pre-validated, but proxy-side DNS/connection is outside socket
+  pinning).
 - `ExtractionResult` — exposes immutable `MediaMetadata` and normalized
   `MediaFormat` entries ready for the existing selection functions, plus
   `has_formats`.
 - `MediaMetadata` — source and canonical webpage URLs, ID, title, description,
   uploader/channel, extractor, duration, dimensions, FPS, view count, and
   parsed upload date. Missing or invalid optional values are represented as
-  `None` rather than fabricated.
+  `None` rather than fabricated. Displayed string fields are redacted; the
+  original source URL is retained privately for download and validation so
+  credentialed URLs continue to function while diagnostics stay clean.
+  This source-metadata model is distinct from
+  `mediaforge.validation.MediaMetadata` (the FFprobe technical-inspection
+  model described below); they share some field names but are not
+  interchangeable.
 - yt-dlp failures are classified into structured domain errors, including
   invalid or unsupported URLs, authentication/access restrictions (including
   DRM and private content), unavailable/removed/geo-restricted/not-live media,
-  and network/HTTP failures. Exception chains are inspected while preserving
-  the original cause.
+  and network/HTTP failures. Exception chains are inspected and redacted in
+  place while preserving the original cause identity and exception types.
 
 ### Media download engine (`mediaforge.downloader`)
 
 - `download_media(extraction, selection, ...)` downloads the exact selected
   formats through yt-dlp. Its keyword-only options are `output_dir`,
-  `filename_stem`, `socket_timeout` (default `30.0`), `progress_hook`, and
-  `ffprobe_executable`. It requires a selection produced from the supplied
-  extraction result, creates the destination directory when needed, checks
-  write access, preflights known-size disk requirements, and locates FFprobe
-  before starting any download.
+  `filename_stem`, `socket_timeout` (default `30.0`), `progress_hook`,
+  `ffprobe_executable`, and `proxy` (default `None` for direct connections;
+  ambient proxy environment variables are ignored). It requires a selection
+  produced from the supplied extraction result, creates the destination
+  directory when needed, checks write access, preflights known-size disk
+  requirements, and locates FFprobe before starting any download. Downloads
+  use the same public-destination-only request handler as extraction,
+  including redirect and extractor-generated manifest/segment URL validation,
+  and use yt-dlp's verified native downloaders so standard download traffic
+  stays in-process under that policy. Protocols that would require an
+  unverified external-process downloader (RTMP/RTMPE, live HLS, WebSocket
+  fragments, and HLS fallback to FFmpeg) are rejected by policy before an
+  external process is spawned; native HTTP, HLS, DASH, F4M, ISM, MHTML, and
+  live-chat URL downloads remain supported.
 - A single muxed or audio-only format produces one file. A separate
   video-plus-audio selection downloads two independent files named with a
   `.f<format_id>` stream token. Pass the resulting `DownloadResult` to
@@ -145,6 +190,13 @@ component:
   stream is still required. On download or validation failure or interruption,
   artifacts created by the call are cleaned up; pre-existing files are
   preserved.
+- Each download operation uses its own temporary workspace inside the output
+  directory and publishes verified files with exclusive atomic creation.
+  Concurrent downloads in the same directory therefore isolate intermediate
+  files, cannot claim the same destination, preserve pre-existing files, and
+  clean up only their own artifacts. Final output names appear only after all
+  selected formats have been downloaded and validated; workspace cleanup
+  failures are reported without discarding already-published outputs.
 - Downloader, filesystem, disk-space, permission, format, network,
   authentication, FFprobe, and output-validation failures are mapped to the
   structured domain errors described above, preserving the original exception
@@ -223,7 +275,10 @@ parsers, and formatting helpers without writing output or depending on Rich.
   duration, actual `size_bytes`, all `streams`, `video_streams`,
   `audio_streams`, `has_video`, `has_audio`, primary video/audio streams,
   `width`, `height`, `resolution`, `video_codec`, `audio_codec`, `bitrate`
-  (`bit_rate`), and optional summary values. `MediaStream` exposes `index`,
+  (`bit_rate`), and optional summary values. This is the FFprobe technical
+  inspection model and is distinct from `mediaforge.extraction.MediaMetadata`
+  (source metadata from yt-dlp); they share overlapping duration/dimension
+  field names but are not interchangeable. `MediaStream` exposes `index`,
   `codec_type`, optional codec/format details, video dimensions/pixel format,
   audio sample rate/channels, duration, `bit_rate`, and `attached_pic`, plus
   `is_video` and `is_audio`. Embedded cover artwork is not treated as a
@@ -251,10 +306,11 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - Optional `min_bitrate` and `max_bitrate` bounds are in bits per second.
   Validation uses the reported container bitrate, falling back to a bitrate
   derived from actual file size and duration or to reported stream bitrates.
-- `expected_metadata` accepts `MediaMetadata` (including the extraction
-  module's source metadata) as a source of expected duration, dimensions, and
-  codecs when explicit arguments are omitted; explicit arguments take
-  precedence.
+- `expected_metadata` accepts validation `MediaMetadata`, extraction source
+  metadata, or a structurally compatible object (the `ExpectedMediaMetadata`
+  type alias) as a source of expected duration, dimensions, and codec values
+  when those attributes are available and explicit arguments are omitted.
+  Explicit arguments take precedence.
 - Missing/empty/symlink/non-regular files, malformed or inconsistent FFprobe
   JSON, container mismatches, missing/unexpected streams, duration/resolution/
   codec/bitrate mismatches, and media without playable streams raise
@@ -266,6 +322,13 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `PermissionDeniedError`, missing executables raise `FFmpegNotFoundError`,
   FFprobe timeouts raise `FFmpegExecutionError`, and disk-space diagnostics
   raise `DiskSpaceError`. Validation never modifies or deletes media files.
+- FFprobe stdout and stderr are drained concurrently and retained in bounded
+  memory. Diagnostics keep a head/tail slice with an explicit truncation
+  marker when they exceed 64 KiB, and stdout JSON larger than 8 MiB raises
+  `InvalidMediaFormatError` instead of being retained without limit. Retained
+  stderr diagnostics are redacted, including URL credentials that span the
+  head/tail retention boundary; FFprobe JSON stdout remains unmodified for
+  parsing.
 
 ### FFmpeg media processing (`mediaforge.ffmpeg`)
 
@@ -308,19 +371,33 @@ parsers, and formatting helpers without writing output or depending on Rich.
   container requested from FFmpeg. MP4 is never faked for incompatible streams;
   only `mp4` and `mkv` outputs are supported, and unsupported containers raise
   `FFmpegError`.
-- FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside the
-  destination directory. Success requires exit code zero and a non-empty,
-  regular, non-symlink output inside that directory. Before publication,
-  FFprobe must confirm the actual target container and expected stream layout:
+- FFmpeg writes to a hidden `.mediaforge-*.{mp4|mkv}` temporary file inside an
+  operation-private workspace under a trusted private temporary directory
+  outside the destination directory. On POSIX, the temporary base must be
+  private to the user or sticky and owned by root/current user, and the
+  operation root and workspace are verified as current-user owned with mode
+  `0700`. On Windows, the workspace inherits the temporary directory's
+  per-user ACLs. Success requires exit code zero and a non-empty, regular,
+  non-symlink output inside that workspace. Before publication, FFprobe must
+  confirm the actual target container and expected stream layout:
   merged outputs require both video and audio, and remuxed outputs must
   preserve the source's playable video and audio stream counts. Merged outputs
   are additionally checked against the selected video resolution and stream
   codecs, and remuxed outputs are checked against the source's duration,
   resolution, and codecs when reported. Publication uses an exclusive
-  placeholder and atomic `os.replace`; existing files, sidecars, case
-  variants, and Unicode-equivalent names are treated as occupied. Temporary or
-  unvalidated files are removed after validation failures, failures, timeouts,
-  and interruptions.
+  placeholder and atomic `os.replace`; when the private workspace and the
+  destination are on different filesystems, a fully written exclusive staging
+  file in the destination directory is identity-checked and atomically
+  replace-published. On POSIX, the placeholder is created with mode `0666`
+  filtered by the current umask and that mode is applied to the validated
+  temporary file before replacement, so published outputs receive normal
+  umask-derived permissions while temporary workspace/media remain `0700`/
+  `0600` until publication; the process-wide umask is not modified. On
+  Windows, POSIX mode bits are not applied and platform ACL behavior is
+  retained. Existing files, sidecars, case variants, and
+  Unicode-equivalent names are treated as occupied. Temporary or unvalidated
+  files are removed after validation failures, failures, timeouts, and
+  interruptions.
 - FFmpeg, FFprobe, and validation failures are mapped to structured domain
   errors: `FFmpegNotFoundError`, `FFmpegExecutionError` (with `command`,
   `returncode`, and `stderr`), `OutputValidationError`, `DiskSpaceError`,
@@ -345,6 +422,16 @@ parsers, and formatting helpers without writing output or depending on Rich.
   mapping; a timeout kills the process, reports `returncode=None` with a
   `TimeoutExpired` cause, and removes temporary output. Keyboard interrupts
   terminate the running subprocess and clean up temporary artifacts.
+- FFmpeg stdout and stderr are drained concurrently through bounded buffers
+  so verbose output cannot exhaust memory or block the child process. Retained
+  stdout/stderr diagnostics are capped at 64 KiB (head and tail around an
+  explicit truncation marker) and redacted, including URL credentials that
+  span the retention boundary; per-line progress parsing caps individual
+  stdout lines at 64 KiB.
+- MediaForge constrains local FFmpeg and FFprobe inputs with
+  `-protocol_whitelist file,crypto,data` before each input, so local
+  playlist/container inputs cannot independently open remote HTTP(S)
+  resources during local inspection, validation, merge, or remux operations.
 
 ### Command-line interface (`mediaforge.cli`)
 
@@ -369,6 +456,15 @@ parsers, and formatting helpers without writing output or depending on Rich.
   on standard error and return exit code `130`. Successful commands return
   `0`; running the CLI without a command prints top-level help and returns
   `0`.
+- CLI output is encoding-safe for strict terminal encodings. Standard output
+  and standard error are wrapped independently at the CLI boundary; if a
+  stream cannot encode a character (for example Persian or other non-CP1252
+  text on a CP1252 stream), that character is replaced for that stream instead
+  of raising `UnicodeEncodeError`. Representable text, UTF-8 output, Rich
+  markup, colors, terminal-width detection, and progress rendering are
+  preserved, and library imports do not reconfigure or replace process-wide
+  streams. Help, version, usage errors, expected error messages, and live
+  progress use the same handling.
 - `info` renders metadata fields and a table of available formats using Rich.
   `download` reports verified downloaded files and any merge/remux/validation
   result, and integrates the existing `process_download` workflow by default
@@ -523,8 +619,10 @@ ffprobe -version
 
 ## Installation
 
-MediaForge is not yet published to PyPI. Install it from a built wheel or
-source distribution, or install a local checkout in editable mode.
+MediaForge is distributed through
+[GitHub Releases](https://github.com/taji-mohammadmahdi/MediaForge/releases)
+and is not published to PyPI. Install it from a built wheel or source
+distribution, or install a local checkout in editable mode.
 
 ### Install from a built distribution
 
@@ -536,9 +634,9 @@ source distribution into a clean virtual environment:
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge-0.1.0-py3-none-any.whl
+python -m pip install ./dist/mediaforge-1.0.0-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge-0.1.0.tar.gz
+# python -m pip install ./dist/mediaforge-1.0.0.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -641,10 +739,10 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge-0.1.0-py3-none-any.whl` — the pure-Python wheel containing
+- `dist/mediaforge-1.0.0-py3-none-any.whl` — the pure-Python wheel containing
   the `mediaforge` package and console entry point, excluding tests, caches,
   virtual environments, and local media.
-- `dist/mediaforge-0.1.0.tar.gz` — the source distribution containing the
+- `dist/mediaforge-1.0.0.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 With a fixed `SOURCE_DATE_EPOCH`, the wheel contents are reproducible in the
@@ -674,6 +772,9 @@ and exercises installed `info`, `download`, `process merge`, and
 
 The GitHub Actions workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
+- **Lint job:** Ubuntu with Python 3.11 installs the development dependencies
+  and runs `python -m ruff check .` with the Ruff configuration from
+  `pyproject.toml`.
 - **Tests matrix:** Ubuntu, macOS, and Windows runners across Python 3.11,
   3.12, 3.13, and 3.14. Each job installs FFmpeg and FFprobe, installs the
   package in editable mode with `.[dev]`, checks dependency consistency with
@@ -720,7 +821,7 @@ CLI requirements:
 ### `mediaforge info`
 
 ```bash
-mediaforge info URL [--socket-timeout SECONDS]
+mediaforge info URL [--socket-timeout SECONDS] [--proxy URL]
 ```
 
 `info` delegates to `mediaforge.extraction.extract_media` and displays the
@@ -734,6 +835,10 @@ Options:
 
 - `--socket-timeout SECONDS` — positive finite network timeout in seconds.
   Defaults to `30.0`.
+- `--proxy URL` — explicit HTTP or SOCKS proxy URL. By default connections
+  are direct and proxy environment variables are ignored. An explicit proxy
+  is trusted infrastructure; target hostnames are pre-validated but
+  proxy-side DNS/connection is outside direct socket pinning.
 
 Examples:
 
@@ -774,6 +879,10 @@ Options:
   `.f<format_id>` stream tokens.
 - `--socket-timeout SECONDS` — positive finite network timeout in seconds for
   extraction and downloading. Defaults to `30.0`.
+- `--proxy URL` — explicit HTTP or SOCKS proxy URL. By default connections
+  are direct and proxy environment variables are ignored. An explicit proxy
+  is trusted infrastructure; target hostnames are pre-validated but
+  proxy-side DNS/connection is outside direct socket pinning.
 - `--container CONTAINER` — processed output container, `mp4` or `mkv`.
   Supplying it runs processing even for a single downloaded file; the same
   container is validated without FFmpeg, and a different container is
@@ -1143,11 +1252,24 @@ transcoding:
   FFmpeg, and FFmpeg failure prevents publication.
 - Existing files are never overwritten. Processed output names are sanitized
   and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
-- Temporary output lives inside the destination directory as
+- Temporary output lives inside an operation-private workspace under a trusted
+  private temporary root outside the destination directory as
   `.mediaforge-*.{mp4|mkv}` and is published only after FFprobe verifies its
-  actual container and expected stream layout. Failed, invalid, timed-out, or
-  interrupted operations clean up their temporary artifacts and preserve
-  original sources.
+  actual container and expected stream layout. Because the private root and
+  workspace are not entries in the public output directory, an attacker with
+  write access to that directory cannot rename or replace the workspace to
+  redirect FFmpeg's output; symlinks or replacement directories planted in the
+  public output directory do not affect the FFmpeg output path. Same-filesystem
+  publication remains an atomic `os.replace`; cross-filesystem publication
+  stages a verified copy in the destination directory and publishes it
+  atomically. On POSIX, published outputs receive normal permissions derived
+  from the current umask; temporary workspace and media stay `0700`/`0600`
+  until publication. Failed, invalid, timed-out, or interrupted operations
+  clean up only their own temporary artifacts and preserve original sources.
+  Protection from other users depends on the operating system's private
+  temporary directory semantics (POSIX ownership/permission/sticky checks or
+  Windows per-user temporary ACLs); processes running as the same user and
+  elevated/root principals are outside the boundary.
 
 ## FFmpeg and FFprobe requirements
 
@@ -1238,6 +1360,29 @@ no duration, processing continues and progress is shown without a percentage.
 - **Authentication required** — MediaForge does not bypass logins or DRM.
 - **Interrupted download** — re-run the command; resumable downloads are used
   where the source supports them.
+- **Restricted network destination** — MediaForge only accesses public HTTP(S)
+  destinations. URLs using loopback, private, link-local, unique-local,
+  unspecified, reserved, multicast, special-use, or IPv4-mapped/6to4/Teredo/
+  NAT64 restricted addresses, `localhost`/internal hostnames, or encoded host
+  representations are rejected, as are hostnames or redirects that resolve to
+  non-public addresses. Use a public URL, or pass an explicit trusted proxy
+  with `proxy=`/`--proxy` when direct access is not possible; explicit proxy
+  mode still validates target hostnames but cannot pin proxy-side DNS.
+- **Blocked download protocol** — downloads that would require an unverified
+  external-process downloader (RTMP/RTMPE, live HLS, WebSocket fragments, or
+  HLS fallback to FFmpeg) are rejected before an external process is spawned.
+  Use a native HTTP/HLS/DASH format instead.
+- **Redacted credentials in errors or output** — sensitive URL userinfo,
+  sensitive query/fragment parameters, explicit proxy credentials, and
+  standalone credential assignments are replaced with `***` in exceptions,
+  FFmpeg/FFprobe diagnostics, progress events, and CLI output while hosts,
+  paths, error categories, and non-sensitive parameters remain visible.
+  Redaction applies to URLs and assignments in diagnostic text, not to
+  arbitrary secret-looking words without URL or credential context. Raw
+  yt-dlp `progress_hook` payloads, FFprobe JSON stdout, functional
+  filesystem paths, and the private `MediaMetadata._raw_source_url` field
+  remain unredacted for compatibility; avoid logging them directly if they
+  may contain secrets.
 - **Permission or disk space errors** — ensure the output directory is writable
   and has enough free space for the estimated media size.
 
@@ -1249,18 +1394,36 @@ MediaForge/
 │   └── workflows/
 │       └── ci.yml
 ├── .gitignore
+├── B1_CLI_ENCODING_FIX_REPORT.md
+├── B2_OUTPUT_PERMISSION_FIX_REPORT.md
+├── B3_B6_EDGE_CASES_FIX_REPORT.md
 ├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── D1_CONCURRENCY_FIX_REPORT.md
+├── D2_SUBPROCESS_STDERR_HARDENING_REPORT.md
+├── LICENSE
 ├── MANIFEST.in
 ├── README.md
+├── S1_FFMPEG_TEMP_OUTPUT_SECURITY_REPORT.md
+├── S2_SECURITY_AUDIT_HARDENING_REPORT.md
+├── S2_SSRF_PROTECTION_REPORT.md
+├── S3_CREDENTIAL_REDACTION_REPORT.md
+├── SECURITY.md
 ├── pyproject.toml
 ├── requirements.txt
 ├── src/
 │   └── mediaforge/
 │       ├── __init__.py
 │       ├── __main__.py
+│       ├── _diagnostics.py
+│       ├── _fsutil.py
+│       ├── _network.py
+│       ├── _redact.py
+│       ├── _subprocess.py
 │       ├── cli/
 │       │   ├── __init__.py
 │       │   ├── _common.py
+│       │   ├── _output.py
 │       │   ├── _progress.py
 │       │   ├── download.py
 │       │   ├── info.py
@@ -1275,10 +1438,14 @@ MediaForge/
 │       └── validation.py
 └── tests/
     ├── __init__.py
+    ├── _integration_helpers.py
     ├── test_cli.py
+    ├── test_cli_encoding.py
     ├── test_cli_integration.py
     ├── test_cli_progress.py
+    ├── test_credential_redaction.py
     ├── test_downloader.py
+    ├── test_edge_case_hardening.py
     ├── test_end_to_end.py
     ├── test_errors.py
     ├── test_extraction.py
@@ -1292,6 +1459,9 @@ MediaForge/
     ├── test_progress.py
     ├── test_progress_integration.py
     ├── test_real_progress_integration.py
+    ├── test_ssrf.py
+    ├── test_ssrf_audit.py
+    ├── test_subprocess_stderr.py
     ├── test_terminal_progress.py
     ├── test_validation.py
     └── test_validation_metadata.py
@@ -1368,27 +1538,30 @@ Known verification limits:
   dependencies into clean virtual environments, so they require network access
   to the package index and the `.[dev,release]` tooling. They are skipped in
   the routine offline suite unless `MEDIAFORGE_PACKAGING_TESTS=1` is set.
-- The project has no selected license yet; package metadata therefore does not
-  declare one. This is a release prerequisite, not a completed legal decision.
 
 ## Release preparation
 
-MediaForge is prepared for a versioned release but has not been published.
-Complete these manual steps before publishing a tag, GitHub Release, or package
-to PyPI:
+MediaForge v1.0.0 is the first stable release and is published as a GitHub
+Release with GitHub's automatically generated source archives. MediaForge is
+not published to PyPI or any other package registry.
 
-1. Select and add a project license, update the License section and package
-   metadata as required, and confirm the repository's license visibility.
+Release checklist:
+
+1. Confirm the MIT License and its package metadata are included in the
+   release distributions, and verify the repository's license visibility.
 2. Update the single-source version in `src/mediaforge/__init__.py` (the build
-   backend reads it dynamically) and finalize the corresponding
-   `CHANGELOG.md` section. Keep `requirements.txt` in sync with the runtime
-   dependencies in `pyproject.toml`.
-3. Run the full deterministic test suite, the opt-in live-network tests if
-   network verification is desired, and the packaging installation tests:
+   backend reads it dynamically), finalize the corresponding `CHANGELOG.md`
+   entry, and keep `requirements.txt` in sync with the runtime dependencies in
+   `pyproject.toml`.
+3. Run the full deterministic test suite, the packaging installation tests,
+   Ruff, compile checks, and dependency checks:
    ```bash
    pytest -q
-   MEDIAFORGE_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
    MEDIAFORGE_PACKAGING_TESTS=1 pytest -q tests/test_packaging.py
+   MEDIAFORGE_NETWORK_TESTS=1 pytest -q tests/test_network_optional.py
+   python -m ruff check .
+   python -m compileall -q src tests
+   python -m pip check
    ```
 4. Build distributions and validate metadata:
    ```bash
@@ -1401,24 +1574,24 @@ to PyPI:
    confirm no local environments, caches, media, secrets, or build artifacts
    are staged for release.
 6. Confirm the GitHub Actions run for the release commit is green on every
-   matrix job and the build job. Only after approval and that green run,
-   create a version tag, publish a GitHub Release, and upload distributions
-   to the intended package registry. No tag, release, or PyPI publication is
-   created by the current repository or CI workflow.
+   matrix job and the build job.
+7. Only after local checks and that green run, create an annotated `v1.0.0` tag
+   on the exact verified commit and publish the GitHub Release. No PyPI upload
+   is performed.
 
-Unresolved release prerequisites:
-
-- Project license selection and any legal/author metadata decisions.
-- Final decision on the first public version and whether `Development Status`
-  should remain `Pre-Alpha`.
-- Optional live-network verification against the intended release environment
-  if external-service behavior differs from the public sample used in tests.
+The v1.0.0 release uses the stable
+`Development Status :: 5 - Production/Stable` classifier. Routine CI does not
+publish packages, create tags, or create GitHub Releases.
 
 ## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and pull-request
+guidance and [SECURITY.md](SECURITY.md) for security reporting expectations.
 
 ```bash
 source .venv/bin/activate
 python -m pip install -e ".[dev]"
+python -m ruff check .
 pytest
 ```
 
@@ -1461,7 +1634,5 @@ tooling is available.
 
 ## License
 
-No license has been selected yet. Until a license is added to this repository,
-all rights are reserved by the author. Package metadata intentionally does not
-declare a license; selecting and adding one is an unresolved release
-prerequisite before any public release.
+MediaForge is licensed under the [MIT License](LICENSE). See [LICENSE](LICENSE)
+for the full license text.

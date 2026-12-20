@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import subprocess
+import tempfile
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -684,6 +685,8 @@ class TestInspectMediaExecution:
                 str(FAKE_FFPROBE),
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file,crypto,data",
                 "-print_format",
                 "json",
                 "-show_format",
@@ -692,16 +695,15 @@ class TestInspectMediaExecution:
                 str(path),
             ]
         ]
-        assert mock_ffprobe.options == [
-            {
-                "capture_output": True,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "timeout": 2.5,
-                "check": False,
-            }
-        ]
+        assert len(mock_ffprobe.options) == 1
+        options = mock_ffprobe.options[0]
+        assert options["stdout"] is not None
+        assert options["stderr"] is not None
+        assert options["text"] is True
+        assert options["encoding"] == "utf-8"
+        assert options["errors"] == "replace"
+        assert options["timeout"] == 2.5
+        assert options["check"] is False
 
     def test_forwards_custom_executable(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
@@ -1081,7 +1083,7 @@ class TestValidateMedia:
     def test_public_models_are_frozen_slots_dataclasses(self) -> None:
         stream = MediaStream(index=0, codec_type="video")
         inspection = MediaInspection(
-            path=Path("/tmp/movie.mp4"),
+            path=Path.cwd() / "movie.mp4",
             format_name="mp4",
             format_long_name=None,
             container="mp4",
@@ -1441,7 +1443,13 @@ class TestDownloaderValidationIntegration:
             downloader_probe.calls, expected_calls, result.paths
         ):
             container, expect_video, expect_audio, technical = expected
-            assert call["path"] == output_path
+            validation_path = call["path"]
+            assert validation_path.name == output_path.name
+            assert validation_path.parent.parent.parent == output_dir.resolve()
+            assert validation_path.parent.name.startswith("format-")
+            assert validation_path.parent.parent.name.startswith(
+                ".mediaforge-download-"
+            )
             assert call["existed"] is True
             expected_kwargs = {
                 "expected_container": container,
@@ -1671,7 +1679,11 @@ class TestFFmpegValidationIntegration:
         assert observed_exists == [True]
         assert len(workflow.validate_calls) == 1
         validated_path, kwargs = workflow.validate_calls[0]
-        assert validated_path.parent == output_dir.resolve()
+        workspace = validated_path.parent
+        root = workspace.parent
+        assert root.parent == Path(tempfile.gettempdir()).resolve()
+        assert root.name.startswith(".mediaforge-")
+        assert workspace.name.startswith(".mediaforge-")
         assert validated_path.name.startswith(".mediaforge-")
         assert validated_path.suffix == f".{expected_container}"
         assert validated_path != processed.path

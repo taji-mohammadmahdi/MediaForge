@@ -6,7 +6,7 @@ MediaForge is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: v1.0.0 stable release.**
+> **Project status: stable v1.0.0 released on GitHub; v1.0.1 prepared for PyPI as `mediaforge-cli`.**
 > MediaForge is a portfolio-quality cross-platform Python CLI media
 > downloader. The repository contains an installable package and implemented
 > core areas: domain error management, cross-platform filename handling,
@@ -25,9 +25,13 @@ integrity validation — all from the terminal.
 > provide dynamic single-source version metadata, a `mediaforge` console
 > entry point, runtime and optional dependency declarations, source and wheel
 > distribution builds, clean-environment installation tests, cross-platform
-> CI configuration, and release preparation documentation. Releases are
-> published through GitHub Releases; no PyPI or other package-registry
-> distribution is provided. MediaForge is licensed under the MIT License.
+> CI configuration, and release preparation documentation. The published
+> GitHub Release is v1.0.0. The repository is prepared for PyPI distribution
+> under the distribution name `mediaforge-cli` (version 1.0.1) while keeping
+> the Python import package and console command `mediaforge`. Publishing is
+> performed by the separate Trusted Publishing workflow; this repository
+> preparation itself uploads nothing to PyPI or TestPyPI. MediaForge is
+> licensed under the MIT License.
 >
 > The deterministic test suite verifies complete CLI and library lifecycles
 > with real local FFmpeg/FFprobe media and a deterministic fake yt-dlp
@@ -619,24 +623,55 @@ ffprobe -version
 
 ## Installation
 
-MediaForge is distributed through
-[GitHub Releases](https://github.com/taji-mohammadmahdi/MediaForge/releases)
-and is not published to PyPI. Install it from a built wheel or source
-distribution, or install a local checkout in editable mode.
+MediaForge v1.0.0 is distributed through
+[GitHub Releases](https://github.com/taji-mohammadmahdi/MediaForge/releases).
+The repository is prepared for PyPI distribution under the distribution name
+`mediaforge-cli` (version 1.0.1); publishing is performed by the Trusted
+Publishing workflow described below, while this repository preparation itself
+does not upload packages to PyPI or TestPyPI. Install a published PyPI release
+with `python -m pip install mediaforge-cli`, or install from a built wheel,
+source distribution, GitHub Release source archive, or local checkout.
 
-### Install from a built distribution
+The names are intentionally distinct:
 
-Build the distributions from a checkout (see
-[Building distributions](#building-distributions)), then install the wheel or
-source distribution into a clean virtual environment:
+| Name | Value |
+| --- | --- |
+| PyPI distribution name | `mediaforge-cli` |
+| Python import package | `mediaforge` |
+| Console command | `mediaforge` |
+
+Installing `mediaforge-cli` provides `import mediaforge` and the `mediaforge`
+command; the distribution name does not change the import package or CLI name.
+Do not use `pip install mediaforge`, which refers to an unrelated PyPI project.
+
+### Install from PyPI
+
+Once version 1.0.1 is published to PyPI through Trusted Publishing, install
+the distribution `mediaforge-cli` in a clean virtual environment:
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge-1.0.0-py3-none-any.whl
+python -m pip install mediaforge-cli
+```
+
+Publication is performed by the separate Trusted Publishing workflow; this
+repository preparation itself does not upload packages to PyPI.
+
+### Install from a built distribution
+
+Build the distributions from a checkout (see
+[Building distributions](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#building-distributions)),
+then install the wheel or source distribution into a clean virtual environment:
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install ./dist/mediaforge_cli-1.0.1-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge-1.0.0.tar.gz
+# python -m pip install ./dist/mediaforge_cli-1.0.1.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -662,7 +697,37 @@ python -m pip check
 
 `python -m pip check` should print `No broken requirements found.` The
 installed `mediaforge` command must resolve to the virtual environment's
-console script; `python -m mediaforge` provides the same interface.
+console script; `python -m mediaforge` provides the same interface. The
+installed distribution metadata name is `mediaforge-cli`, while the import
+package and console command remain `mediaforge`.
+
+### Uninstall
+
+Remove MediaForge and its console script from the active virtual environment:
+
+```bash
+python -m pip uninstall mediaforge-cli
+```
+
+### Reporting installation problems
+
+Open a concise issue on the
+[MediaForge issue tracker](https://github.com/taji-mohammadmahdi/MediaForge/issues)
+and include:
+
+- the MediaForge version from `mediaforge --version` and how it was installed
+  (PyPI `mediaforge-cli`, GitHub Release source archive, built wheel or source
+  distribution, or a local checkout);
+- operating system, Python version, pip version, and FFmpeg/FFprobe versions
+  (or the missing-tool error);
+- the exact install or run command and the relevant error output;
+- the `python -m pip check` result and whether the problem reproduces in a
+  fresh virtual environment.
+
+Remove credentials, tokens, private URLs, or other sensitive values from logs.
+For suspected security vulnerabilities, follow
+[SECURITY.md](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/SECURITY.md)
+instead of posting sensitive details in a public issue.
 
 ### Development installation
 
@@ -723,8 +788,8 @@ mediaforge process remux .\recording.mkv --container mp4 `
 > Local verification was performed on macOS. CI installs FFmpeg/FFprobe and
 > runs the full test suite on Linux, macOS, and Windows plus distribution
 > build/install checks on Ubuntu; see
-> [Continuous integration](#continuous-integration) and
-> [Supported platforms and Python versions](#supported-platforms-and-python-versions).
+> [Continuous integration](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#continuous-integration) and
+> [Supported platforms and Python versions](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#supported-platforms-and-python-versions).
 
 ## Building distributions
 
@@ -739,11 +804,15 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge-1.0.0-py3-none-any.whl` — the pure-Python wheel containing
-  the `mediaforge` package and console entry point, excluding tests, caches,
-  virtual environments, and local media.
-- `dist/mediaforge-1.0.0.tar.gz` — the source distribution containing the
+- `dist/mediaforge_cli-1.0.1-py3-none-any.whl` — the pure-Python wheel
+  containing the `mediaforge` import package and console entry point,
+  excluding tests, caches, virtual environments, and local media.
+- `dist/mediaforge_cli-1.0.1.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
+
+The distribution metadata name is `mediaforge-cli`; archive filenames use the
+normalized `mediaforge_cli` form. The import package and console command
+remain `mediaforge`.
 
 With a fixed `SOURCE_DATE_EPOCH`, the wheel contents are reproducible in the
 tested environment. Build and distribution artifacts live under `dist/` and
@@ -770,7 +839,8 @@ and exercises installed `info`, `download`, `process merge`, and
 
 ## Continuous integration
 
-The GitHub Actions workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+The GitHub Actions workflow is
+[`.github/workflows/ci.yml`](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/.github/workflows/ci.yml):
 
 - **Lint job:** Ubuntu with Python 3.11 installs the development dependencies
   and runs `python -m ruff check .` with the Ruff configuration from
@@ -791,7 +861,10 @@ The GitHub Actions workflow is [`.github/workflows/ci.yml`](.github/workflows/ci
   CI does not depend on third-party websites.
 
 Routine CI does not publish packages, create tags, or create GitHub Releases.
-See [Release preparation](#release-preparation) for the manual release steps.
+PyPI publication is performed by a separate tag-triggered workflow described
+under [Publishing to PyPI](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#publishing-to-pypi).
+See [Release preparation](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#release-preparation)
+for the manual release steps.
 
 ## Usage
 
@@ -1312,6 +1385,15 @@ no duration, processing continues and progress is shown without a percentage.
   (`source .venv/bin/activate`) or reinstall with `pip install -e ".[dev]"`.
   `python -m mediaforge` provides the same CLI when the console script is not
   on `PATH`.
+- **`pip install mediaforge` installs the wrong project** — MediaForge's
+  PyPI distribution name is `mediaforge-cli`; the import package and console
+  command remain `mediaforge`. Use `python -m pip install mediaforge-cli`
+  once the PyPI release is available.
+- **`mediaforge-cli` cannot be found on PyPI** — confirm the release has been
+  published through the Trusted Publishing workflow and that you are using the
+  distribution name `mediaforge-cli` (not `mediaforge`). Until the package is
+  available on PyPI, install from a GitHub Release source archive, a built
+  wheel or source distribution, or a local checkout.
 - **CLI exits with code 2** — the command line was invalid or incomplete.
   `argparse` prints usage and the error to standard error; run
   `mediaforge COMMAND --help` (or `mediaforge process OPERATION --help`) to
@@ -1392,7 +1474,8 @@ no duration, processing continues and progress is shown without a percentage.
 MediaForge/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       └── publish.yml
 ├── .gitignore
 ├── B1_CLI_ENCODING_FIX_REPORT.md
 ├── B2_OUTPUT_PERMISSION_FIX_REPORT.md
@@ -1539,11 +1622,93 @@ Known verification limits:
   to the package index and the `.[dev,release]` tooling. They are skipped in
   the routine offline suite unless `MEDIAFORGE_PACKAGING_TESTS=1` is set.
 
+## Publishing to PyPI
+
+MediaForge is prepared for distribution on PyPI under the distribution name
+`mediaforge-cli`. Version 1.0.1 is the prepared first PyPI release; publishing
+is performed by the tag-triggered Trusted Publishing workflow below, not by
+this repository preparation itself. The existing `v1.0.0` tag and GitHub
+Release remain unchanged and must not be reused for the renamed PyPI
+distribution.
+
+### Trusted Publishing workflow
+
+[`.github/workflows/publish.yml`](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/.github/workflows/publish.yml)
+contains two jobs and runs only when a version tag matching `v*` is pushed:
+
+- **Build job:** runs with read-only `contents: read` permissions, verifies
+  that the tag is a `vMAJOR.MINOR.PATCH` tag whose version matches
+  `src/mediaforge/__init__.py`, that the distribution is `mediaforge-cli`, and
+  that `v1.0.0` is rejected; builds the wheel and source distribution;
+  validates metadata and the rendered README with
+  `python -m twine check dist/*` using the PyPI Markdown renderer; inspects
+  archive contents and metadata; installs the wheel into a clean virtual
+  environment and verifies `pip check`, `import mediaforge`, and
+  `mediaforge --version`; then uploads the two distributions as a workflow
+  artifact.
+- **Publish job:** depends on the build job, runs in the GitHub Environment
+  `pypi` with required approval, receives only `id-token: write`, downloads
+  the verified artifact, re-verifies the exact `mediaforge_cli-*` filenames,
+  and publishes with `pypa/gh-action-pypi-publish@release/v1`. It uses GitHub
+  Actions OIDC Trusted Publishing and no long-lived PyPI API token or
+  repository secret.
+
+The workflow uses `pypa/gh-action-pypi-publish@release/v1` with PyPI's
+default attestation generation and `print-hash: true`. It never publishes on
+branch pushes or pull requests, and the `v1.0.0` guard prevents the existing
+GitHub Release tag from being published under the new distribution name.
+
+### PyPI Trusted Publisher configuration
+
+Before the first publication (while `mediaforge-cli` does not yet exist on
+PyPI), the repository owner must create a **pending Trusted Publisher** on
+PyPI (this external manual step has not been performed in this repository):
+
+1. Sign in to PyPI (with 2FA enabled) and open the account publishing page:
+   [https://pypi.org/manage/account/publishing/](https://pypi.org/manage/account/publishing/).
+2. Under **Add a new pending publisher**, choose **GitHub Actions** and enter:
+
+   | Field | Value |
+   | --- | --- |
+   | PyPI Project Name | `mediaforge-cli` |
+   | Owner | `taji-mohammadmahdi` |
+   | Repository name | `MediaForge` |
+   | Workflow name | `publish.yml` |
+   | Environment name | `pypi` |
+
+3. Save the pending publisher. PyPI converts it into a normal publisher after
+   the first successful publication.
+4. Do not add a TestPyPI publisher unless TestPyPI publication is separately
+   desired; the workflow currently targets production PyPI only.
+
+The PyPI pending publisher is the only externally pending setup step. The
+workflow file is committed to the repository, and the GitHub Environment
+`pypi` is configured with a required reviewer for manual deployment approval
+and a tag deployment policy restricted to `v*` tags. Verify or change that
+environment in the repository's **Settings → Environments → pypi** page.
+
+### Publication procedure (future, explicitly authorized)
+
+1. Confirm the `main` commit is green in the routine CI workflow.
+2. Create an annotated `v1.0.1` tag on the audited commit and push only that
+   tag (do not modify `v1.0.0`).
+3. The `publish.yml` workflow builds and verifies the distributions; approve
+   the `pypi` environment deployment when prompted.
+4. Verify the PyPI project page and run
+   `python -m pip install mediaforge-cli` in a clean virtual environment, then
+   verify `mediaforge --version` and `import mediaforge`.
+5. Confirm the existing `v1.0.0` tag and GitHub Release are unchanged.
+
+No package has been uploaded to PyPI or TestPyPI as part of this preparation.
+
 ## Release preparation
 
 MediaForge v1.0.0 is the first stable release and is published as a GitHub
-Release with GitHub's automatically generated source archives. MediaForge is
-not published to PyPI or any other package registry.
+Release with GitHub's automatically generated source archives. The current
+development tree prepares version 1.0.1 for PyPI distribution as
+`mediaforge-cli`; publishing is performed by the tag-triggered Trusted
+Publishing workflow, not by the repository preparation itself.
+See [Publishing to PyPI](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md#publishing-to-pypi).
 
 Release checklist:
 
@@ -1575,18 +1740,22 @@ Release checklist:
    are staged for release.
 6. Confirm the GitHub Actions run for the release commit is green on every
    matrix job and the build job.
-7. Only after local checks and that green run, create an annotated `v1.0.0` tag
-   on the exact verified commit and publish the GitHub Release. No PyPI upload
-   is performed.
+7. Only after local checks and that green run, create an annotated version tag
+   on the exact verified commit. For a GitHub Release, publish it manually;
+   for PyPI, push the tag to trigger `publish.yml`, approve the `pypi`
+   environment deployment, and verify the PyPI project page. Do not reuse the
+   historical `v1.0.0` tag for the renamed PyPI distribution.
 
-The v1.0.0 release uses the stable
+The v1.0.0 release and the v1.0.1 preparation use the stable
 `Development Status :: 5 - Production/Stable` classifier. Routine CI does not
 publish packages, create tags, or create GitHub Releases.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development and pull-request
-guidance and [SECURITY.md](SECURITY.md) for security reporting expectations.
+See [CONTRIBUTING.md](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/CONTRIBUTING.md)
+for development and pull-request guidance and
+[SECURITY.md](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/SECURITY.md)
+for security reporting expectations.
 
 ```bash
 source .venv/bin/activate
@@ -1622,8 +1791,9 @@ simulated Windows error-code mapping (disk full/quota and access/sharing/lock
 errors), real FFmpeg/FFprobe discovery from `PATH` and explicit paths
 (including paths with spaces and Unicode), and real local processing with
 paths containing spaces and Unicode. Packaging tests verify `pyproject.toml`,
-dependency declarations, entry-point and version consistency, `.gitignore`
-hygiene, CI workflow structure, distribution builds/contents,
+distribution versus import/CLI naming, dependency declarations, entry-point
+and version consistency, `.gitignore` hygiene, CI and Trusted Publishing
+workflow structure, README rendering-safe links, distribution builds/contents,
 clean-environment wheel/sdist installation, and installed CLI execution.
 These routine tests do not require external websites or network access;
 real-media integration tests skip cleanly when FFmpeg, FFprobe, or
@@ -1634,5 +1804,7 @@ tooling is available.
 
 ## License
 
-MediaForge is licensed under the [MIT License](LICENSE). See [LICENSE](LICENSE)
+MediaForge is licensed under the
+[MIT License](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/LICENSE).
+See [LICENSE](https://github.com/taji-mohammadmahdi/MediaForge/blob/main/LICENSE)
 for the full license text.

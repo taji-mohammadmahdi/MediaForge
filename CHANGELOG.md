@@ -4,6 +4,38 @@ All notable changes to MediaForge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.1] - 2026-12-20
+
+### Changed
+
+- Renamed the PyPI distribution metadata to `mediaforge-cli` while keeping
+  the `mediaforge` Python import package and console command unchanged, so
+  installation can use `python -m pip install mediaforge-cli` without
+  conflicting with the existing unrelated `mediaforge` PyPI project.
+- Added PyPI documentation metadata and updated the README with the intended
+  PyPI installation command, Python and FFmpeg/FFprobe requirements,
+  installation verification, uninstall guidance, installation-problem
+  reporting, and the distinction between distribution, import package, and
+  command names.
+- Added a tag-triggered Trusted Publishing workflow that builds and verifies
+  distributions in a separate job, uses the `pypi` GitHub Environment with
+  required manual approval, publishes through GitHub Actions OIDC with
+  `pypa/gh-action-pypi-publish@release/v1`, uses no long-lived API token,
+  and rejects the historical `v1.0.0` tag.
+- Updated packaging tests for the distribution name, normalized artifact
+  names, metadata, README rendering-safe links, and Trusted Publishing
+  workflow structure.
+- Updated the package version to `1.0.1`.
+
+### Packaging and release notes
+
+- MediaForge v1.0.0 remains the first published GitHub Release; its tag and
+  release metadata are unchanged.
+- Version 1.0.1 is prepared for distribution on PyPI as `mediaforge-cli`.
+  No package has been published to PyPI or TestPyPI yet.
+- MediaForge remains licensed under the MIT License; see the License section
+  of the README.
+
 ## [1.0.0] - 2026-12-19
 
 ### Added

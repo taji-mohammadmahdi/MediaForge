@@ -15,6 +15,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,7 @@ PYPROJECT_PATH = ROOT / "pyproject.toml"
 REQUIREMENTS_PATH = ROOT / "requirements.txt"
 GITIGNORE_PATH = ROOT / ".gitignore"
 CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
+PUBLISH_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "publish.yml"
 SOURCE_DATE_EPOCH = "315532800"
 PACKAGING_TESTS_ENABLED = (
     os.environ.get("MEDIAFORGE_PACKAGING_TESTS") == "1"
@@ -90,11 +92,12 @@ import mediaforge.formats
 import mediaforge.progress
 import mediaforge.validation
 
-meta = md.metadata("mediaforge")
+meta = md.metadata("mediaforge-cli")
+assert meta["Name"] == "mediaforge-cli", meta["Name"]
 assert mediaforge.__version__ == meta["Version"], (
     mediaforge.__version__, meta["Version"]
 )
-requirements = md.requires("mediaforge") or []
+requirements = md.requires("mediaforge-cli") or []
 assert any(item.startswith("yt-dlp") for item in requirements), requirements
 assert any(item.startswith("rich") for item in requirements), requirements
 entry_points = [
@@ -151,9 +154,11 @@ class TestPackagingConfiguration:
         data = load_pyproject()
         project = data["project"]
         assert isinstance(project, dict)
-        assert project["name"] == "mediaforge"
+        assert project["name"] == "mediaforge-cli"
         assert project["requires-python"] == ">=3.11"
         assert project["readme"] == "README.md"
+        assert project["license"] == "MIT"
+        assert project["license-files"] == ["LICENSE"]
         assert project["dynamic"] == ["version"]
         assert "version" not in project
         assert project["scripts"] == {"mediaforge": "mediaforge.cli:main"}
@@ -168,8 +173,22 @@ class TestPackagingConfiguration:
         assert "build>=1.0.0" in optional["release"]
         assert "twine>=5.0.0" in optional["release"]
         urls = project["urls"]
+        assert urls["Homepage"] == (
+            "https://github.com/taji-mohammadmahdi/MediaForge"
+        )
+        assert urls["Documentation"] == (
+            "https://github.com/taji-mohammadmahdi/MediaForge"
+            "/blob/main/README.md"
+        )
         assert urls["Repository"] == (
             "https://github.com/taji-mohammadmahdi/MediaForge"
+        )
+        assert urls["Issues"] == (
+            "https://github.com/taji-mohammadmahdi/MediaForge/issues"
+        )
+        assert urls["Changelog"] == (
+            "https://github.com/taji-mohammadmahdi/MediaForge"
+            "/blob/main/CHANGELOG.md"
         )
         classifiers = project["classifiers"]
         for version in ("3.11", "3.12", "3.13", "3.14"):
@@ -190,15 +209,29 @@ class TestPackagingConfiguration:
         assert packages["where"] == ["src"]
         assert packages["include"] == ["mediaforge*"]
 
+    def test_distribution_name_keeps_import_package_and_console_command(
+        self,
+    ) -> None:
+        data = load_pyproject()
+        project = data["project"]
+        assert project["name"] == "mediaforge-cli"
+        assert project["scripts"] == {"mediaforge": "mediaforge.cli:main"}
+        packages = data["tool"]["setuptools"]["packages"]["find"]
+        assert packages == {"where": ["src"], "include": ["mediaforge*"]}
+        assert mediaforge.__name__ == "mediaforge"
+        assert main.__module__ == "mediaforge.cli"
+
     def test_version_is_single_source_and_cli_reports_it(
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         assert mediaforge.__version__
         assert (
-            importlib.metadata.version("mediaforge")
+            importlib.metadata.version("mediaforge-cli")
             == mediaforge.__version__
         )
+        metadata = importlib.metadata.metadata("mediaforge-cli")
+        assert metadata["Name"] == "mediaforge-cli"
         with pytest.raises(SystemExit) as excinfo:
             main(["--version"])
         assert excinfo.value.code == 0
@@ -288,6 +321,7 @@ class TestPackagingConfiguration:
         ):
             assert required_project_path not in lines
         assert CI_WORKFLOW_PATH.is_file()
+        assert PUBLISH_WORKFLOW_PATH.is_file()
 
     @pytest.mark.skipif(
         not (ROOT / ".git").exists() or shutil.which("git") is None,
@@ -349,27 +383,105 @@ class TestPackagingConfiguration:
             assert required in text, required
         assert "continue-on-error: true" not in text
 
+    def test_publish_workflow_uses_tag_triggered_trusted_publishing(
+        self,
+    ) -> None:
+        text = PUBLISH_WORKFLOW_PATH.read_text(encoding="utf-8")
+        assert "\t" not in text
+        for required in (
+            "name: Publish to PyPI",
+            "  push:",
+            "    tags:",
+            '- "v*"',
+            "permissions:",
+            "  contents: read",
+            "concurrency:",
+            "cancel-in-progress: false",
+            "environment:",
+            "      name: pypi",
+            "      url: https://pypi.org/p/mediaforge-cli",
+            "      id-token: write",
+            "needs: build",
+            "actions/checkout@v7",
+            "actions/setup-python@v7",
+            "actions/upload-artifact@v7",
+            "actions/download-artifact@v7",
+            "persist-credentials: false",
+            "readme-renderer[md]",
+            "python -m build",
+            "python -m twine check dist/*",
+            "pypa/gh-action-pypi-publish@release/v1",
+            "packages-dir: dist/",
+            "print-hash: true",
+            "mediaforge-cli",
+            "mediaforge_cli-",
+            "mediaforge = mediaforge.cli:main",
+            'version == "1.0.0"',
+            "Refusing to publish v1.0.0",
+            "RELEASE_TAG",
+            "startsWith(github.ref, 'refs/tags/v')",
+        ):
+            assert required in text, required
+        for forbidden in (
+            "pull_request:",
+            "workflow_dispatch:",
+            "branches:",
+            "password:",
+            "secrets.",
+            "PYPI_API_TOKEN",
+            "continue-on-error: true",
+            "twine upload",
+            "skip-existing",
+            "repository-url:",
+        ):
+            assert forbidden not in text, forbidden
+        assert text.count("id-token: write") == 1
+        assert text.count("environment:") == 1
+        assert text.count("pypa/gh-action-pypi-publish@release/v1") == 1
+        assert text.index("id-token: write") > text.index("  publish:")
+        assert text.index("pypa/gh-action-pypi-publish@release/v1") > (
+            text.index("  publish:")
+        )
+
     def test_readme_documents_packaging_ci_and_release_preparation(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for required in (
             "Supported platforms and Python versions",
             "Installation",
+            "Install from PyPI",
             "Building distributions",
             "Continuous integration",
+            "Publishing to PyPI",
             "Release preparation",
+            "Trusted Publisher",
+            "mediaforge-cli",
+            "python -m pip install mediaforge-cli",
+            "python -m pip uninstall mediaforge-cli",
+            "ffmpeg -version",
+            "ffprobe -version",
             "python -m build",
             "python -m twine check dist/*",
             "python -m ruff check .",
             "MEDIAFORGE_PACKAGING_TESTS=1",
             "MEDIAFORGE_NETWORK_TESTS=1",
+            "prepared for PyPI",
+            "does not upload",
         ):
             assert required in readme, required
         assert "MIT License" in readme
-        assert "[MIT License](LICENSE)" in readme
-        assert "[LICENSE](LICENSE)" in readme
+        license_url = (
+            "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/LICENSE"
+        )
+        assert f"[MIT License]({license_url})" in readme
+        assert f"[LICENSE]({license_url})" in readme
         assert "No license has been selected" not in readme
         assert "all rights reserved" not in readme.lower()
         assert (ROOT / "LICENSE").is_file()
+        link_targets = re.findall(r"\[[^\]]*\]\(([^)]+)\)", readme)
+        assert link_targets
+        assert all(
+            target.startswith("https://") for target in link_targets
+        ), link_targets
 
 
 def packaging_integration_test(function):
@@ -824,10 +936,10 @@ class TestDistributionBuildAndInstall:
     ) -> None:
         version = mediaforge.__version__
         assert built_distributions.wheel.name == (
-            f"mediaforge-{version}-py3-none-any.whl"
+            f"mediaforge_cli-{version}-py3-none-any.whl"
         )
         assert built_distributions.sdist.name == (
-            f"mediaforge-{version}.tar.gz"
+            f"mediaforge_cli-{version}.tar.gz"
         )
         assert built_distributions.wheel.stat().st_size > 0
         assert built_distributions.sdist.stat().st_size > 0
@@ -871,18 +983,31 @@ class TestDistributionBuildAndInstall:
             assert all(not name.endswith(".pyc") for name in names)
             assert all(".egg-info" not in name for name in names)
             assert all(not name.endswith(".mp4") for name in names)
-            dist_info = f"mediaforge-{version}.dist-info"
+            dist_info = f"mediaforge_cli-{version}.dist-info"
+            assert all(
+                name.startswith(("mediaforge/", f"{dist_info}/"))
+                for name in names
+            ), names
             metadata_name = f"{dist_info}/METADATA"
             wheel_name = f"{dist_info}/WHEEL"
             entry_points_name = f"{dist_info}/entry_points.txt"
             record_name = f"{dist_info}/RECORD"
+            license_name = f"{dist_info}/licenses/LICENSE"
             assert metadata_name in names
             assert wheel_name in names
             assert entry_points_name in names
             assert record_name in names
+            assert license_name in names
             metadata = archive.read(metadata_name).decode("utf-8")
-            assert "Name: mediaforge" in metadata
+            assert "Name: mediaforge-cli" in metadata
             assert f"Version: {version}" in metadata
+            assert "License-Expression: MIT" in metadata
+            assert "License-File: LICENSE" in metadata
+            assert (
+                "Project-URL: Documentation, "
+                "https://github.com/taji-mohammadmahdi/MediaForge"
+                "/blob/main/README.md"
+            ) in metadata
             assert "Requires-Python: >=3.11" in metadata
             assert "Requires-Dist: yt-dlp>=2024.1.1" in metadata
             assert "Requires-Dist: rich>=13.7.0" in metadata
@@ -903,7 +1028,7 @@ class TestDistributionBuildAndInstall:
         built_distributions: SimpleNamespace,
     ) -> None:
         version = mediaforge.__version__
-        prefix = f"mediaforge-{version}"
+        prefix = f"mediaforge_cli-{version}"
         with tarfile.open(built_distributions.sdist) as archive:
             names = archive.getnames()
         assert f"{prefix}/pyproject.toml" in names

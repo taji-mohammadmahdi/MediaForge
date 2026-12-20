@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mediaforge"
+name = "mediaforge-cli"
 dynamic = ["version"]
 description = "A cross-platform Python CLI media downloader powered by yt-dlp, FFmpeg, and Rich."
 readme = "README.md"
@@ -48,6 +48,7 @@ mediaforge = "mediaforge.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/taji-mohammadmahdi/MediaForge"
+Documentation = "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/README.md"
 Repository = "https://github.com/taji-mohammadmahdi/MediaForge"
 Issues = "https://github.com/taji-mohammadmahdi/MediaForge/issues"
 Changelog = "https://github.com/taji-mohammadmahdi/MediaForge/blob/main/CHANGELOG.md"

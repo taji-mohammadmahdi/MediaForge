@@ -122,9 +122,7 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(extraction_module, "YoutubeDL", FakeYoutubeDL)
 
-    def configure(
-        *, result: Any = None, error: BaseException | None = None
-    ) -> type[FakeYoutubeDL]:
+    def configure(*, result: Any = None, error: BaseException | None = None) -> type[FakeYoutubeDL]:
         FakeYoutubeDL.instances = []
         FakeYoutubeDL.result = result
         FakeYoutubeDL.error = error
@@ -139,9 +137,7 @@ def make_http_error(status: int, reason: str = "Error") -> HTTPError:
 
 
 class TestSuccessfulExtraction:
-    def test_extracts_metadata_and_formats_without_download(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_extracts_metadata_and_formats_without_download(self, fake_ytdlp: Any) -> None:
         fake = fake_ytdlp(result=sample_info())
 
         result = extract_media(VALID_URL)
@@ -181,9 +177,7 @@ class TestSuccessfulExtraction:
         assert ydl.exited is True
         assert ydl.calls == [(VALID_URL, False)]
 
-    def test_uses_safe_ydl_options_and_silent_logger(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_uses_safe_ydl_options_and_silent_logger(self, fake_ytdlp: Any) -> None:
         fake = fake_ytdlp(result=sample_info())
 
         extract_media(VALID_URL)
@@ -249,18 +243,14 @@ class TestSuccessfulExtraction:
 
         assert fake.instances[0].calls == [(url, False)]
 
-    def test_extracted_formats_integrate_with_selection(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_extracted_formats_integrate_with_selection(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(result=sample_info())
 
         result = extract_media(VALID_URL)
 
         assert select_format(result.formats, "1080p").format_spec == "137+140"
         assert select_format(result.formats, "720p").format_spec == "18"
-        assert select_formats_by_id(result.formats, "137+140").format_spec == (
-            "137+140"
-        )
+        assert select_formats_by_id(result.formats, "137+140").format_spec == ("137+140")
 
     def test_accepts_entries_none_as_single_item(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(result=sample_info(entries=None))
@@ -279,9 +269,7 @@ class TestMetadataNormalization:
         assert result.metadata == MediaMetadata(source_url=VALID_URL)
         assert result.has_formats is True
 
-    def test_blank_and_invalid_text_fields_become_none(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_blank_and_invalid_text_fields_become_none(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(
             result={
                 "webpage_url": "   ",
@@ -303,9 +291,7 @@ class TestMetadataNormalization:
         assert metadata.uploader is None
         assert metadata.extractor is None
 
-    def test_falls_back_to_channel_and_extractor_key(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_falls_back_to_channel_and_extractor_key(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(
             result={
                 "uploader": "  ",
@@ -324,9 +310,7 @@ class TestMetadataNormalization:
         "duration",
         [0, -5, "not-a-number", math.inf, math.nan, True, None, {}],
     )
-    def test_invalid_duration_becomes_none(
-        self, fake_ytdlp: Any, duration: Any
-    ) -> None:
+    def test_invalid_duration_becomes_none(self, fake_ytdlp: Any, duration: Any) -> None:
         fake_ytdlp(
             result={
                 "duration": duration,
@@ -351,9 +335,7 @@ class TestMetadataNormalization:
         [0, -1, "bad", math.inf, math.nan, True, None, []],
     )
     @pytest.mark.parametrize("field", ["width", "height"])
-    def test_invalid_dimensions_become_none(
-        self, fake_ytdlp: Any, field: str, value: Any
-    ) -> None:
+    def test_invalid_dimensions_become_none(self, fake_ytdlp: Any, field: str, value: Any) -> None:
         fake_ytdlp(
             result={
                 field: value,
@@ -383,9 +365,7 @@ class TestMetadataNormalization:
         "fps",
         [0, -24, "bad", math.inf, math.nan, True, None],
     )
-    def test_invalid_fps_becomes_none(
-        self, fake_ytdlp: Any, fps: Any
-    ) -> None:
+    def test_invalid_fps_becomes_none(self, fake_ytdlp: Any, fps: Any) -> None:
         fake_ytdlp(
             result={
                 "fps": fps,
@@ -481,9 +461,7 @@ class TestURLValidation:
             "http://[::1/video",
         ],
     )
-    def test_rejects_invalid_urls_before_calling_ytdlp(
-        self, fake_ytdlp: Any, url: Any
-    ) -> None:
+    def test_rejects_invalid_urls_before_calling_ytdlp(self, fake_ytdlp: Any, url: Any) -> None:
         fake = fake_ytdlp(result=sample_info())
 
         with pytest.raises(InvalidURLError):
@@ -494,9 +472,7 @@ class TestURLValidation:
 
 class TestSocketTimeoutValidation:
     @pytest.mark.parametrize("timeout", ["5", True, False, object(), []])
-    def test_rejects_wrong_timeout_type(
-        self, fake_ytdlp: Any, timeout: Any
-    ) -> None:
+    def test_rejects_wrong_timeout_type(self, fake_ytdlp: Any, timeout: Any) -> None:
         fake = fake_ytdlp(result=sample_info())
 
         with pytest.raises(TypeError):
@@ -508,9 +484,7 @@ class TestSocketTimeoutValidation:
         "timeout",
         [0, -1, -0.5, math.nan, math.inf, -math.inf, 10**400],
     )
-    def test_rejects_invalid_timeout_value(
-        self, fake_ytdlp: Any, timeout: Any
-    ) -> None:
+    def test_rejects_invalid_timeout_value(self, fake_ytdlp: Any, timeout: Any) -> None:
         fake = fake_ytdlp(result=sample_info())
 
         with pytest.raises(ValueError):
@@ -527,29 +501,21 @@ class TestResultValidation:
             extract_media(VALID_URL)
 
     @pytest.mark.parametrize("info", [[], "text", 42])
-    def test_rejects_non_mapping_info(
-        self, fake_ytdlp: Any, info: Any
-    ) -> None:
+    def test_rejects_non_mapping_info(self, fake_ytdlp: Any, info: Any) -> None:
         fake_ytdlp(result=info)
 
         with pytest.raises(ExtractionError, match="unexpected result type"):
             extract_media(VALID_URL)
 
-    @pytest.mark.parametrize(
-        "result_type", ["playlist", "multi_video", "compat_list"]
-    )
-    def test_rejects_collection_result_types(
-        self, fake_ytdlp: Any, result_type: str
-    ) -> None:
+    @pytest.mark.parametrize("result_type", ["playlist", "multi_video", "compat_list"])
+    def test_rejects_collection_result_types(self, fake_ytdlp: Any, result_type: str) -> None:
         fake_ytdlp(result=sample_info(_type=result_type))
 
         with pytest.raises(UnsupportedURLError, match="Playlist"):
             extract_media(VALID_URL)
 
     @pytest.mark.parametrize("entries", [[], [{"id": "1"}], ()])
-    def test_rejects_results_with_entries(
-        self, fake_ytdlp: Any, entries: Any
-    ) -> None:
+    def test_rejects_results_with_entries(self, fake_ytdlp: Any, entries: Any) -> None:
         fake_ytdlp(result=sample_info(entries=entries))
 
         with pytest.raises(UnsupportedURLError):
@@ -559,9 +525,7 @@ class TestResultValidation:
         "formats",
         [None, "not-a-list", [], (), {}, {"format_id": "18"}],
     )
-    def test_rejects_missing_or_empty_formats(
-        self, fake_ytdlp: Any, formats: Any
-    ) -> None:
+    def test_rejects_missing_or_empty_formats(self, fake_ytdlp: Any, formats: Any) -> None:
         fake_ytdlp(result=sample_info(formats=formats))
 
         with pytest.raises(ExtractionError, match="no available formats"):
@@ -576,9 +540,7 @@ class TestResultValidation:
             [{"format_id": "18"}, None],
         ],
     )
-    def test_wraps_invalid_format_data(
-        self, fake_ytdlp: Any, formats: list[Any]
-    ) -> None:
+    def test_wraps_invalid_format_data(self, fake_ytdlp: Any, formats: list[Any]) -> None:
         fake_ytdlp(result=sample_info(formats=formats))
 
         with pytest.raises(ExtractionError, match="invalid format data") as exc:
@@ -587,11 +549,7 @@ class TestResultValidation:
         assert isinstance(exc.value.__cause__, InvalidFormatError)
 
     def test_accepts_tuple_of_formats(self, fake_ytdlp: Any) -> None:
-        fake_ytdlp(
-            result=sample_info(
-                formats=({"format_id": "18", "height": 720},)
-            )
-        )
+        fake_ytdlp(result=sample_info(formats=({"format_id": "18", "height": 720},)))
 
         result = extract_media(VALID_URL)
 
@@ -643,22 +601,14 @@ class TestTypedYtdlpErrors:
         assert exc.value.__cause__ is error
         assert fake.instances[0].exited is True
 
-    def test_geo_restriction_message_is_used(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_geo_restriction_message_is_used(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(error=GeoRestrictedError("not available in your country"))
 
-        with pytest.raises(
-            MediaUnavailableError, match="not available in your country"
-        ):
+        with pytest.raises(MediaUnavailableError, match="not available in your country"):
             extract_media(VALID_URL)
 
-    def test_unsupported_error_message_is_used(
-        self, fake_ytdlp: Any
-    ) -> None:
-        fake_ytdlp(
-            error=UnsupportedError("https://example.com/unsupported")
-        )
+    def test_unsupported_error_message_is_used(self, fake_ytdlp: Any) -> None:
+        fake_ytdlp(error=UnsupportedError("https://example.com/unsupported"))
 
         with pytest.raises(UnsupportedURLError, match="Unsupported URL"):
             extract_media(VALID_URL)
@@ -696,8 +646,7 @@ class TestMessageBasedClassification:
                 MediaUnavailableError,
             ),
             (
-                "ERROR: The uploader has not made this video available "
-                "in your country",
+                "ERROR: The uploader has not made this video available in your country",
                 MediaUnavailableError,
             ),
             (
@@ -735,25 +684,15 @@ class TestMessageBasedClassification:
 
         assert exc.value.__cause__ is error
 
-    def test_strips_ansi_sequences_before_classification(
-        self, fake_ytdlp: Any
-    ) -> None:
-        fake_ytdlp(
-            error=DownloadError(
-                "ERROR: \x1b[0;31mVideo unavailable\x1b[0m"
-            )
-        )
+    def test_strips_ansi_sequences_before_classification(self, fake_ytdlp: Any) -> None:
+        fake_ytdlp(error=DownloadError("ERROR: \x1b[0;31mVideo unavailable\x1b[0m"))
 
         with pytest.raises(MediaUnavailableError, match="Video unavailable"):
             extract_media(VALID_URL)
 
-    def test_ignores_url_content_when_matching_messages(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_ignores_url_content_when_matching_messages(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(
-            error=DownloadError(
-                "ERROR: Failed processing https://example.com/private-video"
-            )
+            error=DownloadError("ERROR: Failed processing https://example.com/private-video")
         )
 
         with pytest.raises(ExtractionError) as exc:
@@ -761,8 +700,7 @@ class TestMessageBasedClassification:
 
         assert type(exc.value) is ExtractionError
         assert str(exc.value) == (
-            "Media extraction failed: Failed processing "
-            "https://example.com/private-video"
+            "Media extraction failed: Failed processing https://example.com/private-video"
         )
 
     @pytest.mark.parametrize(
@@ -783,9 +721,7 @@ class TestMessageBasedClassification:
         assert type(exc.value) is ExtractionError
         assert str(exc.value).startswith("Media extraction failed:")
 
-    def test_unexpected_exception_preserves_cause(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_unexpected_exception_preserves_cause(self, fake_ytdlp: Any) -> None:
         error = RuntimeError("boom")
         fake_ytdlp(error=error)
 
@@ -796,9 +732,7 @@ class TestMessageBasedClassification:
 
 
 class TestExceptionChainsAndPropagation:
-    def test_classifies_unsupported_error_in_exc_info_chain(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_classifies_unsupported_error_in_exc_info_chain(self, fake_ytdlp: Any) -> None:
         inner = UnsupportedError("https://example.com/unsupported")
         outer = DownloadError(
             "ERROR: an error occurred",
@@ -811,9 +745,7 @@ class TestExceptionChainsAndPropagation:
 
         assert exc.value.__cause__ is outer
 
-    def test_classifies_network_error_in_cause_chain(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_classifies_network_error_in_cause_chain(self, fake_ytdlp: Any) -> None:
         inner = TimeoutError("socket timed out")
         outer = DownloadError("ERROR: wrapper failure")
         outer.__cause__ = inner
@@ -845,9 +777,7 @@ class TestExceptionChainsAndPropagation:
         with pytest.raises(ExtractionError, match="first"):
             extract_media(VALID_URL)
 
-    def test_propagates_domain_errors_without_wrapping(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_propagates_domain_errors_without_wrapping(self, fake_ytdlp: Any) -> None:
         error = MediaForgeError("already classified")
         fake_ytdlp(error=error)
 
@@ -856,17 +786,13 @@ class TestExceptionChainsAndPropagation:
 
         assert exc.value is error
 
-    def test_does_not_catch_keyboard_interrupt(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_does_not_catch_keyboard_interrupt(self, fake_ytdlp: Any) -> None:
         fake_ytdlp(error=KeyboardInterrupt())
 
         with pytest.raises(KeyboardInterrupt):
             extract_media(VALID_URL)
 
-    def test_context_manager_exits_when_extraction_raises(
-        self, fake_ytdlp: Any
-    ) -> None:
+    def test_context_manager_exits_when_extraction_raises(self, fake_ytdlp: Any) -> None:
         fake = fake_ytdlp(error=DownloadError("ERROR: Video unavailable"))
 
         with pytest.raises(MediaUnavailableError):

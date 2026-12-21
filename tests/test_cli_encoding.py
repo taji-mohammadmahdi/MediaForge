@@ -39,9 +39,7 @@ class _TerminalTextIOWrapper(io.TextIOWrapper):
         return True
 
 
-def make_text_stream(
-    encoding: str, *, is_tty: bool = False
-) -> tuple[io.TextIOWrapper, io.BytesIO]:
+def make_text_stream(encoding: str, *, is_tty: bool = False) -> tuple[io.TextIOWrapper, io.BytesIO]:
     raw = io.BytesIO()
     wrapper_type = _TerminalTextIOWrapper if is_tty else io.TextIOWrapper
     stream = wrapper_type(
@@ -118,12 +116,8 @@ def install_text_streams(
     stdout_tty: bool = False,
     stderr_tty: bool = False,
 ) -> SimpleNamespace:
-    out_stream, out_raw = make_text_stream(
-        stdout_encoding, is_tty=stdout_tty
-    )
-    err_stream, err_raw = make_text_stream(
-        stderr_encoding, is_tty=stderr_tty
-    )
+    out_stream, out_raw = make_text_stream(stdout_encoding, is_tty=stdout_tty)
+    err_stream, err_raw = make_text_stream(stderr_encoding, is_tty=stderr_tty)
     monkeypatch.setattr(sys, "stdout", out_stream)
     monkeypatch.setattr(sys, "stderr", err_stream)
     return SimpleNamespace(
@@ -274,13 +268,9 @@ class TestStrictNonUTF8Streams:
                     )
                 )
             output_dir = Path(str(kwargs["output_dir"])).expanduser()
-            return make_download_result(
-                extraction_arg, selection_arg, output_dir
-            )
+            return make_download_result(extraction_arg, selection_arg, output_dir)
 
-        monkeypatch.setattr(
-            download_command, "download_media", fake_download
-        )
+        monkeypatch.setattr(download_command, "download_media", fake_download)
 
         assert (
             main(
@@ -324,9 +314,7 @@ class TestStrictNonUTF8Streams:
         with pytest.raises(SystemExit) as excinfo:
             main(["--help"])
         assert excinfo.value.code == 0
-        help_output = stream_text(
-            streams.out_stream, streams.out_raw
-        )
+        help_output = stream_text(streams.out_stream, streams.out_raw)
         assert "usage: mediaforge-cli" in help_output
         assert "download" in help_output
         assert stream_text(streams.err_stream, streams.err_raw) == ""
@@ -339,9 +327,7 @@ class TestStrictNonUTF8Streams:
         with pytest.raises(SystemExit) as excinfo:
             main(["--version"])
         assert excinfo.value.code == 0
-        version_output = stream_text(
-            streams.out_stream, streams.out_raw
-        )
+        version_output = stream_text(streams.out_stream, streams.out_raw)
         assert version_output in (
             f"mediaforge-cli {__version__}\n",
             f"mediaforge-cli {__version__}\r\n",
@@ -362,9 +348,7 @@ class TestStrictNonUTF8Streams:
                 ]
             )
         assert excinfo.value.code == 2
-        error_output = stream_text(
-            streams.err_stream, streams.err_raw
-        )
+        error_output = stream_text(streams.err_stream, streams.err_raw)
         assert stream_text(streams.out_stream, streams.out_raw) == ""
         assert "usage: mediaforge-cli download" in error_output
         assert "Unsupported quality" in error_output
@@ -459,9 +443,7 @@ class TestStrictNonUTF8Streams:
             check=False,
         )
 
-        assert completed.returncode == 0, completed.stderr.decode(
-            "utf-8", "replace"
-        )
+        assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["code"] == 0
         assert "Title:" in result["out"]
@@ -594,9 +576,7 @@ class TestStreamIsolation:
             check=False,
         )
 
-        assert completed.returncode == 0, completed.stderr.decode(
-            "utf-8", "replace"
-        )
+        assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
 
     def test_safe_stream_handles_stream_without_encoding_attribute(
         self,

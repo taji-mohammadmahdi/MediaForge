@@ -39,9 +39,7 @@ GITIGNORE_PATH = ROOT / ".gitignore"
 CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
 PUBLISH_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "publish.yml"
 SOURCE_DATE_EPOCH = "315532800"
-PACKAGING_TESTS_ENABLED = (
-    os.environ.get("MEDIAFORGE_CLI_PACKAGING_TESTS") == "1"
-)
+PACKAGING_TESTS_ENABLED = os.environ.get("MEDIAFORGE_CLI_PACKAGING_TESTS") == "1"
 
 EXPECTED_PACKAGE_MODULES = (
     "src/mediaforge_cli/__init__.py",
@@ -179,22 +177,14 @@ class TestPackagingConfiguration:
         assert "build>=1.0.0" in optional["release"]
         assert "twine>=5.0.0" in optional["release"]
         urls = project["urls"]
-        assert urls["Homepage"] == (
-            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
-        )
+        assert urls["Homepage"] == ("https://github.com/taji-mohammadmahdi/mediaforge-cli")
         assert urls["Documentation"] == (
-            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
-            "/blob/main/README.md"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/README.md"
         )
-        assert urls["Repository"] == (
-            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
-        )
-        assert urls["Issues"] == (
-            "https://github.com/taji-mohammadmahdi/mediaforge-cli/issues"
-        )
+        assert urls["Repository"] == ("https://github.com/taji-mohammadmahdi/mediaforge-cli")
+        assert urls["Issues"] == ("https://github.com/taji-mohammadmahdi/mediaforge-cli/issues")
         assert urls["Changelog"] == (
-            "https://github.com/taji-mohammadmahdi/mediaforge-cli"
-            "/blob/main/CHANGELOG.md"
+            "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/CHANGELOG.md"
         )
         classifiers = project["classifiers"]
         for version in ("3.11", "3.12", "3.13", "3.14"):
@@ -204,10 +194,7 @@ class TestPackagingConfiguration:
         build_system = data["build-system"]
         assert isinstance(build_system, dict)
         assert build_system["build-backend"] == "setuptools.build_meta"
-        assert any(
-            requirement.startswith("setuptools")
-            for requirement in build_system["requires"]
-        )
+        assert any(requirement.startswith("setuptools") for requirement in build_system["requires"])
         tool = data["tool"]
         dynamic = tool["setuptools"]["dynamic"]
         assert dynamic["version"] == {"attr": "mediaforge_cli.__version__"}
@@ -231,10 +218,7 @@ class TestPackagingConfiguration:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         assert mediaforge_cli.__version__ == "1.0.4"
-        assert (
-            importlib.metadata.version("mediaforge-cli")
-            == mediaforge_cli.__version__
-        )
+        assert importlib.metadata.version("mediaforge-cli") == mediaforge_cli.__version__
         metadata = importlib.metadata.metadata("mediaforge-cli")
         assert metadata["Name"] == "mediaforge-cli"
         with pytest.raises(SystemExit) as excinfo:
@@ -254,9 +238,7 @@ class TestPackagingConfiguration:
             assert (ROOT / relative).is_file(), relative
         importable: list[str] = []
         for relative in EXPECTED_PACKAGE_MODULES:
-            module_name = (
-                relative[len("src/") : -len(".py")].replace("/", ".")
-            )
+            module_name = relative[len("src/") : -len(".py")].replace("/", ".")
             if module_name.endswith(".__init__"):
                 module_name = module_name[: -len(".__init__")]
             importable.append(module_name)
@@ -278,9 +260,7 @@ class TestPackagingConfiguration:
         assert actual == set(EXPECTED_PACKAGE_MODULES)
 
     def test_no_stale_python_namespace_imports_remain(self) -> None:
-        stale_import = re.compile(
-            r"(?m)^[ \t]*(?:from|import)[ \t]+mediaforge\b"
-        )
+        stale_import = re.compile(r"(?m)^[ \t]*(?:from|import)[ \t]+mediaforge\b")
         stale_module = re.compile(r"(?<![\w./-])mediaforge\.[A-Za-z_]")
         offenders: list[str] = []
         for base in (ROOT / "src", ROOT / "tests"):
@@ -472,9 +452,7 @@ class TestPackagingConfiguration:
         assert text.count("environment:") == 1
         assert text.count("pypa/gh-action-pypi-publish@release/v1") == 1
         assert text.index("id-token: write") > text.index("  publish:")
-        assert text.index("pypa/gh-action-pypi-publish@release/v1") > (
-            text.index("  publish:")
-        )
+        assert text.index("pypa/gh-action-pypi-publish@release/v1") > (text.index("  publish:"))
 
     def test_readme_documents_canonical_identity_and_packaging(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -515,9 +493,7 @@ class TestPackagingConfiguration:
         ):
             assert required in readme, required
         assert "MIT License" in readme
-        license_url = (
-            "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/LICENSE"
-        )
+        license_url = "https://github.com/taji-mohammadmahdi/mediaforge-cli/blob/main/LICENSE"
         assert f"[MIT License]({license_url})" in readme
         assert f"[LICENSE]({license_url})" in readme
         assert "No license has been selected" not in readme
@@ -526,9 +502,7 @@ class TestPackagingConfiguration:
         assert (ROOT / "LICENSE").is_file()
         link_targets = re.findall(r"\[[^\]]*\]\(([^)]+)\)", readme)
         assert link_targets
-        assert all(
-            target.startswith("https://") for target in link_targets
-        ), link_targets
+        assert all(target.startswith("https://") for target in link_targets), link_targets
 
 
 def packaging_integration_test(function):
@@ -647,9 +621,7 @@ def create_clean_venv(path: Path) -> SimpleNamespace:
         script = path / "bin" / "mediaforge-cli"
     assert python.is_file()
     old_script = (
-        path / "Scripts" / "mediaforge.exe"
-        if os.name == "nt"
-        else path / "bin" / "mediaforge"
+        path / "Scripts" / "mediaforge.exe" if os.name == "nt" else path / "bin" / "mediaforge"
     )
     return SimpleNamespace(
         root=path,
@@ -757,8 +729,7 @@ def built_distributions(
     dist = root / "dist"
     completed = build_project(source, dist, pip_cache=pip_cache)
     assert completed.returncode == 0, (
-        f"Build failed:\nstdout:\n{completed.stdout}\n"
-        f"stderr:\n{completed.stderr}"
+        f"Build failed:\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
     )
     wheels = sorted(dist.glob("*.whl"))
     sdists = sorted(dist.glob("*.tar.gz"))
@@ -911,9 +882,7 @@ def local_media_source(
                     return
                 if start < 0 or start > end or start >= len(data):
                     self.send_response(416)
-                    self.send_header(
-                        "Content-Range", f"bytes */{len(data)}"
-                    )
+                    self.send_header("Content-Range", f"bytes */{len(data)}")
                     self.end_headers()
                     return
                 end = min(end, len(data) - 1)
@@ -938,9 +907,7 @@ def local_media_source(
         def do_HEAD(self) -> None:
             self._serve(False)
 
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), QuietProxyHandler
-    )
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietProxyHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -961,9 +928,7 @@ def installed_wheel_env(
     pip_cache: Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> SimpleNamespace:
-    environment = create_clean_venv(
-        tmp_path_factory.mktemp("mediaforge-wheel-venv")
-    )
+    environment = create_clean_venv(tmp_path_factory.mktemp("mediaforge-wheel-venv"))
     install_distribution(environment, built_distributions.wheel, pip_cache)
     return environment
 
@@ -974,9 +939,7 @@ def installed_sdist_env(
     pip_cache: Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> SimpleNamespace:
-    environment = create_clean_venv(
-        tmp_path_factory.mktemp("mediaforge-sdist-venv")
-    )
+    environment = create_clean_venv(tmp_path_factory.mktemp("mediaforge-sdist-venv"))
     install_distribution(environment, built_distributions.sdist, pip_cache)
     return environment
 
@@ -988,12 +951,8 @@ class TestDistributionBuildAndInstall:
         built_distributions: SimpleNamespace,
     ) -> None:
         version = mediaforge_cli.__version__
-        assert built_distributions.wheel.name == (
-            f"mediaforge_cli-{version}-py3-none-any.whl"
-        )
-        assert built_distributions.sdist.name == (
-            f"mediaforge_cli-{version}.tar.gz"
-        )
+        assert built_distributions.wheel.name == (f"mediaforge_cli-{version}-py3-none-any.whl")
+        assert built_distributions.sdist.name == (f"mediaforge_cli-{version}.tar.gz")
         assert built_distributions.wheel.stat().st_size > 0
         assert built_distributions.sdist.stat().st_size > 0
         if importlib.util.find_spec("twine") is None:
@@ -1021,10 +980,7 @@ class TestDistributionBuildAndInstall:
         version = mediaforge_cli.__version__
         with zipfile.ZipFile(built_distributions.wheel) as archive:
             names = archive.namelist()
-            expected_modules = {
-                relative[len("src/") :]
-                for relative in EXPECTED_PACKAGE_MODULES
-            }
+            expected_modules = {relative[len("src/") :] for relative in EXPECTED_PACKAGE_MODULES}
             assert expected_modules <= set(names)
             assert "mediaforge_cli/__init__.py" in names
             assert "mediaforge_cli/__main__.py" in names
@@ -1038,10 +994,9 @@ class TestDistributionBuildAndInstall:
             assert all(not name.endswith(".mp4") for name in names)
             assert all(not name.startswith("mediaforge/") for name in names)
             dist_info = f"mediaforge_cli-{version}.dist-info"
-            assert all(
-                name.startswith(("mediaforge_cli/", f"{dist_info}/"))
-                for name in names
-            ), names
+            assert all(name.startswith(("mediaforge_cli/", f"{dist_info}/")) for name in names), (
+                names
+            )
             metadata_name = f"{dist_info}/METADATA"
             wheel_name = f"{dist_info}/WHEEL"
             entry_points_name = f"{dist_info}/entry_points.txt"
@@ -1065,8 +1020,8 @@ class TestDistributionBuildAndInstall:
             assert "Requires-Python: >=3.11" in metadata
             assert "Requires-Dist: yt-dlp>=2026.1.31" in metadata
             assert "Requires-Dist: rich>=13.7.0" in metadata
-            assert 'Provides-Extra: dev' in metadata
-            assert 'Provides-Extra: release' in metadata
+            assert "Provides-Extra: dev" in metadata
+            assert "Provides-Extra: release" in metadata
             assert "Description-Content-Type: text/markdown" in metadata
             assert "# mediaforge-cli" in metadata
             wheel_metadata = archive.read(wheel_name).decode("utf-8")
@@ -1098,9 +1053,7 @@ class TestDistributionBuildAndInstall:
         for relative in EXPECTED_PACKAGE_MODULES:
             assert f"{prefix}/{relative}" in names
         assert f"{prefix}/src/mediaforge_cli/cli/download.py" in names
-        assert not any(
-            name.startswith(f"{prefix}/src/mediaforge/") for name in names
-        )
+        assert not any(name.startswith(f"{prefix}/src/mediaforge/") for name in names)
         assert f"{prefix}/tests/test_cli.py" in names
         assert f"{prefix}/tests/test_packaging.py" in names
         forbidden_fragments = (
@@ -1137,8 +1090,7 @@ class TestDistributionBuildAndInstall:
             pip_cache=pip_cache,
         )
         assert completed.returncode == 0, (
-            f"Build failed:\nstdout:\n{completed.stdout}\n"
-            f"stderr:\n{completed.stderr}"
+            f"Build failed:\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
         )
         wheels = list(second_dist.glob("*.whl"))
         assert len(wheels) == 1
@@ -1170,9 +1122,7 @@ class TestDistributionBuildAndInstall:
             cwd=tmp_path,
         )
         assert version_result.returncode == 0, version_result.stderr
-        assert version_result.stdout.strip() == (
-            f"mediaforge-cli {mediaforge_cli.__version__}"
-        )
+        assert version_result.stdout.strip() == (f"mediaforge-cli {mediaforge_cli.__version__}")
         module_result = run_checked(
             [
                 str(environment.python),
@@ -1183,9 +1133,7 @@ class TestDistributionBuildAndInstall:
             env=environment.env,
             cwd=tmp_path,
         )
-        assert module_result.stdout.strip() == (
-            f"mediaforge-cli {mediaforge_cli.__version__}"
-        )
+        assert module_result.stdout.strip() == (f"mediaforge-cli {mediaforge_cli.__version__}")
         help_result = run_installed_cli(
             environment,
             ["--help"],
@@ -1247,9 +1195,7 @@ class TestDistributionBuildAndInstall:
         assert "Downloaded files:" in download_result.stdout
         assert download_result.stderr == ""
         downloaded = output_dir / "Downloaded.mp4"
-        assert [path.name for path in output_dir.iterdir()] == [
-            downloaded.name
-        ]
+        assert [path.name for path in output_dir.iterdir()] == [downloaded.name]
         assert downloaded.is_file()
         assert downloaded.stat().st_size > 0
         info = inspect_installed_media(environment, downloaded, cwd=tmp_path)
@@ -1316,9 +1262,7 @@ class TestDistributionBuildAndInstall:
         assert "Remuxed:" in remux_result.stdout
         assert remux_result.stderr == ""
         remuxed = remux_dir / "Remuxed.mkv"
-        assert [path.name for path in remux_dir.iterdir()] == [
-            remuxed.name
-        ]
+        assert [path.name for path in remux_dir.iterdir()] == [remuxed.name]
         info = inspect_installed_media(environment, remuxed, cwd=tmp_path)
         assert info["container"] == "mkv"
         assert info["has_video"] is True
@@ -1351,9 +1295,7 @@ class TestDistributionBuildAndInstall:
             cwd=tmp_path,
         )
         assert version_result.returncode == 0, version_result.stderr
-        assert version_result.stdout.strip() == (
-            f"mediaforge-cli {mediaforge_cli.__version__}"
-        )
+        assert version_result.stdout.strip() == (f"mediaforge-cli {mediaforge_cli.__version__}")
         help_result = run_installed_cli(
             environment,
             ["--help"],

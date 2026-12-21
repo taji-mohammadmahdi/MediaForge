@@ -59,14 +59,9 @@ def _validate_replacement(replacement: str) -> None:
     if not replacement:
         raise ValueError("replacement must not be empty")
     for char in replacement:
-        if (
-            char in _ILLEGAL_FILENAME_CHARS
-            or ord(char) < 32
-            or ord(char) == 127
-        ):
+        if char in _ILLEGAL_FILENAME_CHARS or ord(char) < 32 or ord(char) == 127:
             raise ValueError(
-                "replacement must not contain illegal filename characters "
-                "or control characters"
+                "replacement must not contain illegal filename characters or control characters"
             )
 
 
@@ -81,9 +76,7 @@ def _sanitize_surrogates(text: str) -> str:
             if index + 1 < length:
                 low = ord(text[index + 1])
                 if 0xDC00 <= low <= 0xDFFF:
-                    combined = 0x10000 + (
-                        (code_point - 0xD800) << 10
-                    ) + (low - 0xDC00)
+                    combined = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00)
                     characters.append(chr(combined))
                     index += 2
                     continue
@@ -124,11 +117,7 @@ def _sanitize_candidate(text: str, replacement: str) -> str:
             if not previous_was_space:
                 characters.append(" ")
                 previous_was_space = True
-        elif (
-            char in _ILLEGAL_FILENAME_CHARS
-            or code_point < 32
-            or code_point == 127
-        ):
+        elif char in _ILLEGAL_FILENAME_CHARS or code_point < 32 or code_point == 127:
             characters.append(replacement)
             previous_was_space = False
         else:
@@ -196,13 +185,9 @@ def sanitize_filename(
         return result
 
     if fallback is None:
-        raise FilenameError(
-            "Filename is empty after sanitization and no fallback was provided."
-        )
+        raise FilenameError("Filename is empty after sanitization and no fallback was provided.")
 
-    fallback_result = _finalize_component(
-        fallback, replacement=replacement, max_bytes=max_bytes
-    )
+    fallback_result = _finalize_component(fallback, replacement=replacement, max_bytes=max_bytes)
     if not fallback_result:
         raise FilenameError("Fallback filename is empty after sanitization.")
     return fallback_result
@@ -361,6 +346,5 @@ def unique_path(
             return option
 
     raise FilenameError(
-        f"Could not find a unique filename for {candidate.name!r} "
-        f"after {max_attempts} attempts."
+        f"Could not find a unique filename for {candidate.name!r} after {max_attempts} attempts."
     )

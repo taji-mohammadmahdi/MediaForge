@@ -14,12 +14,8 @@ from mediaforge_cli._diagnostics import clean_message
 from mediaforge_cli.errors import DiskSpaceError, PermissionDeniedError
 from mediaforge_cli.filenames import DEFAULT_FILENAME_STEM, sanitize_filename
 
-DISK_ERRNOS = frozenset(
-    {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-)
-PERMISSION_ERRNOS = frozenset(
-    {errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
-)
+DISK_ERRNOS = frozenset({errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)})
+PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)})
 # Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED.
 DISK_WINERRORS = frozenset({39, 112, 1295})
 # Windows: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.

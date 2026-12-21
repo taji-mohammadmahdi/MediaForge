@@ -143,9 +143,7 @@ def install_real_content_youtube_dl(
         def __exit__(self, *args: object) -> bool:
             return False
 
-        def extract_info(
-            self, url: str, download: bool = True
-        ) -> dict[str, Any]:
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
             format_id = self.options["format"]
             template = self.options["outtmpl"]["default"]
             path = Path(template.replace("%%", "%"))
@@ -154,9 +152,7 @@ def install_real_content_youtube_dl(
             return {
                 "format_id": format_id,
                 "filepath": str(path),
-                "requested_downloads": [
-                    {"format_id": format_id, "filepath": str(path)}
-                ],
+                "requested_downloads": [{"format_id": format_id, "filepath": str(path)}],
             }
 
     monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)

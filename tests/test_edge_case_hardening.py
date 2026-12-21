@@ -100,9 +100,7 @@ def install_fake_downloader(
         def __exit__(self, *args: object) -> bool:
             return False
 
-        def extract_info(
-            self, url: str, download: bool = True
-        ) -> Any:
+        def extract_info(self, url: str, download: bool = True) -> Any:
             return handler(self, url, download)
 
     monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
@@ -134,9 +132,7 @@ def download_info(
         "id": "abc123",
         "format_id": format_id,
         "filepath": str(path),
-        "requested_downloads": [
-            {"format_id": format_id, "filepath": str(path)}
-        ],
+        "requested_downloads": [{"format_id": format_id, "filepath": str(path)}],
     }
 
 
@@ -231,9 +227,7 @@ class TestHugeIntegerHandling:
                 "fps": HUGE,
             }
         )
-        parsed = parse_formats(
-            [{"format_id": "x", "width": HUGE, "filesize": HUGE}]
-        )
+        parsed = parse_formats([{"format_id": "x", "width": HUGE, "filesize": HUGE}])
         direct = MediaFormat(format_id="x", width=HUGE, filesize=HUGE)
 
         assert raw.width == HUGE
@@ -243,9 +237,7 @@ class TestHugeIntegerHandling:
         assert parsed[0].filesize == HUGE
         assert direct.width == HUGE
         assert direct.estimated_size == HUGE
-        assert MediaFormat(
-            format_id="x", height=1080.0
-        ).height == 1080
+        assert MediaFormat(format_id="x", height=1080.0).height == 1080
         with pytest.raises(InvalidFormatError):
             MediaFormat(format_id="x", fps=HUGE)
 
@@ -273,9 +265,7 @@ class TestHugeIntegerHandling:
             def __exit__(self, *args: object) -> bool:
                 return False
 
-            def extract_info(
-                self, url: str, download: bool = True
-            ) -> dict[str, Any]:
+            def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
                 return info
 
         monkeypatch.setattr(extraction_module, "YoutubeDL", FakeYoutubeDL)
@@ -397,9 +387,7 @@ class TestHugeIntegerHandling:
         )
 
         with pytest.raises(DiskSpaceError, match="Insufficient disk space"):
-            download_media(
-                extraction, selection, output_dir=tmp_path / "outputs"
-            )
+            download_media(extraction, selection, output_dir=tmp_path / "outputs")
 
         assert list((tmp_path / "outputs").iterdir()) == []
 
@@ -484,9 +472,7 @@ class TestDownloaderSymlinkLoops:
             monkeypatch,
             lambda fake, url, download: download_info(
                 fake,
-                output_path_from_template(
-                    fake.options["outtmpl"]["default"]
-                ),
+                output_path_from_template(fake.options["outtmpl"]["default"]),
             ),
         )
 
@@ -509,9 +495,7 @@ class TestDownloaderSymlinkLoops:
         existing.write_bytes(b"keep me")
 
         def handler(fake: Any, url: str, download: bool) -> Any:
-            path = output_path_from_template(
-                fake.options["outtmpl"]["default"]
-            )
+            path = output_path_from_template(fake.options["outtmpl"]["default"])
             make_symlink(path, path)
             return download_info(fake, path)
 
@@ -534,18 +518,14 @@ class TestDownloaderSymlinkLoops:
         error = RuntimeError("unexpected failure")
 
         def handler(fake: Any, url: str, download: bool) -> Any:
-            path = output_path_from_template(
-                fake.options["outtmpl"]["default"]
-            )
+            path = output_path_from_template(fake.options["outtmpl"]["default"])
             path.write_bytes(b"partial")
             raise error
 
         install_fake_downloader(monkeypatch, handler)
 
         with pytest.raises(DownloadError, match="unexpected failure") as exc:
-            download_media(
-                extraction, selection, output_dir=tmp_path / "outputs"
-            )
+            download_media(extraction, selection, output_dir=tmp_path / "outputs")
 
         assert exc.value.__cause__ is error
         assert list((tmp_path / "outputs").iterdir()) == []
@@ -921,13 +901,9 @@ class TestDataclassValidation:
         with pytest.raises(TypeError):
             ValidatedMedia(inspection="bad")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
-            ValidatedMedia(
-                inspection=ValidationMediaMetadata(size_bytes=10)
-            )
+            ValidatedMedia(inspection=ValidationMediaMetadata(size_bytes=10))
         with pytest.raises(ValueError):
-            ValidatedMedia(
-                inspection=ValidationMediaMetadata(path=path)
-            )
+            ValidatedMedia(inspection=ValidationMediaMetadata(path=path))
 
     def test_progress_dataclasses_validate_field_types(self) -> None:
         with pytest.raises(ValueError):
@@ -966,9 +942,7 @@ class TestDataclassValidation:
                 status="progress",
                 total_size_bytes=True,  # type: ignore[arg-type]
             )
-        assert ProcessingProgress(
-            status="started", operation="other"
-        ).operation == "other"
+        assert ProcessingProgress(status="started", operation="other").operation == "other"
 
 
 class TestSurrogateFilenameSanitization:
@@ -994,24 +968,18 @@ class TestSurrogateFilenameSanitization:
 
         assert result == expected
         assert result.encode("utf-8").decode("utf-8") == expected
-        assert all(
-            not (0xD800 <= ord(char) <= 0xDFFF) for char in result
-        )
+        assert all(not (0xD800 <= ord(char) <= 0xDFFF) for char in result)
 
     def test_surrogate_sanitization_respects_max_bytes(self) -> None:
         result = sanitize_filename("\ud800abcdef", max_bytes=4)
 
         assert result == "\ufffda"
         assert len(result.encode("utf-8")) <= 4
-        assert all(
-            not (0xD800 <= ord(char) <= 0xDFFF) for char in result
-        )
+        assert all(not (0xD800 <= ord(char) <= 0xDFFF) for char in result)
 
     def test_replacement_and_fallback_surrogates_are_sanitized(self) -> None:
         assert sanitize_filename("a:b", replacement="\ud800") == "a\ufffdb"
-        assert sanitize_filename(
-            "a:b", replacement="\ud83d\ude00"
-        ) == "a\U0001f600b"
+        assert sanitize_filename("a:b", replacement="\ud83d\ude00") == "a\U0001f600b"
         assert sanitize_filename("", fallback="\ud800") == "\ufffd"
 
     def test_build_filename_handles_surrogate_stems(self) -> None:

@@ -139,12 +139,7 @@ def make_download_result(
     filename_stem: str | None = None,
 ) -> DownloadResult:
     directory = Path(output_dir).expanduser().resolve()
-    base = (
-        filename_stem
-        or extraction.metadata.title
-        or extraction.metadata.id
-        or "media"
-    )
+    base = filename_stem or extraction.metadata.title or extraction.metadata.id or "media"
     separate = len(selection.formats) > 1
     files: list[DownloadedFile] = []
     for fmt in selection.formats:
@@ -174,18 +169,11 @@ def make_processed_result(
     output_stem: str | None = None,
 ) -> ProcessedMedia:
     directory = (
-        Path(output_dir).expanduser().resolve()
-        if output_dir is not None
-        else download.output_dir
+        Path(output_dir).expanduser().resolve() if output_dir is not None else download.output_dir
     )
     if download.needs_merge:
         target = container or "mp4"
-        stem = (
-            output_stem
-            or download.metadata.title
-            or download.metadata.id
-            or "media"
-        )
+        stem = output_stem or download.metadata.title or download.metadata.id or "media"
         path = (directory / f"{stem}.{target}").resolve()
         return ProcessedMedia(
             path=path,
@@ -266,9 +254,7 @@ def download_api(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 @pytest.fixture
-def process_api(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> SimpleNamespace:
+def process_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     processed = ProcessedMedia(
         path=(tmp_path / "Merged.mp4").resolve(),
         container="mp4",
@@ -319,9 +305,7 @@ def test_main_returns_zero_without_arguments() -> None:
 
 
 class TestParserRegistration:
-    def test_main_without_arguments_prints_help(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_main_without_arguments_prints_help(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert main([]) == 0
         captured = capsys.readouterr()
         assert "usage: mediaforge-cli" in captured.out
@@ -330,9 +314,7 @@ class TestParserRegistration:
         assert "process" in captured.out
         assert captured.err == ""
 
-    def test_top_level_help_lists_commands(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_top_level_help_lists_commands(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit) as excinfo:
             main(["--help"])
 
@@ -366,17 +348,13 @@ class TestParserRegistration:
         assert f"usage: mediaforge-cli {argv[0]}" in captured.out
         assert captured.err == ""
 
-    def test_info_help_lists_options(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_info_help_lists_options(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):
             main(["info", "--help"])
         output = capsys.readouterr().out
         assert "--socket-timeout" in output
 
-    def test_download_help_lists_options(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_download_help_lists_options(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):
             main(["download", "--help"])
         output = capsys.readouterr().out
@@ -395,9 +373,7 @@ class TestParserRegistration:
         ):
             assert option in output
 
-    def test_process_help_lists_operations(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_process_help_lists_operations(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):
             main(["process", "--help"])
         output = capsys.readouterr().out
@@ -466,15 +442,11 @@ class TestArgumentDefaultsAndParsing:
         assert args.process_timeout is None
 
     def test_download_quality_is_normalized(self) -> None:
-        args = build_parser().parse_args(
-            ["download", VALID_URL, "--quality", "720P"]
-        )
+        args = build_parser().parse_args(["download", VALID_URL, "--quality", "720P"])
         assert args.quality == "720p"
 
     def test_download_format_spec_is_parsed(self) -> None:
-        args = build_parser().parse_args(
-            ["download", VALID_URL, "--format", "137+140"]
-        )
+        args = build_parser().parse_args(["download", VALID_URL, "--format", "137+140"])
         assert args.format_spec == "137+140"
 
     def test_download_timeouts_are_converted_to_float(self) -> None:
@@ -492,9 +464,7 @@ class TestArgumentDefaultsAndParsing:
         assert args.process_timeout == 9.0
 
     def test_download_container_is_normalized(self) -> None:
-        args = build_parser().parse_args(
-            ["download", VALID_URL, "--container", "MKV"]
-        )
+        args = build_parser().parse_args(["download", VALID_URL, "--container", "MKV"])
         assert args.container == "mkv"
 
     def test_download_boolean_flags(self) -> None:
@@ -510,9 +480,7 @@ class TestArgumentDefaultsAndParsing:
         assert args.remove_sources is True
 
     def test_merge_defaults(self) -> None:
-        args = build_parser().parse_args(
-            ["process", "merge", "video.mp4", "audio.m4a"]
-        )
+        args = build_parser().parse_args(["process", "merge", "video.mp4", "audio.m4a"])
         assert args.video == "video.mp4"
         assert args.audio == "audio.m4a"
         assert args.container is None
@@ -536,9 +504,7 @@ class TestArgumentDefaultsAndParsing:
         assert args.timeout == 7.5
 
     def test_remux_container_is_normalized(self) -> None:
-        args = build_parser().parse_args(
-            ["process", "remux", "source.mp4", "--container", ".MKV"]
-        )
+        args = build_parser().parse_args(["process", "remux", "source.mp4", "--container", ".MKV"])
         assert args.container == "mkv"
 
 
@@ -575,9 +541,7 @@ class TestUsageErrors:
         assert "usage: mediaforge-cli" in captured.err
         assert "required" in captured.err
 
-    def test_unknown_command_exits_two(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_unknown_command_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit) as excinfo:
             main(["unknown"])
 
@@ -627,9 +591,7 @@ class TestUsageErrors:
         captured = capsys.readouterr()
         assert "invalid timeout" in captured.err
 
-    def test_invalid_quality_exits_two(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_invalid_quality_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit) as excinfo:
             main(["download", VALID_URL, "--quality", "4k"])
 
@@ -699,9 +661,7 @@ class TestUsageErrors:
             main(argv)
         assert excinfo.value.code == 2
 
-    def test_remux_requires_container_before_running(
-        self, process_api: SimpleNamespace
-    ) -> None:
+    def test_remux_requires_container_before_running(self, process_api: SimpleNamespace) -> None:
         with pytest.raises(SystemExit) as excinfo:
             main(["process", "remux", "source.mp4"])
         assert excinfo.value.code == 2
@@ -735,9 +695,7 @@ class TestCommonHelpers:
             (3661.0, "1:01:01"),
         ],
     )
-    def test_format_duration(
-        self, seconds: float | None, expected: str | None
-    ) -> None:
+    def test_format_duration(self, seconds: float | None, expected: str | None) -> None:
         assert format_duration(seconds) == expected
 
     @pytest.mark.parametrize(
@@ -765,9 +723,7 @@ class TestCommonHelpers:
         ("value", "expected"),
         [("mp4", "mp4"), ("MKV", "mkv"), (".Mp4", "mp4")],
     )
-    def test_processing_container_normalizes_values(
-        self, value: str, expected: str
-    ) -> None:
+    def test_processing_container_normalizes_values(self, value: str, expected: str) -> None:
         assert processing_container(value) == expected
 
     def test_processing_container_rejects_unknown_values(self) -> None:
@@ -914,9 +870,7 @@ class TestInfoCommand:
     ) -> None:
         assert main(["info", VALID_URL]) == 0
 
-        info_extract.assert_called_once_with(
-            VALID_URL, socket_timeout=DEFAULT_SOCKET_TIMEOUT
-        )
+        info_extract.assert_called_once_with(VALID_URL, socket_timeout=DEFAULT_SOCKET_TIMEOUT)
         captured = capsys.readouterr()
         assert "Title: Example Video" in captured.out
         assert "Available formats (3)" in captured.out
@@ -1006,9 +960,7 @@ class TestDownloadCommand:
             VALID_URL, socket_timeout=DEFAULT_SOCKET_TIMEOUT
         )
         download_api.download.assert_called_once()
-        called_extraction, called_selection = (
-            download_api.download.call_args.args
-        )
+        called_extraction, called_selection = download_api.download.call_args.args
         assert called_extraction is download_api.extraction
         assert called_selection.format_spec == "137+140"
         assert called_selection.needs_merge is True
@@ -1339,9 +1291,7 @@ class TestDownloadCommand:
         download_api: SimpleNamespace,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        download_api.extract.side_effect = InvalidURLError(
-            "Invalid media URL"
-        )
+        download_api.extract.side_effect = InvalidURLError("Invalid media URL")
 
         assert main(["download", VALID_URL]) == 1
 

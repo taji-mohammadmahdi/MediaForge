@@ -238,9 +238,7 @@ def _fake_ytdl(monkeypatch: pytest.MonkeyPatch, content: bytes) -> type:
             return {
                 "format_id": format_id,
                 "filepath": str(path),
-                "requested_downloads": [
-                    {"format_id": format_id, "filepath": str(path)}
-                ],
+                "requested_downloads": [{"format_id": format_id, "filepath": str(path)}],
             }
 
     monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
@@ -267,12 +265,8 @@ def _recording_subprocess(
             option_records.append(dict(kwargs))
         return original_validation(command, **kwargs)
 
-    monkeypatch.setattr(
-        ffmpeg_module, "run_bounded_subprocess", record_ffmpeg
-    )
-    monkeypatch.setattr(
-        validation_module, "run_bounded_subprocess", record_validation
-    )
+    monkeypatch.setattr(ffmpeg_module, "run_bounded_subprocess", record_ffmpeg)
+    monkeypatch.setattr(validation_module, "run_bounded_subprocess", record_validation)
     return commands
 
 
@@ -303,9 +297,7 @@ def _assert_local_protocol_whitelist(commands: list[list[str]]) -> None:
         assert "-protocol_whitelist" in command
         index = command.index("-protocol_whitelist")
         assert command[index + 1] == "file,crypto,data"
-        assert all(
-            "http://" not in arg and "https://" not in arg for arg in command
-        )
+        assert all("http://" not in arg and "https://" not in arg for arg in command)
     assert any(
         "-c" in command
         and command.index("-c") + 1 < len(command)
@@ -463,9 +455,7 @@ class TestHlsDownloadContainerFixup:
             assert info.has_audio is True
             assert info.video_codec == "h264"
             assert info.audio_codec == "aac"
-            assert {entry.name for entry in output_dir.iterdir()} == {
-                output.name
-            }
+            assert {entry.name for entry in output_dir.iterdir()} == {output.name}
             assert any(hit == "/master.m3u8" for hit in server.hits)
             assert any(hit == "/seg.ts" for hit in server.hits)
         _assert_local_protocol_whitelist(commands)
@@ -504,9 +494,7 @@ class TestHlsDownloadContainerFixup:
             assert info.has_video is False
             assert info.has_audio is True
             assert info.audio_codec == "aac"
-            assert {entry.name for entry in output_dir.iterdir()} == {
-                output.name
-            }
+            assert {entry.name for entry in output_dir.iterdir()} == {output.name}
 
     def test_hls_fixup_uses_configured_executable_paths(
         self,
@@ -700,9 +688,7 @@ class TestHlsDownloadContainerFixup:
             kwargs["container"] = "mkv"
             return original_remux(source_path, **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(
-            ffmpeg_module, "_remux_media_impl", wrong_container
-        )
+        monkeypatch.setattr(ffmpeg_module, "_remux_media_impl", wrong_container)
         fmt = MediaFormat(
             format_id="hls-1080",
             ext="mp4",
@@ -722,9 +708,7 @@ class TestHlsDownloadContainerFixup:
         )
         output_dir = tmp_path / "downloads"
 
-        with pytest.raises(
-            OutputValidationError, match="container mismatch"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="container mismatch") as excinfo:
             download_media(
                 extraction,
                 FormatSelection(video=fmt),
@@ -751,9 +735,7 @@ class TestHlsDownloadContainerFixup:
             def should_not_run(*args: object, **kwargs: object) -> object:
                 raise AssertionError("HLS fixup should not run for non-HLS")
 
-            monkeypatch.setattr(
-                ffmpeg_module, "_remux_media_impl", should_not_run
-            )
+            monkeypatch.setattr(ffmpeg_module, "_remux_media_impl", should_not_run)
             video = extension == "mp4"
             fmt = MediaFormat(
                 format_id=f"non-hls-{extension}",
@@ -776,9 +758,7 @@ class TestHlsDownloadContainerFixup:
 
             result = download_media(
                 extraction,
-                FormatSelection(video=fmt)
-                if video
-                else FormatSelection(audio=fmt),
+                FormatSelection(video=fmt) if video else FormatSelection(audio=fmt),
                 output_dir=output_dir,
             )
 
@@ -798,9 +778,7 @@ class TestHlsDownloadContainerFixup:
             _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
             url = f"http://public.test:{port}/master.m3u8"
             extraction = extract_media(url, socket_timeout=2.0)
-            monkeypatch.setattr(
-                download_command, "extract_media", lambda *a, **k: extraction
-            )
+            monkeypatch.setattr(download_command, "extract_media", lambda *a, **k: extraction)
             output_dir = tmp_path / "downloads"
 
             assert (
@@ -887,9 +865,7 @@ Path(sys.argv[-1]).write_bytes(b"partial")
 time.sleep(30)
 """,
         )
-        monkeypatch.setattr(
-            ffmpeg_module, "find_ffmpeg", lambda executable=None: launcher
-        )
+        monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", lambda executable=None: launcher)
         fmt = MediaFormat(
             format_id="hls-1080",
             ext="mp4",

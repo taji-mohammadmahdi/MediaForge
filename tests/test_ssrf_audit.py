@@ -51,8 +51,7 @@ PAGE = (
 )
 MEDIA = b"audit media fixture bytes" * 150
 MANIFEST = (
-    b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
-    b"#EXTINF:1,\n/seg.mp4\n#EXT-X-ENDLIST\n"
+    b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n/seg.mp4\n#EXT-X-ENDLIST\n"
 )
 DRM_MANIFEST = (
     b"#EXTM3U\n#EXT-X-VERSION:5\n#EXT-X-TARGETDURATION:1\n"
@@ -84,9 +83,7 @@ class _AuditHandler(http.server.BaseHTTPRequestHandler):
     def _serve(self, *, head: bool) -> None:
         raw_path = self.path
         route_path = (
-            urlsplit(raw_path).path
-            if raw_path.startswith(("http://", "https://"))
-            else raw_path
+            urlsplit(raw_path).path if raw_path.startswith(("http://", "https://")) else raw_path
         )
         record = SimpleNamespace(
             method=self.command,
@@ -350,17 +347,13 @@ class TestSpecialRangesAndProxyValidation:
     def test_default_options_disable_ambient_proxy(self) -> None:
         extraction_options = extraction_module._build_ydl_options(None)
         assert extraction_options["proxy"] == ""
-        explicit = extraction_module._build_ydl_options(
-            None, "http://proxy.example:8080"
-        )
+        explicit = extraction_module._build_ydl_options(None, "http://proxy.example:8080")
         assert explicit["proxy"] == "http://proxy.example:8080"
         plan = SimpleNamespace(
             format=SimpleNamespace(format_id="mp4"),
             output_template="/tmp/out.%(ext)s",
         )
-        download_options = downloader_module._build_download_options(
-            plan, None, None, None
-        )
+        download_options = downloader_module._build_download_options(plan, None, None, None)
         assert download_options["proxy"] == ""
         assert download_options["external_downloader"] == {"default": "native"}
         explicit_download = downloader_module._build_download_options(
@@ -412,9 +405,7 @@ class TestProxyBoundaries:
 
             assert "Proxy Fixture Page" in (result.metadata.title or "")
             assert proxy.hits
-            assert any(
-                hit.route_path == "/page" for hit in proxy.hits
-            )
+            assert any(hit.route_path == "/page" for hit in proxy.hits)
             assert target.hits == []
 
     def test_proxy_authentication_is_forwarded(
@@ -431,10 +422,7 @@ class TestProxyBoundaries:
             )
 
             assert "Proxy Fixture Page" in (result.metadata.title or "")
-            assert any(
-                hit.proxy_authorization == "Basic dXNlcjpwYXNz"
-                for hit in proxy.hits
-            )
+            assert any(hit.proxy_authorization == "Basic dXNlcjpwYXNz" for hit in proxy.hits)
 
     def test_proxy_hostname_resolving_to_restricted_ip_is_permitted(
         self,
@@ -473,9 +461,7 @@ class TestProxyBoundaries:
                 )
 
             assert any(
-                hit.method == "CONNECT"
-                and hit.path == "public.test:9999"
-                for hit in proxy.hits
+                hit.method == "CONNECT" and hit.path == "public.test:9999" for hit in proxy.hits
             )
 
     def test_restricted_destination_through_proxy_is_blocked(
@@ -529,9 +515,7 @@ class TestProxyBoundaries:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         with _running_server() as (proxy, proxy_port):
-            proxy.redirects["/redirect"] = (
-                "http://public.test:9999/page"
-            )
+            proxy.redirects["/redirect"] = "http://public.test:9999/page"
             _install_dns(monkeypatch, {"public.test": "8.8.8.8"})
 
             result = extract_media(
@@ -551,9 +535,7 @@ class TestProxyBoundaries:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         with _running_server() as (proxy, proxy_port):
-            proxy.redirects["/redirect-private"] = (
-                "http://private.test:9999/page"
-            )
+            proxy.redirects["/redirect-private"] = "http://private.test:9999/page"
             _install_dns(
                 monkeypatch,
                 {
@@ -569,9 +551,7 @@ class TestProxyBoundaries:
                     proxy=f"http://127.0.0.1:{proxy_port}",
                 )
 
-            assert [hit.route_path for hit in proxy.hits] == [
-                "/redirect-private"
-            ]
+            assert [hit.route_path for hit in proxy.hits] == ["/redirect-private"]
 
     def test_download_media_through_explicit_proxy_succeeds(
         self,
@@ -581,9 +561,7 @@ class TestProxyBoundaries:
         with _running_server() as (proxy, proxy_port):
             _install_dns(monkeypatch, {"public.test": "8.8.8.8"})
             _install_ffprobe_stub(monkeypatch)
-            extraction = _make_download_extraction(
-                "http://public.test:9999/video.mp4"
-            )
+            extraction = _make_download_extraction("http://public.test:9999/video.mp4")
             selection = select_format(extraction.formats, "best")
 
             result = downloader_module.download_media(
@@ -597,9 +575,7 @@ class TestProxyBoundaries:
             assert result.primary_path is not None
             assert result.primary_path.read_bytes() == MEDIA
             assert proxy.hits
-            assert all(
-                hit.route_path == "/video.mp4" for hit in proxy.hits
-            )
+            assert all(hit.route_path == "/video.mp4" for hit in proxy.hits)
 
     def test_download_media_ignores_environment_proxy(
         self,
@@ -616,9 +592,7 @@ class TestProxyBoundaries:
             proxy_url = f"http://127.0.0.1:{proxy_port}"
             monkeypatch.setenv("HTTP_PROXY", proxy_url)
             monkeypatch.setenv("HTTPS_PROXY", proxy_url)
-            extraction = _make_download_extraction(
-                f"http://public.test:{target_port}/video.mp4"
-            )
+            extraction = _make_download_extraction(f"http://public.test:{target_port}/video.mp4")
             selection = select_format(extraction.formats, "best")
 
             result = downloader_module.download_media(
@@ -630,9 +604,7 @@ class TestProxyBoundaries:
 
             assert result.primary_path is not None
             assert result.primary_path.read_bytes() == MEDIA
-            assert any(
-                hit.route_path == "/video.mp4" for hit in target.hits
-            )
+            assert any(hit.route_path == "/video.mp4" for hit in target.hits)
             assert proxy.hits == []
 
 
@@ -715,9 +687,7 @@ class TestExternalProcessBoundaries:
             spawned.append(args)
             raise AssertionError("ffmpeg external process was spawned")
 
-        monkeypatch.setattr(
-            external_downloader_module, "Popen", fail_popen
-        )
+        monkeypatch.setattr(external_downloader_module, "Popen", fail_popen)
         options = {
             "quiet": True,
             "no_warnings": True,
@@ -756,12 +726,8 @@ class TestExternalProcessBoundaries:
             spawned.append(args)
             raise AssertionError("ffmpeg external process was spawned")
 
-        monkeypatch.setattr(
-            external_downloader_module, "Popen", fail_popen
-        )
-        monkeypatch.setattr(
-            ffmpeg_pp_module, "Popen", fail_popen
-        )
+        monkeypatch.setattr(external_downloader_module, "Popen", fail_popen)
+        monkeypatch.setattr(ffmpeg_pp_module, "Popen", fail_popen)
         with _running_server() as (server, port):
             _allow_loopback(monkeypatch)
             _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
@@ -772,9 +738,7 @@ class TestExternalProcessBoundaries:
             )
             selection = select_format(extraction.formats, "best")
 
-            with pytest.raises(
-                NetworkError, match="HLS fallback|SSRF"
-            ):
+            with pytest.raises(NetworkError, match="HLS fallback|SSRF"):
                 downloader_module.download_media(
                     extraction,
                     selection,
@@ -784,9 +748,7 @@ class TestExternalProcessBoundaries:
 
             assert spawned == []
             assert list(tmp_path.iterdir()) == []
-            assert any(
-                hit.route_path == "/drm.m3u8" for hit in server.hits
-            )
+            assert any(hit.route_path == "/drm.m3u8" for hit in server.hits)
 
     def test_native_hls_public_download_succeeds(
         self,
@@ -812,12 +774,8 @@ class TestExternalProcessBoundaries:
 
             assert result.primary_path is not None
             assert result.primary_path.read_bytes() == MEDIA
-            assert any(
-                hit.route_path == "/manifest.m3u8" for hit in server.hits
-            )
-            assert any(
-                hit.route_path == "/seg.mp4" for hit in server.hits
-            )
+            assert any(hit.route_path == "/manifest.m3u8" for hit in server.hits)
+            assert any(hit.route_path == "/seg.mp4" for hit in server.hits)
 
     def test_local_ffprobe_command_uses_protocol_whitelist(
         self,
@@ -830,16 +788,10 @@ class TestExternalProcessBoundaries:
 
         def fake_run(command: list[str], **kwargs: Any) -> Any:
             captured["command"] = list(command)
-            return SimpleNamespace(
-                returncode=0, stdout="{}", stderr=""
-            )
+            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
-        monkeypatch.setattr(
-            validation_module, "run_bounded_subprocess", fake_run
-        )
-        validation_module._run_ffprobe(
-            Path("/fake/ffprobe"), media_path, None
-        )
+        monkeypatch.setattr(validation_module, "run_bounded_subprocess", fake_run)
+        validation_module._run_ffprobe(Path("/fake/ffprobe"), media_path, None)
 
         command = captured["command"]
         index = command.index("-protocol_whitelist")
@@ -856,9 +808,7 @@ class TestDnsAndPinningAudit:
         connected: list[Any] = []
         created: list[Any] = []
 
-        def fake_gai(
-            host: str, port: Any, *args: Any, **kwargs: Any
-        ) -> list[Any]:
+        def fake_gai(host: str, port: Any, *args: Any, **kwargs: Any) -> list[Any]:
             gai_calls.append((host, port))
             return [
                 (
@@ -900,9 +850,7 @@ class TestDnsAndPinningAudit:
         monkeypatch.setattr(socket, "getaddrinfo", fake_gai)
         monkeypatch.setattr(_network.socket, "socket", FakeSocket)
 
-        sock = _network._guarded_create_connection(
-            ("public.example", 443), 1.0
-        )
+        sock = _network._guarded_create_connection(("public.example", 443), 1.0)
 
         assert isinstance(sock, FakeSocket)
         assert gai_calls == [("public.example", 443)]
@@ -944,12 +892,8 @@ class TestDnsAndPinningAudit:
 
         monkeypatch.setattr(_network.socket, "socket", fail_socket)
 
-        with pytest.raises(
-            RestrictedNetworkError, match="127.0.0.1|non-public"
-        ):
-            _network._guarded_create_connection(
-                ("mixed.example", 443), 1.0
-            )
+        with pytest.raises(RestrictedNetworkError, match="127.0.0.1|non-public"):
+            _network._guarded_create_connection(("mixed.example", 443), 1.0)
 
     @pytest.mark.parametrize(
         "redirect",
@@ -977,9 +921,7 @@ class TestDnsAndPinningAudit:
                     socket_timeout=2.0,
                 )
 
-            assert [hit.route_path for hit in server.hits] == [
-                "/redirect"
-            ]
+            assert [hit.route_path for hit in server.hits] == ["/redirect"]
 
 
 class TestOptionalDependencyIndependence:
@@ -1099,9 +1041,7 @@ class TestCliProxyForwarding:
             )
 
         monkeypatch.setattr(download_command, "extract_media", fake_extract)
-        monkeypatch.setattr(
-            download_command, "download_media", fake_download
-        )
+        monkeypatch.setattr(download_command, "download_media", fake_download)
 
         assert (
             main(
@@ -1116,12 +1056,8 @@ class TestCliProxyForwarding:
             == 0
         )
 
-        assert captured["extract"]["proxy"] == (
-            "http://proxy.example:8080"
-        )
-        assert captured["download"]["proxy"] == (
-            "http://proxy.example:8080"
-        )
+        assert captured["extract"]["proxy"] == ("http://proxy.example:8080")
+        assert captured["download"]["proxy"] == ("http://proxy.example:8080")
         capsys.readouterr()
 
     def test_invalid_cli_proxy_is_rejected(

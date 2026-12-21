@@ -34,9 +34,7 @@ NETWORK_URL = os.environ.get(
 pytestmark = [
     pytest.mark.skipif(
         os.environ.get("MEDIAFORGE_CLI_NETWORK_TESTS") != "1",
-        reason=(
-            "Set MEDIAFORGE_CLI_NETWORK_TESTS=1 to run live network tests"
-        ),
+        reason=("Set MEDIAFORGE_CLI_NETWORK_TESTS=1 to run live network tests"),
     ),
     pytest.mark.skipif(
         shutil.which("ffprobe") is None,

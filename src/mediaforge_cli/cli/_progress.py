@@ -133,9 +133,7 @@ class TerminalProgress:
         self._console = console
         self._transient = transient
         self._refresh_per_second = refresh_per_second
-        self._enabled = bool(
-            console.is_terminal and not console.is_dumb_terminal
-        )
+        self._enabled = bool(console.is_terminal and not console.is_dumb_terminal)
         self._lock = threading.RLock()
         self._progress: Progress | None = None
         self._closed = False
@@ -166,11 +164,7 @@ class TerminalProgress:
             if progress is None:
                 return False
             if exc_type is not None:
-                label = (
-                    "Interrupted"
-                    if issubclass(exc_type, KeyboardInterrupt)
-                    else "Failed"
-                )
+                label = "Interrupted" if issubclass(exc_type, KeyboardInterrupt) else "Failed"
                 for task in progress.tasks:
                     if task.visible and task.finished_time is None:
                         try:
@@ -360,9 +354,7 @@ class TerminalProgress:
                 parts.append(size_text)
             else:
                 parts.append(f"total {total_text}")
-            total_value, completed = _progress_fraction_total(
-                event, expected, downloaded
-            )
+            total_value, completed = _progress_fraction_total(event, expected, downloaded)
             show_bar = True
         else:
             total_value = 1.0
@@ -380,9 +372,7 @@ class TerminalProgress:
             if eta is not None:
                 parts.append(f"ETA {eta}")
         if event.fragment_index is not None and event.fragment_count is not None:
-            parts.append(
-                f"fragment {event.fragment_index}/{event.fragment_count}"
-            )
+            parts.append(f"fragment {event.fragment_index}/{event.fragment_count}")
         if not parts and event.elapsed is not None:
             elapsed = format_duration(event.elapsed)
             if elapsed is not None:
@@ -396,14 +386,10 @@ class TerminalProgress:
             show_bar,
         )
 
-    def _update_download(
-        self, progress: Progress, event: DownloadProgress
-    ) -> None:
+    def _update_download(self, progress: Progress, event: DownloadProgress) -> None:
         key = event.format_id or event.filename or "__download__"
         label = self._download_label(event)
-        description, info, total, completed, show_bar = self._download_view(
-            event, label
-        )
+        description, info, total, completed, show_bar = self._download_view(event, label)
         task_id = self._download_tasks.get(key)
         if task_id is None:
             task_id = self._add_task(
@@ -427,9 +413,7 @@ class TerminalProgress:
             )
         self._hide_stage(progress)
 
-    def _processing_description(
-        self, event: ProcessingProgress, *, finished: bool
-    ) -> str:
+    def _processing_description(self, event: ProcessingProgress, *, finished: bool) -> str:
         operation = event.operation
         if finished:
             if operation == "merge":
@@ -443,9 +427,7 @@ class TerminalProgress:
             return "Remuxing media"
         return "Processing media"
 
-    def _processing_view(
-        self, event: ProcessingProgress
-    ) -> tuple[str, str, float, float, bool]:
+    def _processing_view(self, event: ProcessingProgress) -> tuple[str, str, float, float, bool]:
         if event.status == "finished":
             description = self._processing_description(event, finished=True)
             details: list[str] = []
@@ -523,9 +505,7 @@ class TerminalProgress:
                 out_value = _progress_float_or_none(out_time)
                 if out_value is None:
                     fraction = event.fraction
-                    completed = total * (
-                        fraction if fraction is not None else 0.0
-                    )
+                    completed = total * (fraction if fraction is not None else 0.0)
                 else:
                     completed = out_value
             completed = min(max(completed, 0.0), total)
@@ -534,12 +514,8 @@ class TerminalProgress:
             info = "Processing..."
         return description, info, 1.0, 0.0, False
 
-    def _update_processing(
-        self, progress: Progress, event: ProcessingProgress
-    ) -> None:
-        description, info, total, completed, show_bar = self._processing_view(
-            event
-        )
+    def _update_processing(self, progress: Progress, event: ProcessingProgress) -> None:
+        description, info, total, completed, show_bar = self._processing_view(event)
         if self._processing_task is None:
             self._hide_stage(progress)
             self._hide_download_tasks(progress)

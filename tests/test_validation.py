@@ -50,9 +50,7 @@ MP4_FORMAT_NAME = "mov,mp4,m4a,3gp,3g2,mj2"
 MKV_FORMAT_NAME = "matroska,webm"
 
 
-def make_file(
-    path: Path, content: bytes = b"media bytes"
-) -> Path:
+def make_file(path: Path, content: bytes = b"media bytes") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     return path.resolve()
@@ -131,9 +129,7 @@ class FakeFFprobe:
         self.executables.append(executable)
         return FAKE_FFPROBE
 
-    def run(
-        self, command: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[str]:
+    def run(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         command_list = list(command)
         self.commands.append(command_list)
         self.options.append(kwargs)
@@ -178,9 +174,7 @@ class FakeDownloaderProbe:
         self.searched: list[object] = []
         self.calls: list[dict[str, Any]] = []
         self.error: BaseException | None = None
-        self.on_validate: (
-            Callable[[Path, dict[str, Any]], None] | None
-        ) = None
+        self.on_validate: Callable[[Path, dict[str, Any]], None] | None = None
 
     def find(self, executable: object = None) -> Path:
         self.searched.append(executable)
@@ -228,17 +222,12 @@ def fake_download(monkeypatch: pytest.MonkeyPatch):
         def __exit__(self, *args: object) -> bool:
             return False
 
-        def extract_info(
-            self, url: str, download: bool = True
-        ) -> dict[str, Any]:
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
             format_id = self.options["format"]
             content, extension = type(self).files[format_id]
             template = self.options["outtmpl"]["default"]
             if template.endswith("%(ext)s"):
-                output = Path(
-                    template[: -len("%(ext)s")].replace("%%", "%")
-                    + extension
-                )
+                output = Path(template[: -len("%(ext)s")].replace("%%", "%") + extension)
             else:
                 output = Path(template.replace("%%", "%"))
             output.write_bytes(content)
@@ -363,9 +352,7 @@ class FakeWorkflow:
         self.content = b"processed media bytes"
         self.validation_error: BaseException | None = None
         self.inspection_error: BaseException | None = None
-        self.on_validate: (
-            Callable[[Path, dict[str, Any]], None] | None
-        ) = None
+        self.on_validate: Callable[[Path, dict[str, Any]], None] | None = None
         self.source_inspection = SimpleNamespace(
             has_video=True,
             has_audio=True,
@@ -388,16 +375,12 @@ class FakeWorkflow:
         self.find_calls.append(executable)
         return FAKE_FFMPEG
 
-    def _run(
-        self, command: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[str]:
+    def _run(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         command_list = list(command)
         self.commands.append(command_list)
         self.run_options.append(kwargs)
         Path(command_list[-1]).write_bytes(self.content)
-        return subprocess.CompletedProcess(
-            command_list, 0, stdout="", stderr=""
-        )
+        return subprocess.CompletedProcess(command_list, 0, stdout="", stderr="")
 
     def _inspect(self, path: object, **kwargs: Any) -> object:
         source = Path(path)
@@ -463,9 +446,7 @@ class TestFindFFprobe:
             find_ffprobe(value)
 
     @pytest.mark.parametrize("value", ["", "   ", "\t"])
-    def test_rejects_empty_executable(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
-    ) -> None:
+    def test_rejects_empty_executable(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
         def fail_which(name: str) -> str:
             raise AssertionError("shutil.which must not be called")
 
@@ -474,12 +455,8 @@ class TestFindFFprobe:
         with pytest.raises(FFmpegNotFoundError, match="empty"):
             find_ffprobe(value)
 
-    def test_missing_executable_raises_not_found(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            validation_module.shutil, "which", lambda name: None
-        )
+    def test_missing_executable_raises_not_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(validation_module.shutil, "which", lambda name: None)
 
         with pytest.raises(FFmpegNotFoundError, match="not found"):
             find_ffprobe("missing-ffprobe")
@@ -504,26 +481,20 @@ class TestInspectMediaInput:
             inspect_media(value)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("timeout", [True, "5", object()])
-    def test_rejects_non_numeric_timeout(
-        self, tmp_path: Path, timeout: object
-    ) -> None:
+    def test_rejects_non_numeric_timeout(self, tmp_path: Path, timeout: object) -> None:
         path = make_file(tmp_path / "media.mp4")
 
         with pytest.raises(TypeError, match="timeout"):
             inspect_media(path, timeout=timeout)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
-    def test_rejects_invalid_timeout_value(
-        self, tmp_path: Path, timeout: float
-    ) -> None:
+    def test_rejects_invalid_timeout_value(self, tmp_path: Path, timeout: float) -> None:
         path = make_file(tmp_path / "media.mp4")
 
         with pytest.raises(ValueError, match="timeout"):
             inspect_media(path, timeout=timeout)
 
-    def test_rejects_missing_file(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_rejects_missing_file(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = tmp_path / "missing.mp4"
 
         with pytest.raises(OutputValidationError, match="does not exist"):
@@ -531,9 +502,7 @@ class TestInspectMediaInput:
 
         assert mock_ffprobe.commands == []
 
-    def test_rejects_directory(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_rejects_directory(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         directory = tmp_path / "directory.mp4"
         directory.mkdir()
 
@@ -542,9 +511,7 @@ class TestInspectMediaInput:
 
         assert mock_ffprobe.commands == []
 
-    def test_rejects_symbolic_link(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_rejects_symbolic_link(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         target = make_file(tmp_path / "target.mp4")
         link = tmp_path / "link.mp4"
         try:
@@ -557,9 +524,7 @@ class TestInspectMediaInput:
 
         assert mock_ffprobe.commands == []
 
-    def test_rejects_empty_file(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_rejects_empty_file(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "empty.mp4", b"")
 
         with pytest.raises(OutputValidationError, match="empty"):
@@ -574,9 +539,7 @@ class TestInspectMediaInput:
         tmp_path: Path,
     ) -> None:
         path = make_file(tmp_path / "unreadable.mp4")
-        monkeypatch.setattr(
-            validation_module.os, "access", lambda target, mode: False
-        )
+        monkeypatch.setattr(validation_module.os, "access", lambda target, mode: False)
 
         with pytest.raises(PermissionDeniedError, match="not readable"):
             inspect_media(path)
@@ -705,9 +668,7 @@ class TestInspectMediaExecution:
         assert options["timeout"] == 2.5
         assert options["check"] is False
 
-    def test_forwards_custom_executable(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_forwards_custom_executable(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload())
         custom = Path("/custom/bin/ffprobe")
@@ -789,9 +750,7 @@ class TestInspectMediaExecution:
 
     def test_accepts_audio_only_media(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "audio.m4a")
-        mock_ffprobe.set_payload(
-            probe_payload(streams=[audio_stream(0)])
-        )
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
 
         inspection = inspect_media(path)
 
@@ -802,9 +761,7 @@ class TestInspectMediaExecution:
 
     def test_accepts_video_only_media(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "video.mp4")
-        mock_ffprobe.set_payload(
-            probe_payload(streams=[video_stream(0)], duration=None)
-        )
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0)], duration=None))
 
         inspection = inspect_media(path)
 
@@ -904,8 +861,7 @@ class TestInspectMediaFailures:
 
         error = excinfo.value
         assert str(error) == (
-            "FFprobe failed with exit code 1: "
-            "Invalid data found\nwhen processing input"
+            "FFprobe failed with exit code 1: Invalid data found\nwhen processing input"
         )
         assert error.returncode == 1
         assert error.stderr == raw_stderr
@@ -927,24 +883,16 @@ class TestInspectMediaFailures:
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "blocked.mp4")
-        mock_ffprobe.set_failure(
-            returncode=1, stderr="blocked.mp4: Permission denied"
-        )
+        mock_ffprobe.set_failure(returncode=1, stderr="blocked.mp4: Permission denied")
 
         with pytest.raises(PermissionDeniedError, match="permission error") as excinfo:
             inspect_media(path)
 
-        assert isinstance(
-            excinfo.value.__cause__, FFmpegExecutionError
-        )
+        assert isinstance(excinfo.value.__cause__, FFmpegExecutionError)
 
-    def test_disk_diagnostic_is_classified(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_disk_diagnostic_is_classified(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "media.mp4")
-        mock_ffprobe.set_failure(
-            returncode=1, stderr="No space left on device"
-        )
+        mock_ffprobe.set_failure(returncode=1, stderr="No space left on device")
 
         with pytest.raises(DiskSpaceError, match="disk space is insufficient"):
             inspect_media(path)
@@ -1161,48 +1109,32 @@ class TestValidateMedia:
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "audio.m4a")
-        mock_ffprobe.set_payload(
-            probe_payload(streams=[audio_stream(0)])
-        )
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
 
-        with pytest.raises(
-            OutputValidationError, match="missing an expected video stream"
-        ):
+        with pytest.raises(OutputValidationError, match="missing an expected video stream"):
             validate_media(path, expect_video=True, expect_audio=True)
 
-    def test_rejects_unexpected_video(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_rejects_unexpected_video(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "media.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(
-            OutputValidationError, match="unexpected video stream"
-        ):
+        with pytest.raises(OutputValidationError, match="unexpected video stream"):
             validate_media(path, expect_video=False)
 
     def test_rejects_missing_expected_audio(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "video.mp4")
-        mock_ffprobe.set_payload(
-            probe_payload(streams=[video_stream(0)])
-        )
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0)]))
 
-        with pytest.raises(
-            OutputValidationError, match="missing an expected audio stream"
-        ):
+        with pytest.raises(OutputValidationError, match="missing an expected audio stream"):
             validate_media(path, expect_video=True, expect_audio=True)
 
-    def test_rejects_unexpected_audio(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_rejects_unexpected_audio(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "media.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(
-            OutputValidationError, match="unexpected audio stream"
-        ):
+        with pytest.raises(OutputValidationError, match="unexpected audio stream"):
             validate_media(path, expect_audio=False)
 
     def test_audio_only_with_cover_art_satisfies_no_video_expectation(
@@ -1238,9 +1170,7 @@ class TestValidateMedia:
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "video_only.mp4")
-        mock_ffprobe.set_payload(
-            probe_payload(streams=[video_stream(0)])
-        )
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0)]))
 
         result = validate_media(path)
 
@@ -1254,17 +1184,13 @@ class TestValidateMedia:
         mock_ffprobe.set_payload(
             probe_payload(
                 format_name=MKV_FORMAT_NAME,
-                streams=[
-                    {"index": 0, "codec_type": "subtitle", "codec_name": "srt"}
-                ],
+                streams=[{"index": 0, "codec_type": "subtitle", "codec_name": "srt"}],
             )
         )
 
         assert inspect_media(path).has_video is False
         assert inspect_media(path).has_audio is False
-        with pytest.raises(
-            OutputValidationError, match="no audio or video streams"
-        ):
+        with pytest.raises(OutputValidationError, match="no audio or video streams"):
             validate_media(path)
 
     def test_rejects_media_without_streams_even_if_both_expected_absent(
@@ -1274,15 +1200,11 @@ class TestValidateMedia:
         mock_ffprobe.set_payload(
             probe_payload(
                 format_name=MKV_FORMAT_NAME,
-                streams=[
-                    {"index": 0, "codec_type": "attachment", "codec_name": None}
-                ],
+                streams=[{"index": 0, "codec_type": "attachment", "codec_name": None}],
             )
         )
 
-        with pytest.raises(
-            OutputValidationError, match="no audio or video streams"
-        ):
+        with pytest.raises(OutputValidationError, match="no audio or video streams"):
             validate_media(path, expect_video=False, expect_audio=False)
 
     @pytest.mark.parametrize("value", [123, b"mp4", object()])
@@ -1447,9 +1369,7 @@ class TestDownloaderValidationIntegration:
             assert validation_path.name == output_path.name
             assert validation_path.parent.parent.parent == output_dir.resolve()
             assert validation_path.parent.name.startswith("format-")
-            assert validation_path.parent.parent.name.startswith(
-                ".mediaforge-cli-download-"
-            )
+            assert validation_path.parent.parent.name.startswith(".mediaforge-cli-download-")
             assert call["existed"] is True
             expected_kwargs = {
                 "expected_container": container,
@@ -1493,9 +1413,7 @@ class TestDownloaderValidationIntegration:
         )
         selection = select_formats_by_id(extraction.formats, "7+8")
 
-        result = download_media(
-            extraction, selection, output_dir=tmp_path / "downloads"
-        )
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
 
         assert result.completed is True
         assert [call["kwargs"] for call in downloader_probe.calls] == [
@@ -1702,9 +1620,7 @@ class TestFFmpegValidationIntegration:
         assert workflow.inspect_calls == []
         assert processed.path == output_dir.resolve() / f"Talk.{expected_container}"
         assert processed.path.read_bytes() == workflow.content
-        assert [entry.name for entry in output_dir.iterdir()] == [
-            processed.path.name
-        ]
+        assert [entry.name for entry in output_dir.iterdir()] == [processed.path.name]
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
 
@@ -1724,9 +1640,7 @@ class TestFFmpegValidationIntegration:
         workflow.validation_error = error
 
         with pytest.raises(OutputValidationError) as excinfo:
-            merge_video_audio(
-                video, audio, selection=selection, container="mkv"
-            )
+            merge_video_audio(video, audio, selection=selection, container="mkv")
 
         assert excinfo.value is error
         assert existing.read_bytes() == b"existing output"
@@ -1746,9 +1660,7 @@ class TestFFmpegValidationIntegration:
         workflow.validation_error = KeyboardInterrupt()
 
         with pytest.raises(KeyboardInterrupt):
-            merge_video_audio(
-                video, audio, selection=selection, output_dir=output_dir
-            )
+            merge_video_audio(video, audio, selection=selection, output_dir=output_dir)
 
         assert list(output_dir.iterdir()) == []
         assert video.read_bytes() == b"video source bytes"
@@ -1909,9 +1821,7 @@ class TestFFmpegValidationIntegration:
         expect_audio: bool,
         expected_technical: dict[str, Any],
     ) -> None:
-        result, source = make_single_download(
-            tmp_path / "downloads", filename, spec
-        )
+        result, source = make_single_download(tmp_path / "downloads", filename, spec)
         custom_probe = Path("/custom/ffprobe")
 
         processed = process_download(
@@ -2024,9 +1934,7 @@ class TestFFmpegValidationIntegration:
     def test_process_download_noop_validation_failure_preserves_source(
         self, workflow: FakeWorkflow, tmp_path: Path
     ) -> None:
-        result, source = make_single_download(
-            tmp_path / "downloads", "Video.mp4", "18"
-        )
+        result, source = make_single_download(tmp_path / "downloads", "Video.mp4", "18")
         error = OutputValidationError("downloaded file failed validation")
         workflow.validation_error = error
 
@@ -2084,9 +1992,7 @@ class TestFFmpegValidationIntegration:
     def test_process_download_remux_validation_failure_preserves_source(
         self, workflow: FakeWorkflow, tmp_path: Path
     ) -> None:
-        result, source = make_single_download(
-            tmp_path / "downloads", "Archive.mp4", "18"
-        )
+        result, source = make_single_download(tmp_path / "downloads", "Archive.mp4", "18")
         output_dir = tmp_path / "processed"
         error = OutputValidationError("remuxed output invalid")
         workflow.validation_error = error

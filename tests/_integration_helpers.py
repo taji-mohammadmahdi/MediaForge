@@ -64,11 +64,7 @@ def available_encoders(
     names: set[str] = set()
     for line in completed.stdout.splitlines():
         parts = line.split()
-        if (
-            len(parts) >= 2
-            and len(parts[0]) == 6
-            and parts[0][0] in "VAS"
-        ):
+        if len(parts) >= 2 and len(parts[0]) == 6 and parts[0][0] in "VAS":
             names.add(parts[1])
     return names
 

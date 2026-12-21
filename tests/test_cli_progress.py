@@ -109,12 +109,7 @@ def make_download_result(
     filename_stem: str | None = None,
 ) -> DownloadResult:
     directory = Path(output_dir).expanduser().resolve()
-    base = (
-        filename_stem
-        or extraction.metadata.title
-        or extraction.metadata.id
-        or "media"
-    )
+    base = filename_stem or extraction.metadata.title or extraction.metadata.id or "media"
     separate = len(selection.formats) > 1
     files: list[DownloadedFile] = []
     for fmt in selection.formats:
@@ -144,18 +139,11 @@ def make_processed_result(
     output_stem: str | None = None,
 ) -> ProcessedMedia:
     directory = (
-        Path(output_dir).expanduser().resolve()
-        if output_dir is not None
-        else download.output_dir
+        Path(output_dir).expanduser().resolve() if output_dir is not None else download.output_dir
     )
     if download.needs_merge:
         target = container or "mp4"
-        stem = (
-            output_stem
-            or download.metadata.title
-            or download.metadata.id
-            or "media"
-        )
+        stem = output_stem or download.metadata.title or download.metadata.id or "media"
         return ProcessedMedia(
             path=(directory / f"{stem}.{target}").resolve(),
             container=target,
@@ -276,9 +264,7 @@ def interactive_download_api(
                 emit_processing_events(callback, "merge")
         elif kwargs.get("container") is not None:
             if callback is not None:
-                current = (
-                    download_arg.primary_path.suffix.lstrip(".").lower()
-                )
+                current = download_arg.primary_path.suffix.lstrip(".").lower()
                 if kwargs["container"] != current:
                     emit_processing_events(callback, "remux")
         return make_processed_result(
@@ -376,11 +362,7 @@ class TestInteractiveDownloadCommand:
         )
 
         assert code == 0
-        assert callable(
-            interactive_download_api.download.call_args.kwargs[
-                "progress_callback"
-            ]
-        )
+        assert callable(interactive_download_api.download.call_args.kwargs["progress_callback"])
         interactive_download_api.process.assert_not_called()
         progress_output = plain(progress_stream)
         assert "Downloading video f137" in progress_output
@@ -408,11 +390,7 @@ class TestInteractiveDownloadCommand:
         )
 
         assert code == 0
-        assert callable(
-            interactive_download_api.process.call_args.kwargs[
-                "progress_callback"
-            ]
-        )
+        assert callable(interactive_download_api.process.call_args.kwargs["progress_callback"])
         progress_output = plain(progress_stream)
         assert "Fetching media information" in progress_output
         assert "Downloading f18" in progress_output
@@ -435,12 +413,8 @@ class TestInteractiveDownloadCommand:
         )
 
         assert code == 0
-        assert "progress_callback" not in (
-            interactive_download_api.download.call_args.kwargs
-        )
-        assert "progress_callback" not in (
-            interactive_download_api.process.call_args.kwargs
-        )
+        assert "progress_callback" not in (interactive_download_api.download.call_args.kwargs)
+        assert "progress_callback" not in (interactive_download_api.process.call_args.kwargs)
         assert non_terminal_stream.getvalue() == ""
         assert out_stream.getvalue() != ""
 
@@ -465,9 +439,7 @@ class TestInteractiveDownloadCommand:
             raise DownloadError("download exploded")
 
         download_mock.side_effect = failing_download
-        monkeypatch.setattr(
-            download_command, "extract_media", Mock(return_value=extraction)
-        )
+        monkeypatch.setattr(download_command, "extract_media", Mock(return_value=extraction))
         monkeypatch.setattr(download_command, "download_media", download_mock)
         console, _ = make_console()
         progress_console, progress_stream = make_terminal_console()
@@ -509,9 +481,7 @@ class TestInteractiveInfoCommand:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         extraction = make_extraction()
-        monkeypatch.setattr(
-            info_command, "extract_media", Mock(return_value=extraction)
-        )
+        monkeypatch.setattr(info_command, "extract_media", Mock(return_value=extraction))
         console, out_stream = make_console()
         progress_console, progress_stream = make_terminal_console()
 
@@ -533,9 +503,7 @@ class TestInteractiveInfoCommand:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         extraction = make_extraction()
-        monkeypatch.setattr(
-            info_command, "extract_media", Mock(return_value=extraction)
-        )
+        monkeypatch.setattr(info_command, "extract_media", Mock(return_value=extraction))
         console, out_stream = make_console()
         non_terminal, progress_stream = make_console()
 

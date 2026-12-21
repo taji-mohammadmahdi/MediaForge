@@ -101,11 +101,7 @@ class BoundedTextBuffer:
         omitted = self._omitted_length
         if omitted == 0:
             return head + tail
-        return (
-            head
-            + f"\n...[truncated {omitted} characters]...\n"
-            + tail
-        )
+        return head + f"\n...[truncated {omitted} characters]...\n" + tail
 
 
 def drain_text_stream(stream: Any, buffer: BoundedTextBuffer) -> None:
@@ -174,9 +170,7 @@ def iter_bounded_lines(
         yield _bound_line(coerce_text(line), max_line_chars)
 
 
-def _append_stream_output(
-    buffer: BoundedTextBuffer, value: Any
-) -> None:
+def _append_stream_output(buffer: BoundedTextBuffer, value: Any) -> None:
     text = coerce_text(value)
     if text:
         buffer.append(text)
@@ -277,14 +271,10 @@ def run_bounded_subprocess(
         stderr_write = os.fdopen(stderr_write_fd, "wb")
         open_fds.discard(stderr_write_fd)
         handles.append(stderr_write)
-        stdout_read = os.fdopen(
-            stdout_read_fd, "r", encoding="utf-8", errors="replace"
-        )
+        stdout_read = os.fdopen(stdout_read_fd, "r", encoding="utf-8", errors="replace")
         open_fds.discard(stdout_read_fd)
         handles.append(stdout_read)
-        stderr_read = os.fdopen(
-            stderr_read_fd, "r", encoding="utf-8", errors="replace"
-        )
+        stderr_read = os.fdopen(stderr_read_fd, "r", encoding="utf-8", errors="replace")
         open_fds.discard(stderr_read_fd)
         handles.append(stderr_read)
     except Exception:
@@ -356,16 +346,8 @@ def run_bounded_subprocess(
             _append_stream_output(stderr_buffer, error.stderr)
             bounded_stdout = stdout_buffer.get_text()
             bounded_stderr = stderr_buffer.get_text()
-            error.output = (
-                redact_sensitive_text(bounded_stdout)
-                if bounded_stdout
-                else None
-            )
-            error.stderr = (
-                redact_sensitive_text(bounded_stderr)
-                if bounded_stderr
-                else None
-            )
+            error.output = redact_sensitive_text(bounded_stdout) if bounded_stdout else None
+            error.stderr = redact_sensitive_text(bounded_stderr) if bounded_stderr else None
         redact_exception_chain_in_place(error)
         raise error
 
@@ -373,9 +355,7 @@ def run_bounded_subprocess(
     _append_stream_output(stdout_buffer, getattr(completed, "stdout", None))
     _append_stream_output(stderr_buffer, getattr(completed, "stderr", None))
     redacted_command = [
-        redact_sensitive_text(argument)
-        if isinstance(argument, str)
-        else argument
+        redact_sensitive_text(argument) if isinstance(argument, str) else argument
         for argument in command
     ]
     result = subprocess.CompletedProcess(

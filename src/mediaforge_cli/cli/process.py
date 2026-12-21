@@ -73,9 +73,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
             "before they are published."
         ),
     )
-    operations = parser.add_subparsers(
-        dest="process_command", metavar="OPERATION"
-    )
+    operations = parser.add_subparsers(dest="process_command", metavar="OPERATION")
     operations.required = True
 
     merge = operations.add_parser(
@@ -125,22 +123,13 @@ def render_processed_media(console: Console, processed: ProcessedMedia) -> None:
     """Render the outcome of an FFmpeg processing command."""
     label = operation_label(processed.operation)
     console.print(
-        f"[bold green]{label}:[/bold green] "
-        f"{escape(redact_sensitive_text(str(processed.path)))}"
+        f"[bold green]{label}:[/bold green] {escape(redact_sensitive_text(str(processed.path)))}"
     )
-    console.print(
-        f"Operation: {escape(redact_sensitive_text(processed.operation))}"
-    )
-    console.print(
-        "Container: "
-        f"{escape(redact_sensitive_text(processed.container or 'unknown'))}"
-    )
+    console.print(f"Operation: {escape(redact_sensitive_text(processed.operation))}")
+    console.print(f"Container: {escape(redact_sensitive_text(processed.container or 'unknown'))}")
     console.print(f"Size: {format_size(processed.size_bytes)}")
     if processed.source_paths:
-        sources = ", ".join(
-            redact_sensitive_text(str(path))
-            for path in processed.source_paths
-        )
+        sources = ", ".join(redact_sensitive_text(str(path)) for path in processed.source_paths)
         console.print(f"Sources: {escape(sources)}")
 
 

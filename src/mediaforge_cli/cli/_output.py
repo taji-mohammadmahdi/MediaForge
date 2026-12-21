@@ -37,9 +37,7 @@ def _stream_encoding(stream: IO[str]) -> str:
 
 def _replacement_text(text: str, encoding: str) -> str:
     try:
-        return text.encode(encoding, errors="replace").decode(
-            encoding, errors="replace"
-        )
+        return text.encode(encoding, errors="replace").decode(encoding, errors="replace")
     except (LookupError, UnicodeError):
         return text.encode("ascii", errors="replace").decode("ascii")
 
@@ -66,9 +64,7 @@ class SafeTextStream:
 
     def write(self, text: str) -> int:
         if not isinstance(text, str):
-            raise TypeError(
-                f"write() argument must be str, not {type(text).__name__}"
-            )
+            raise TypeError(f"write() argument must be str, not {type(text).__name__}")
         try:
             self._stream.write(text)
             return len(text)
@@ -78,9 +74,7 @@ class SafeTextStream:
         try:
             self._stream.write(fallback)
         except UnicodeEncodeError:
-            self._stream.write(
-                text.encode("ascii", errors="replace").decode("ascii")
-            )
+            self._stream.write(text.encode("ascii", errors="replace").decode("ascii"))
         return len(text)
 
     def writelines(self, lines: Iterable[str]) -> None:

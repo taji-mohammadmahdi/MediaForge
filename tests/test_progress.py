@@ -57,9 +57,7 @@ class TestFormatting:
             (math.nan, None),
         ],
     )
-    def test_format_duration(
-        self, seconds: float | None, expected: str | None
-    ) -> None:
+    def test_format_duration(self, seconds: float | None, expected: str | None) -> None:
         assert format_duration(seconds) == expected
 
     @pytest.mark.parametrize(
@@ -73,9 +71,7 @@ class TestFormatting:
             (math.inf, None),
         ],
     )
-    def test_format_eta(
-        self, seconds: float | None, expected: str | None
-    ) -> None:
+    def test_format_eta(self, seconds: float | None, expected: str | None) -> None:
         assert format_eta(seconds) == expected
 
     @pytest.mark.parametrize(
@@ -92,9 +88,7 @@ class TestFormatting:
             (math.nan, None),
         ],
     )
-    def test_format_percentage(
-        self, fraction: float | None, expected: str | None
-    ) -> None:
+    def test_format_percentage(self, fraction: float | None, expected: str | None) -> None:
         assert format_percentage(fraction) == expected
 
     @pytest.mark.parametrize(
@@ -112,9 +106,7 @@ class TestFormatting:
             (5 * 1024**2, "5.0 MiB/s"),
         ],
     )
-    def test_format_rate(
-        self, speed: float | None, expected: str | None
-    ) -> None:
+    def test_format_rate(self, speed: float | None, expected: str | None) -> None:
         assert format_rate(speed) == expected
 
     @pytest.mark.parametrize(
@@ -130,9 +122,7 @@ class TestFormatting:
             (5480.0, "5480x"),
         ],
     )
-    def test_format_speed_multiplier(
-        self, speed: float | None, expected: str | None
-    ) -> None:
+    def test_format_speed_multiplier(self, speed: float | None, expected: str | None) -> None:
         assert format_speed_multiplier(speed) == expected
 
 
@@ -353,9 +343,7 @@ class TestParseYtdlpProgress:
         [0, -1, math.nan, math.inf, True, "fast", None],
     )
     def test_ignores_invalid_speed(self, value: object) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "downloading", "speed": value}
-        )
+        event = parse_ytdlp_progress({"status": "downloading", "speed": value})
 
         assert event is not None
         assert event.speed is None
@@ -371,9 +359,7 @@ class TestParseYtdlpProgress:
         assert event.eta is None
 
     def test_accepts_zero_eta_and_zero_elapsed(self) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "downloading", "eta": 0, "elapsed": 0}
-        )
+        event = parse_ytdlp_progress({"status": "downloading", "eta": 0, "elapsed": 0})
 
         assert event is not None
         assert event.eta == 0.0
@@ -384,9 +370,7 @@ class TestParseYtdlpProgress:
         [-1, math.nan, math.inf, True, "long", None],
     )
     def test_ignores_invalid_elapsed(self, value: object) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "downloading", "elapsed": value}
-        )
+        event = parse_ytdlp_progress({"status": "downloading", "elapsed": value})
 
         assert event is not None
         assert event.elapsed is None
@@ -409,9 +393,7 @@ class TestParseYtdlpProgress:
         assert event.percentage == 100.0
 
     def test_parses_error_status_with_message(self) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "error", "error": "connection lost"}
-        )
+        event = parse_ytdlp_progress({"status": "error", "error": "connection lost"})
 
         assert event is not None
         assert event.status == "error"
@@ -419,9 +401,7 @@ class TestParseYtdlpProgress:
         assert event.fraction is None
 
     def test_parses_error_status_with_message_key(self) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "error", "message": "rate limited"}
-        )
+        event = parse_ytdlp_progress({"status": "error", "message": "rate limited"})
 
         assert event is not None
         assert event.message == "rate limited"
@@ -474,9 +454,7 @@ class TestParseYtdlpProgress:
         assert event.format_id is None
 
     def test_ignores_non_mapping_info_dict(self) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "downloading", "info_dict": "invalid"}
-        )
+        event = parse_ytdlp_progress({"status": "downloading", "info_dict": "invalid"})
 
         assert event is not None
         assert event.format_id is None
@@ -506,13 +484,9 @@ class TestParseYtdlpProgress:
         assert event is not None
         assert event.filename == "/downloads/partial.mp4.part"
 
-    @pytest.mark.parametrize(
-        "value", ["", "   ", 123, None]
-    )
+    @pytest.mark.parametrize("value", ["", "   ", 123, None])
     def test_ignores_invalid_filename_values(self, value: object) -> None:
-        event = parse_ytdlp_progress(
-            {"status": "downloading", "filename": value}
-        )
+        event = parse_ytdlp_progress({"status": "downloading", "filename": value})
 
         assert event is not None
         assert event.filename is None
@@ -533,9 +507,7 @@ class TestParseYtdlpProgress:
     def test_returns_none_for_unrecognized_progress(self, data: object) -> None:
         assert parse_ytdlp_progress(data) is None
 
-    @pytest.mark.parametrize(
-        "value", [-1, math.nan, True, "2", None]
-    )
+    @pytest.mark.parametrize("value", [-1, math.nan, True, "2", None])
     def test_ignores_invalid_fragment_fields(self, value: object) -> None:
         event = parse_ytdlp_progress(
             {
@@ -552,9 +524,7 @@ class TestParseYtdlpProgress:
 
 class TestFFmpegProgressParser:
     def test_parses_complete_progress_block(self) -> None:
-        parser = FFmpegProgressParser(
-            operation="merge", duration_seconds=10.0
-        )
+        parser = FFmpegProgressParser(operation="merge", duration_seconds=10.0)
 
         assert parser.feed_line("frame=20") is None
         assert parser.feed_line("fps=30.00") is None
@@ -617,9 +587,7 @@ class TestFFmpegProgressParser:
         assert event.out_time_seconds == 1.0
 
     def test_parses_end_block_as_finished(self) -> None:
-        parser = FFmpegProgressParser(
-            operation="remux", duration_seconds=2.0
-        )
+        parser = FFmpegProgressParser(operation="remux", duration_seconds=2.0)
         parser.feed_line("total_size=35185")
         parser.feed_line("out_time_us=2000000")
         parser.feed_line("speed=5480x")
@@ -802,9 +770,7 @@ class TestFFmpegProgressParser:
         assert event is not None
         assert event.total_size_bytes is None
 
-    @pytest.mark.parametrize(
-        "duration", [0, -1.0, math.nan, math.inf, True, "10"]
-    )
+    @pytest.mark.parametrize("duration", [0, -1.0, math.nan, math.inf, True, "10"])
     def test_invalid_parser_duration_is_unknown(self, duration: object) -> None:
         parser = FFmpegProgressParser(
             duration_seconds=duration,  # type: ignore[arg-type]
@@ -913,9 +879,7 @@ class TestProcessingProgress:
         assert event.remaining_seconds == 6.0
         assert event.eta_seconds == 3.0
 
-    @pytest.mark.parametrize(
-        "speed", [None, 0.0, -1.0, math.nan, math.inf]
-    )
+    @pytest.mark.parametrize("speed", [None, 0.0, -1.0, math.nan, math.inf])
     def test_eta_is_unknown_for_invalid_speed(self, speed: float | None) -> None:
         event = ProcessingProgress(
             status="progress",

@@ -201,9 +201,7 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
         FakeYoutubeDL.instances = []
         FakeYoutubeDL.extension = extension
         FakeYoutubeDL.content = content
-        FakeYoutubeDL.handler = (
-            handler if handler is not None else FakeYoutubeDL.default_extract
-        )
+        FakeYoutubeDL.handler = handler if handler is not None else FakeYoutubeDL.default_extract
         return FakeYoutubeDL
 
     return configure
@@ -217,9 +215,7 @@ class TestSuccessfulDownloads:
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
 
-        result = download_media(
-            extraction, selection, output_dir=tmp_path
-        )
+        result = download_media(extraction, selection, output_dir=tmp_path)
 
         assert selection.format_spec == "18"
         expected_path = tmp_path.resolve() / "Example Video.mp4"
@@ -283,13 +279,12 @@ class TestSuccessfulDownloads:
         ]
         assert all(ydl.calls == [(VALID_URL, True)] for ydl in fake.instances)
         assert all(ydl.exited is True for ydl in fake.instances)
-        assert fake.instances[0].options["outtmpl"]["default"] != (
-            fake.instances[1].options["outtmpl"]["default"]
+        assert (
+            fake.instances[0].options["outtmpl"]["default"]
+            != (fake.instances[1].options["outtmpl"]["default"])
         )
 
-    def test_downloads_audio_only_format(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_downloads_audio_only_format(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake = fake_ytdlp(content=b"audio-bytes")
         extraction = make_extraction()
         selection = select_formats_by_id(extraction.formats, "140")
@@ -307,9 +302,7 @@ class TestSuccessfulDownloads:
         assert fake.instances[0].options["format"] == "140"
         assert fake.instances[0].calls == [(VALID_URL, True)]
 
-    def test_configures_safe_download_options(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_configures_safe_download_options(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake = fake_ytdlp()
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
@@ -443,9 +436,7 @@ class TestSuccessfulDownloads:
         else:
             assert options["socket_timeout"] == expected
 
-    def test_omits_progress_hooks_when_not_supplied(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_omits_progress_hooks_when_not_supplied(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake = fake_ytdlp()
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
@@ -521,9 +512,7 @@ class TestSuccessfulDownloads:
 
 
 class TestDestinationAndFilenames:
-    def test_creates_nested_destination_directory(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_creates_nested_destination_directory(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake_ytdlp()
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
@@ -547,18 +536,12 @@ class TestDestinationAndFilenames:
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
 
-        result = download_media(
-            extraction, selection, output_dir=Path("downloads")
-        )
+        result = download_media(extraction, selection, output_dir=Path("downloads"))
 
         assert result.output_dir == (tmp_path / "downloads").resolve()
-        assert result.primary_path == (
-            tmp_path.resolve() / "downloads" / "Example Video.mp4"
-        )
+        assert result.primary_path == (tmp_path.resolve() / "downloads" / "Example Video.mp4")
 
-    def test_uses_custom_filename_stem_safely(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_uses_custom_filename_stem_safely(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake_ytdlp()
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
@@ -614,9 +597,7 @@ class TestDestinationAndFilenames:
         template = fake.instances[0].options["outtmpl"]["default"]
         assert "100%% Fun.mp4" in template
 
-    def test_limits_long_filename_length(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_limits_long_filename_length(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake_ytdlp()
         extraction = make_extraction(title="Long Title " * 60)
         selection = select_format(extraction.formats, "720p")
@@ -642,10 +623,7 @@ class TestDestinationAndFilenames:
 
         assert result.primary_path.name != initial_name
         assert result.primary_path.name.endswith(" (1).mp4")
-        assert (
-            len(result.primary_path.name.encode("utf-8"))
-            <= MAX_FILENAME_BYTES
-        )
+        assert len(result.primary_path.name.encode("utf-8")) <= MAX_FILENAME_BYTES
         assert result.primary_path.read_bytes() == b"new-content"
         assert part.read_bytes() == b"stale-part"
 
@@ -673,16 +651,11 @@ class TestDestinationAndFilenames:
 
         assert second.primary_path.name != first.primary_path.name
         assert second.primary_path.name.endswith(" (1).webm")
-        assert (
-            len(second.primary_path.name.encode("utf-8"))
-            <= MAX_FILENAME_BYTES
-        )
+        assert len(second.primary_path.name.encode("utf-8")) <= MAX_FILENAME_BYTES
         assert first.primary_path.read_bytes() == b"webm-content"
         assert second.primary_path.read_bytes() == b"webm-content"
 
-    def test_separate_stream_names_include_format_id(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_separate_stream_names_include_format_id(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake_ytdlp()
         extraction = make_extraction(title="My Video")
         selection = select_format(extraction.formats, "1080p")
@@ -712,9 +685,7 @@ class TestDestinationAndFilenames:
 
         result = download_media(extraction, selection, output_dir=tmp_path)
 
-        assert result.primary_path == (
-            tmp_path.resolve() / "Example Video.webm"
-        )
+        assert result.primary_path == (tmp_path.resolve() / "Example Video.webm")
         assert result.primary_path.is_file()
         template = fake.instances[0].options["outtmpl"]["default"]
         assert template.endswith("%(ext)s")
@@ -742,9 +713,7 @@ class TestDestinationAndFilenames:
         assert result.primary_path.name == "Example Video (1).webm"
         assert existing.read_bytes() == b"existing"
 
-    def test_existing_output_file_is_not_overwritten(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_existing_output_file_is_not_overwritten(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         fake_ytdlp(content=b"new-content")
         existing = tmp_path / "Example Video.mp4"
         existing.write_bytes(b"old-content")
@@ -880,9 +849,7 @@ class TestInputValidation:
             )
         assert fake.instances == []
 
-    @pytest.mark.parametrize(
-        "timeout", [0, -1, float("nan"), float("inf"), 10**400]
-    )
+    @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), 10**400])
     def test_rejects_invalid_socket_timeout_value(
         self, fake_ytdlp: Any, tmp_path: Path, timeout: Any
     ) -> None:
@@ -1127,9 +1094,7 @@ class TestFilesystemAndDiskFailures:
         def fail_disk_usage(path: Path) -> Any:
             raise AssertionError("disk_usage should not be called")
 
-        monkeypatch.setattr(
-            downloader_module.shutil, "disk_usage", fail_disk_usage
-        )
+        monkeypatch.setattr(downloader_module.shutil, "disk_usage", fail_disk_usage)
         selection = select_format(extraction.formats, "720p")
 
         result = download_media(extraction, selection, output_dir=tmp_path)
@@ -1159,9 +1124,7 @@ class TestFilesystemAndDiskFailures:
         def deny_disk_usage(path: Path) -> Any:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
-        monkeypatch.setattr(
-            downloader_module.shutil, "disk_usage", deny_disk_usage
-        )
+        monkeypatch.setattr(downloader_module.shutil, "disk_usage", deny_disk_usage)
 
         with pytest.raises(PermissionDeniedError, match="check free disk"):
             download_media(extraction, selection, output_dir=tmp_path)
@@ -1169,9 +1132,7 @@ class TestFilesystemAndDiskFailures:
 
 
 class TestIntegrityVerificationAndCleanup:
-    def test_rejects_missing_output_file(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_rejects_missing_output_file(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
             path = default_output_path(fake)
             return success_info(fake, path)
@@ -1260,9 +1221,7 @@ class TestIntegrityVerificationAndCleanup:
             path = default_output_path(fake)
             path.write_bytes(b"data")
             info = success_info(fake, path)
-            info["requested_downloads"] = [
-                {"format_id": "999", "filepath": str(path)}
-            ]
+            info["requested_downloads"] = [{"format_id": "999", "filepath": str(path)}]
             return info
 
         fake_ytdlp(handler=handler)
@@ -1305,9 +1264,7 @@ class TestIntegrityVerificationAndCleanup:
             path.write_bytes(b"data")
             return {
                 "format_id": fake.options["format"],
-                "requested_downloads": [
-                    {"format_id": fake.options["format"]}
-                ],
+                "requested_downloads": [{"format_id": fake.options["format"]}],
             }
 
         fake_ytdlp(handler=handler)
@@ -1319,9 +1276,7 @@ class TestIntegrityVerificationAndCleanup:
         assert result.primary_path.name == "Example Video.mp4"
         assert result.primary_path.read_bytes() == b"data"
 
-    def test_rejects_result_without_format_identity(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_rejects_result_without_format_identity(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
             path = default_output_path(fake)
             path.write_bytes(b"data")
@@ -1460,9 +1415,7 @@ class TestDownloadErrorClassification:
                 FormatUnavailableError,
             ),
             (
-                YtDlpDownloadError(
-                    "ERROR: unable to download video data: HTTP Error 503"
-                ),
+                YtDlpDownloadError("ERROR: unable to download video data: HTTP Error 503"),
                 NetworkError,
             ),
             (
@@ -1525,9 +1478,7 @@ class TestDownloadErrorClassification:
 
         assert exc.value.__cause__ is error
 
-    def test_wraps_generic_message_in_download_error(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_wraps_generic_message_in_download_error(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         error = YtDlpDownloadError("ERROR: something unusual happened")
 
         def handler(fake: Any, url: str, download: bool) -> Any:
@@ -1546,9 +1497,7 @@ class TestDownloadErrorClassification:
         assert type(exc.value) is DownloadError
         assert exc.value.__cause__ is error
 
-    def test_classifies_errors_in_exception_chain(
-        self, fake_ytdlp: Any, tmp_path: Path
-    ) -> None:
+    def test_classifies_errors_in_exception_chain(self, fake_ytdlp: Any, tmp_path: Path) -> None:
         error = YtDlpDownloadError("ERROR: wrapper failed")
         error.__cause__ = TimeoutError("socket timed out")
 
@@ -1603,9 +1552,7 @@ class TestDownloadErrorClassification:
         assert exc.value is error
 
 
-def test_failures_do_not_leave_partial_files_or_sidecars(
-    fake_ytdlp: Any, tmp_path: Path
-) -> None:
+def test_failures_do_not_leave_partial_files_or_sidecars(fake_ytdlp: Any, tmp_path: Path) -> None:
     def handler(fake: Any, url: str, download: bool) -> Any:
         path = default_output_path(fake)
         path.write_bytes(b"incomplete")
@@ -1620,7 +1567,6 @@ def test_failures_do_not_leave_partial_files_or_sidecars(
         download_media(extraction, selection, output_dir=tmp_path)
 
     assert list(tmp_path.iterdir()) == []
-
 
 
 def install_concurrent_ytdlp(
@@ -1658,9 +1604,7 @@ def install_concurrent_ytdlp(
         "find_ffprobe",
         lambda executable=None: Path("/fake/tools/ffprobe"),
     )
-    monkeypatch.setattr(
-        downloader_module, "validate_media", lambda *args, **kwargs: None
-    )
+    monkeypatch.setattr(downloader_module, "validate_media", lambda *args, **kwargs: None)
     return FakeYoutubeDL
 
 
@@ -1823,10 +1767,7 @@ class TestConcurrentDownloads:
             )
 
         threads = [
-            start_download_thread(
-                key, lambda key=key: run(key), outcomes, lock
-            )
-            for key in contents
+            start_download_thread(key, lambda key=key: run(key), outcomes, lock) for key in contents
         ]
         for thread in threads:
             thread.join(timeout=10)
@@ -1864,10 +1805,7 @@ class TestConcurrentDownloads:
         local = threading.local()
         outcomes: dict[str, tuple[str, Any]] = {}
         lock = threading.Lock()
-        contents = {
-            key: f"auto-content-{index}".encode()
-            for index, key in enumerate(keys)
-        }
+        contents = {key: f"auto-content-{index}".encode() for index, key in enumerate(keys)}
 
         def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
             path = default_output_path(fake)
@@ -1886,10 +1824,7 @@ class TestConcurrentDownloads:
             )
 
         threads = [
-            start_download_thread(
-                key, lambda key=key: run(key), outcomes, lock
-            )
-            for key in keys
+            start_download_thread(key, lambda key=key: run(key), outcomes, lock) for key in keys
         ]
         for thread in threads:
             thread.join(timeout=10)
@@ -1941,10 +1876,7 @@ class TestConcurrentDownloads:
             )
 
         threads = [
-            start_download_thread(
-                key, lambda key=key: run(key), outcomes, lock
-            )
-            for key in stems
+            start_download_thread(key, lambda key=key: run(key), outcomes, lock) for key in stems
         ]
         for thread in threads:
             thread.join(timeout=10)
@@ -1998,10 +1930,7 @@ class TestConcurrentDownloads:
             )
 
         threads = [
-            start_download_thread(
-                key, lambda key=key: run(key), outcomes, lock
-            )
-            for key in contents
+            start_download_thread(key, lambda key=key: run(key), outcomes, lock) for key in contents
         ]
         for thread in threads:
             thread.join(timeout=10)
@@ -2090,9 +2019,7 @@ class TestConcurrentDownloads:
         assert isinstance(error, NetworkError)
         assert not workspaces["failure"].exists()
         assert workspaces["success"].exists()
-        assert list(output_dir.resolve().iterdir()) == [
-            workspaces["success"].parent
-        ]
+        assert list(output_dir.resolve().iterdir()) == [workspaces["success"].parent]
 
         continue_success.set()
         success_thread.join(timeout=10)
@@ -2101,9 +2028,7 @@ class TestConcurrentDownloads:
         assert status == "ok", result
         assert result.primary_path.name == "Shared.mp4"
         assert result.primary_path.read_bytes() == b"success-content"
-        assert set(output_dir.resolve().iterdir()) == {
-            result.primary_path
-        }
+        assert set(output_dir.resolve().iterdir()) == {result.primary_path}
         assert_no_temporary_artifacts(output_dir.resolve())
 
     def test_final_output_is_not_visible_until_download_completes(
@@ -2151,9 +2076,7 @@ class TestConcurrentDownloads:
         status, result = outcomes["only"]
         assert status == "ok", result
         assert result.primary_path.read_bytes() == b"final-content"
-        assert set(output_dir.resolve().iterdir()) == {
-            result.primary_path
-        }
+        assert set(output_dir.resolve().iterdir()) == {result.primary_path}
         assert_no_temporary_artifacts(output_dir.resolve())
 
     def test_failed_download_can_be_retried_with_same_filename(
@@ -2209,9 +2132,7 @@ class TestConcurrentDownloads:
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
 
-        result = download_media(
-            extraction, selection, output_dir=tmp_path
-        )
+        result = download_media(extraction, selection, output_dir=tmp_path)
 
         assert result.primary_path.name == "Example Video.mp4"
         assert result.primary_path.read_bytes() == b"downloaded media bytes"
@@ -2238,14 +2159,10 @@ class TestDownloadConcurrencyFailureHandling:
         def failing_replace(source: Any, destination: Any) -> None:
             calls.append((Path(source), Path(destination)))
             if len(calls) == 2:
-                raise OSError(
-                    errno.EIO, "replace failed", str(destination)
-                )
+                raise OSError(errno.EIO, "replace failed", str(destination))
             real_replace(source, destination)
 
-        monkeypatch.setattr(
-            downloader_module.os, "replace", failing_replace
-        )
+        monkeypatch.setattr(downloader_module.os, "replace", failing_replace)
 
         with pytest.raises(DownloadError, match="publish") as excinfo:
             download_media(extraction, selection, output_dir=tmp_path)
@@ -2268,16 +2185,12 @@ class TestDownloadConcurrencyFailureHandling:
             raise original
 
         fake_ytdlp(handler=handler)
-        cleanup_error = PermissionError(
-            errno.EACCES, "cleanup denied"
-        )
+        cleanup_error = PermissionError(errno.EACCES, "cleanup denied")
 
         def failing_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
             raise cleanup_error
 
-        monkeypatch.setattr(
-            downloader_module.shutil, "rmtree", failing_rmtree
-        )
+        monkeypatch.setattr(downloader_module.shutil, "rmtree", failing_rmtree)
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
 
@@ -2299,22 +2212,16 @@ class TestDownloadConcurrencyFailureHandling:
         tmp_path: Path,
     ) -> None:
         fake_ytdlp(content=b"published-content")
-        cleanup_error = PermissionError(
-            errno.EACCES, "workspace cleanup denied"
-        )
+        cleanup_error = PermissionError(errno.EACCES, "workspace cleanup denied")
 
         def failing_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
             raise cleanup_error
 
-        monkeypatch.setattr(
-            downloader_module.shutil, "rmtree", failing_rmtree
-        )
+        monkeypatch.setattr(downloader_module.shutil, "rmtree", failing_rmtree)
         extraction = make_extraction()
         selection = select_format(extraction.formats, "720p")
 
-        with pytest.raises(
-            DownloadError, match="workspace cleanup failed"
-        ) as excinfo:
+        with pytest.raises(DownloadError, match="workspace cleanup failed") as excinfo:
             download_media(extraction, selection, output_dir=tmp_path)
 
         assert excinfo.value.__cause__ is cleanup_error
@@ -2380,8 +2287,7 @@ def test_concurrent_download_processes_publish_distinct_outputs(
         entries = list(output_dir.resolve().iterdir())
         assert len(entries) == 2
         assert all(
-            entry.is_dir()
-            and entry.name.startswith(".mediaforge-cli-download-")
+            entry.is_dir() and entry.name.startswith(".mediaforge-cli-download-")
             for entry in entries
         )
         assert not any(entry.name.startswith("Shared") for entry in entries)
@@ -2416,7 +2322,5 @@ def test_concurrent_download_processes_publish_distinct_outputs(
     for path, content in published:
         assert path.parent == output_dir.resolve()
         assert path.read_bytes() == content
-    assert set(output_dir.resolve().iterdir()) == {
-        path for path, _ in published
-    }
+    assert set(output_dir.resolve().iterdir()) == {path for path, _ in published}
     assert_no_temporary_artifacts(output_dir.resolve())

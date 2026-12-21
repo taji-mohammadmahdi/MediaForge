@@ -205,9 +205,7 @@ class TestStageRendering:
         before = stream.getvalue()
 
         reporter.stage("Downloading media")
-        reporter.download_progress(
-            DownloadProgress(status="downloading", format_id="137")
-        )
+        reporter.download_progress(DownloadProgress(status="downloading", format_id="137"))
 
         assert stream.getvalue() == before
 
@@ -310,9 +308,7 @@ class TestDownloadRendering:
     def test_missing_progress_values_are_not_fabricated(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.download_progress(
-                DownloadProgress(status="downloading", format_id="137")
-            )
+            reporter.download_progress(DownloadProgress(status="downloading", format_id="137"))
 
         output = plain(stream)
         assert "Downloading f137" in output
@@ -434,9 +430,7 @@ class TestDownloadRendering:
     def test_finished_download_without_sizes_renders_completion(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.download_progress(
-                DownloadProgress(status="finished", format_id="137")
-            )
+            reporter.download_progress(DownloadProgress(status="finished", format_id="137"))
 
         output = plain(stream)
         assert "Downloaded f137" in output
@@ -462,9 +456,7 @@ class TestDownloadRendering:
     def test_error_download_without_message_renders_failed(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.download_progress(
-                DownloadProgress(status="error", format_id="137")
-            )
+            reporter.download_progress(DownloadProgress(status="error", format_id="137"))
 
         output = plain(stream)
         assert "Download failed (f137)" in output
@@ -602,9 +594,7 @@ class TestProcessingRendering:
     def test_started_without_duration_renders_starting_state(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.processing_progress(
-                ProcessingProgress(status="started", operation="remux")
-            )
+            reporter.processing_progress(ProcessingProgress(status="started", operation="remux"))
 
         output = plain(stream)
         assert "Remuxing media" in output
@@ -650,9 +640,7 @@ class TestProcessingRendering:
     def test_progress_without_information_is_not_fabricated(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.processing_progress(
-                ProcessingProgress(status="progress", operation="merge")
-            )
+            reporter.processing_progress(ProcessingProgress(status="progress", operation="merge"))
 
         output = plain(stream)
         assert "Merging video and audio" in output
@@ -696,9 +684,7 @@ class TestProcessingRendering:
     def test_finished_without_any_information(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.processing_progress(
-                ProcessingProgress(status="finished", operation="merge")
-            )
+            reporter.processing_progress(ProcessingProgress(status="finished", operation="merge"))
 
         output = plain(stream)
         assert "Merged video and audio" in output
@@ -707,12 +693,8 @@ class TestProcessingRendering:
     def test_unknown_operation_uses_generic_descriptions(self) -> None:
         console, stream = make_terminal()
         with TerminalProgress(console, transient=False) as reporter:
-            reporter.processing_progress(
-                ProcessingProgress(status="started", operation="other")
-            )
-            reporter.processing_progress(
-                ProcessingProgress(status="finished", operation="other")
-            )
+            reporter.processing_progress(ProcessingProgress(status="started", operation="other"))
+            reporter.processing_progress(ProcessingProgress(status="finished", operation="other"))
 
         output = plain(stream)
         assert "Processing media" in output

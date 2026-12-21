@@ -58,15 +58,9 @@ class TestWindowsErrorMapping:
     ) -> None:
         error = WindowsStyleOSError(winerror)
 
-        assert (
-            downloader_module._os_error_kind(error)
-            is PermissionDeniedError
-        )
+        assert downloader_module._os_error_kind(error) is PermissionDeniedError
         assert ffmpeg_module._os_error_kind(error) is PermissionDeniedError
-        assert (
-            validation_module._os_error_kind(error)
-            is PermissionDeniedError
-        )
+        assert validation_module._os_error_kind(error) is PermissionDeniedError
 
     def test_unknown_winerror_is_not_misclassified(self) -> None:
         error = WindowsStyleOSError(1234)
@@ -85,15 +79,9 @@ class TestWindowsErrorMapping:
     ) -> None:
         error = OSError(message)
 
-        assert (
-            downloader_module._os_error_kind(error)
-            is PermissionDeniedError
-        )
+        assert downloader_module._os_error_kind(error) is PermissionDeniedError
         assert ffmpeg_module._os_error_kind(error) is PermissionDeniedError
-        assert (
-            validation_module._os_error_kind(error)
-            is PermissionDeniedError
-        )
+        assert validation_module._os_error_kind(error) is PermissionDeniedError
 
 
 def create_fake_executable(directory: Path, name: str) -> Path:

@@ -121,22 +121,14 @@ def clean_diagnostic(
 ) -> str:
     """Normalize, redact, and head/tail-truncate a diagnostic block."""
     cleaned = strip_ansi(text)
-    lines = [
-        " ".join(line.split())
-        for line in cleaned.splitlines()
-        if line.strip()
-    ]
+    lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
     result = redact_sensitive_text("\n".join(lines))
     if len(result) > limit:
         marker = "\n... [truncated] ...\n"
         available = limit - len(marker)
         head = available // 2
         tail = available - head
-        result = (
-            result[:head].rstrip()
-            + marker
-            + result[-tail:].lstrip()
-        )
+        result = result[:head].rstrip() + marker + result[-tail:].lstrip()
     return result
 
 

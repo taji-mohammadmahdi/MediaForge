@@ -38,9 +38,7 @@ _FFPROBE_JSON = (
 )
 
 
-def make_launcher(
-    directory: Path, name: str, body: str
-) -> Path:
+def make_launcher(directory: Path, name: str, body: str) -> Path:
     script = directory / f"{name}.py"
     script.write_text(body, encoding="utf-8")
     if os.name == "nt":
@@ -287,7 +285,8 @@ def assert_mediaforge_reader_threads_finished() -> None:
     alive = [
         thread.name
         for thread in threading.enumerate()
-        if thread.name in (
+        if thread.name
+        in (
             "mediaforge-cli-stdout",
             "mediaforge-cli-stderr",
             "mediaforge-cli-ffmpeg-stderr",
@@ -304,9 +303,7 @@ class TestFFmpegBoundedStderr:
         ffmpeg_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = merge_call(
-            tmp_path, ffmpeg_launcher, monkeypatch, mode="small_failure"
-        )
+        setup = merge_call(tmp_path, ffmpeg_launcher, monkeypatch, mode="small_failure")
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             setup.call()
@@ -323,9 +320,7 @@ class TestFFmpegBoundedStderr:
         ffmpeg_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = merge_call(
-            tmp_path, ffmpeg_launcher, monkeypatch, mode="large_failure"
-        )
+        setup = merge_call(tmp_path, ffmpeg_launcher, monkeypatch, mode="large_failure")
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             setup.call()
@@ -345,9 +340,7 @@ class TestFFmpegBoundedStderr:
         ffmpeg_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = merge_call(
-            tmp_path, ffmpeg_launcher, monkeypatch, mode="large_success"
-        )
+        setup = merge_call(tmp_path, ffmpeg_launcher, monkeypatch, mode="large_success")
 
         result = setup.call()
 
@@ -395,9 +388,7 @@ class TestFFmpegBoundedStderr:
         ffmpeg_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = merge_call(
-            tmp_path, ffmpeg_launcher, monkeypatch, mode="unicode_failure"
-        )
+        setup = merge_call(tmp_path, ffmpeg_launcher, monkeypatch, mode="unicode_failure")
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             setup.call()
@@ -493,9 +484,7 @@ class TestFFprobeBoundedStderr:
         ffprobe_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = inspect_call(
-            tmp_path, ffprobe_launcher, monkeypatch, mode="ok"
-        )
+        setup = inspect_call(tmp_path, ffprobe_launcher, monkeypatch, mode="ok")
 
         inspection = setup.call()
 
@@ -509,9 +498,7 @@ class TestFFprobeBoundedStderr:
         ffprobe_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = inspect_call(
-            tmp_path, ffprobe_launcher, monkeypatch, mode="large_success"
-        )
+        setup = inspect_call(tmp_path, ffprobe_launcher, monkeypatch, mode="large_success")
 
         inspection = setup.call()
 
@@ -524,9 +511,7 @@ class TestFFprobeBoundedStderr:
         ffprobe_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = inspect_call(
-            tmp_path, ffprobe_launcher, monkeypatch, mode="large_failure"
-        )
+        setup = inspect_call(tmp_path, ffprobe_launcher, monkeypatch, mode="large_failure")
 
         with pytest.raises(InvalidMediaFormatError) as excinfo:
             setup.call()
@@ -579,9 +564,7 @@ class TestFFprobeBoundedStderr:
         ffprobe_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = inspect_call(
-            tmp_path, ffprobe_launcher, monkeypatch, mode="unicode_failure"
-        )
+        setup = inspect_call(tmp_path, ffprobe_launcher, monkeypatch, mode="unicode_failure")
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             setup.call()
@@ -599,13 +582,9 @@ class TestFFprobeBoundedStderr:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(validation_module, "PROBE_STDOUT_LIMIT", 32)
-        setup = inspect_call(
-            tmp_path, ffprobe_launcher, monkeypatch, mode="ok"
-        )
+        setup = inspect_call(tmp_path, ffprobe_launcher, monkeypatch, mode="ok")
 
-        with pytest.raises(
-            InvalidMediaFormatError, match="retention limit"
-        ):
+        with pytest.raises(InvalidMediaFormatError, match="retention limit"):
             setup.call()
 
         assert_mediaforge_reader_threads_finished()
@@ -616,9 +595,7 @@ class TestFFprobeBoundedStderr:
         ffprobe_launcher: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        setup = inspect_call(
-            tmp_path, ffprobe_launcher, monkeypatch, mode="large_failure"
-        )
+        setup = inspect_call(tmp_path, ffprobe_launcher, monkeypatch, mode="large_failure")
 
         for _ in range(5):
             with pytest.raises(InvalidMediaFormatError):
@@ -685,11 +662,7 @@ class TestBoundedDiagnosticsUnit:
         assert lines[-1] == "last\n"
 
     def test_iter_bounded_lines_accepts_plain_iterable(self) -> None:
-        lines = list(
-            iter_bounded_lines(
-                ["ok\n", "M" * 50 + "\n"], max_line_chars=12
-            )
-        )
+        lines = list(iter_bounded_lines(["ok\n", "M" * 50 + "\n"], max_line_chars=12))
 
         assert lines[0] == "ok\n"
         assert len(lines[1]) <= 12

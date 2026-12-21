@@ -151,6 +151,7 @@ _UNAVAILABLE_PATTERNS = (
     "premieres in",
 )
 
+
 class _SilentLogger:
     """yt-dlp logger that suppresses direct console output."""
 
@@ -219,9 +220,7 @@ class MediaMetadata:
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_url, str):
-            raise InvalidURLError(
-                "Media URL must be a string"
-            )
+            raise InvalidURLError("Media URL must be a string")
         object.__setattr__(self, "_raw_source_url", self.source_url)
         redacted_source_url = redact_sensitive_text(self.source_url)
         if redacted_source_url != self.source_url:
@@ -239,9 +238,7 @@ class MediaMetadata:
             if value is None:
                 continue
             if not isinstance(value, str):
-                raise ExtractionError(
-                    f"{field_name} must be a string or None"
-                )
+                raise ExtractionError(f"{field_name} must be a string or None")
             cleaned = value.strip()
             normalized = cleaned or None
             if normalized != value:
@@ -251,16 +248,12 @@ class MediaMetadata:
                 if redacted != normalized:
                     object.__setattr__(self, field_name, redacted)
 
-        duration = _validate_optional_field_float(
-            self.duration, "duration"
-        )
+        duration = _validate_optional_field_float(self.duration, "duration")
         if duration != self.duration:
             object.__setattr__(self, "duration", duration)
 
         for field_name in ("width", "height"):
-            normalized_int = _validate_optional_field_int(
-                getattr(self, field_name), field_name
-            )
+            normalized_int = _validate_optional_field_int(getattr(self, field_name), field_name)
             if normalized_int != getattr(self, field_name):
                 object.__setattr__(self, field_name, normalized_int)
 
@@ -268,22 +261,16 @@ class MediaMetadata:
         if fps != self.fps:
             object.__setattr__(self, "fps", fps)
 
-        view_count = _validate_optional_field_nonnegative_int(
-            self.view_count, "view_count"
-        )
+        view_count = _validate_optional_field_nonnegative_int(self.view_count, "view_count")
         if view_count != self.view_count:
             object.__setattr__(self, "view_count", view_count)
 
         upload_date = self.upload_date
         if upload_date is not None:
             if not isinstance(upload_date, date):
-                raise ExtractionError(
-                    "upload_date must be a date or None"
-                )
+                raise ExtractionError("upload_date must be a date or None")
             if isinstance(upload_date, datetime):
-                object.__setattr__(
-                    self, "upload_date", upload_date.date()
-                )
+                object.__setattr__(self, "upload_date", upload_date.date())
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,18 +288,12 @@ class ExtractionResult:
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
-            raise ExtractionError(
-                "metadata must be a MediaMetadata instance"
-            )
+            raise ExtractionError("metadata must be a MediaMetadata instance")
         if not isinstance(self.formats, tuple):
-            raise ExtractionError(
-                "formats must be a tuple of MediaFormat instances"
-            )
+            raise ExtractionError("formats must be a tuple of MediaFormat instances")
         for fmt in self.formats:
             if not isinstance(fmt, MediaFormat):
-                raise ExtractionError(
-                    "formats must contain MediaFormat instances"
-                )
+                raise ExtractionError("formats must contain MediaFormat instances")
 
     @property
     def has_formats(self) -> bool:
@@ -329,20 +310,14 @@ def validate_socket_timeout(socket_timeout: object) -> float | None:
     """Validate an optional positive finite socket timeout in seconds."""
     if socket_timeout is None:
         return None
-    if isinstance(socket_timeout, bool) or not isinstance(
-        socket_timeout, (int, float)
-    ):
+    if isinstance(socket_timeout, bool) or not isinstance(socket_timeout, (int, float)):
         raise TypeError("socket_timeout must be a positive number or None")
     try:
         timeout = float(socket_timeout)
     except OverflowError as exc:
-        raise ValueError(
-            "socket_timeout must be a positive finite number or None"
-        ) from exc
+        raise ValueError("socket_timeout must be a positive finite number or None") from exc
     if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError(
-            "socket_timeout must be a positive finite number or None"
-        )
+        raise ValueError("socket_timeout must be a positive finite number or None")
     return timeout
 
 
@@ -373,77 +348,45 @@ def _first_text(info: Mapping[str, Any], *keys: str) -> str | None:
     return None
 
 
-def _validate_optional_field_float(
-    value: object, name: str
-) -> float | None:
+def _validate_optional_field_float(value: object, name: str) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ExtractionError(
-            f"{name} must be a positive finite number or None"
-        )
+        raise ExtractionError(f"{name} must be a positive finite number or None")
     try:
         number = float(value)
     except OverflowError:
-        raise ExtractionError(
-            f"{name} must be a positive finite number or None"
-        ) from None
+        raise ExtractionError(f"{name} must be a positive finite number or None") from None
     if not math.isfinite(number) or number <= 0:
-        raise ExtractionError(
-            f"{name} must be a positive finite number or None"
-        )
+        raise ExtractionError(f"{name} must be a positive finite number or None")
     return number
 
 
-def _validate_optional_field_int(
-    value: object, name: str
-) -> int | None:
+def _validate_optional_field_int(value: object, name: str) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ExtractionError(
-            f"{name} must be a positive integer or None"
-        )
+        raise ExtractionError(f"{name} must be a positive integer or None")
     if isinstance(value, float):
-        if (
-            not math.isfinite(value)
-            or value <= 0
-            or not value.is_integer()
-        ):
-            raise ExtractionError(
-                f"{name} must be a positive integer or None"
-            )
+        if not math.isfinite(value) or value <= 0 or not value.is_integer():
+            raise ExtractionError(f"{name} must be a positive integer or None")
         return int(value)
     if value <= 0:
-        raise ExtractionError(
-            f"{name} must be a positive integer or None"
-        )
+        raise ExtractionError(f"{name} must be a positive integer or None")
     return value
 
 
-def _validate_optional_field_nonnegative_int(
-    value: object, name: str
-) -> int | None:
+def _validate_optional_field_nonnegative_int(value: object, name: str) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ExtractionError(
-            f"{name} must be a non-negative integer or None"
-        )
+        raise ExtractionError(f"{name} must be a non-negative integer or None")
     if isinstance(value, float):
-        if (
-            not math.isfinite(value)
-            or value < 0
-            or not value.is_integer()
-        ):
-            raise ExtractionError(
-                f"{name} must be a non-negative integer or None"
-            )
+        if not math.isfinite(value) or value < 0 or not value.is_integer():
+            raise ExtractionError(f"{name} must be a non-negative integer or None")
         return int(value)
     if value < 0:
-        raise ExtractionError(
-            f"{name} must be a non-negative integer or None"
-        )
+        raise ExtractionError(f"{name} must be a non-negative integer or None")
     return value
 
 
@@ -489,9 +432,7 @@ def _parse_upload_date(value: Any) -> date | None:
         return None
 
 
-def _build_metadata(
-    info: Mapping[str, Any], source_url: str
-) -> MediaMetadata:
+def _build_metadata(info: Mapping[str, Any], source_url: str) -> MediaMetadata:
     return MediaMetadata(
         source_url=source_url,
         webpage_url=_optional_text(info.get("webpage_url")),
@@ -520,26 +461,18 @@ def _build_result(info: Any, source_url: str) -> ExtractionResult:
     if info is None:
         raise ExtractionError("Media extraction returned no information")
     if not isinstance(info, Mapping):
-        raise ExtractionError(
-            "Media extraction returned an unexpected result type"
-        )
+        raise ExtractionError("Media extraction returned an unexpected result type")
     if _is_collection(info):
-        raise UnsupportedURLError(
-            "Playlist and multi-item media extraction is not supported"
-        )
+        raise UnsupportedURLError("Playlist and multi-item media extraction is not supported")
 
     raw_formats = info.get("formats")
     if not isinstance(raw_formats, (list, tuple)) or not raw_formats:
-        raise ExtractionError(
-            "Media extraction returned no available formats"
-        )
+        raise ExtractionError("Media extraction returned no available formats")
 
     try:
         parsed_formats = parse_formats(raw_formats)
     except InvalidFormatError as exc:
-        raise ExtractionError(
-            f"Media extraction returned invalid format data: {exc}"
-        ) from exc
+        raise ExtractionError(f"Media extraction returned invalid format data: {exc}") from exc
 
     return ExtractionResult(
         metadata=_build_metadata(info, source_url),
@@ -553,9 +486,7 @@ def _analysis_text(messages: list[str]) -> str:
     return without_urls.lower()
 
 
-def _classify_extraction_error(
-    exc: BaseException, url: str
-) -> MediaForgeError:
+def _classify_extraction_error(exc: BaseException, url: str) -> MediaForgeError:
     chain = list(_iter_exception_chain(exc))
     redact_exception_chain_in_place(exc)
     messages = _collect_messages(chain)
@@ -569,14 +500,10 @@ def _classify_extraction_error(
 
     for item in chain:
         if isinstance(item, UnsupportedError):
-            return UnsupportedURLError(
-                item_message(item, f"Unsupported media URL: {safe_url}")
-            )
+            return UnsupportedURLError(item_message(item, f"Unsupported media URL: {safe_url}"))
         if isinstance(item, GeoRestrictedError):
             return MediaUnavailableError(
-                item_message(
-                    item, f"Media is not available in this region: {safe_url}"
-                )
+                item_message(item, f"Media is not available in this region: {safe_url}")
             )
         if isinstance(item, UserNotLive):
             return MediaUnavailableError(
@@ -588,8 +515,7 @@ def _classify_extraction_error(
                 return AuthenticationRequiredError(
                     item_message(
                         item,
-                        "Authentication required to access media "
-                        f"(HTTP {status})",
+                        f"Authentication required to access media (HTTP {status})",
                     )
                 )
             if status in (404, 410):
@@ -597,55 +523,40 @@ def _classify_extraction_error(
                     item_message(item, f"Media is not available (HTTP {status})")
                 )
             return NetworkError(
-                item_message(
-                    item, f"Network error while extracting media (HTTP {status})"
-                )
+                item_message(item, f"Network error while extracting media (HTTP {status})")
             )
         if isinstance(item, TransportError):
             return NetworkError(
-                item_message(
-                    item, f"Network error while extracting media from {safe_url}"
-                )
+                item_message(item, f"Network error while extracting media from {safe_url}")
             )
         if isinstance(item, RequestError):
             return NetworkError(
-                item_message(
-                    item, f"Network error while extracting media from {safe_url}"
-                )
+                item_message(item, f"Network error while extracting media from {safe_url}")
             )
         if isinstance(
             item,
             (TimeoutError, ConnectionError, socket.gaierror, ssl.SSLError),
         ):
             return NetworkError(
-                item_message(
-                    item, f"Network error while extracting media from {safe_url}"
-                )
+                item_message(item, f"Network error while extracting media from {safe_url}")
             )
 
     if any(pattern in analysis for pattern in _INVALID_URL_PATTERNS):
         return InvalidURLError(primary or f"Invalid media URL: {safe_url}")
 
     if any(pattern in analysis for pattern in _UNSUPPORTED_URL_PATTERNS):
-        return UnsupportedURLError(
-            primary or f"Unsupported media URL: {safe_url}"
-        )
+        return UnsupportedURLError(primary or f"Unsupported media URL: {safe_url}")
 
     if any(pattern in analysis for pattern in _AUTH_PATTERNS):
         return AuthenticationRequiredError(
-            primary
-            or f"Authentication or access permission is required for {safe_url}"
+            primary or f"Authentication or access permission is required for {safe_url}"
         )
 
     if any(pattern in analysis for pattern in _UNAVAILABLE_PATTERNS):
-        return MediaUnavailableError(
-            primary or f"Media is unavailable at {safe_url}"
-        )
+        return MediaUnavailableError(primary or f"Media is unavailable at {safe_url}")
 
     if any(pattern in analysis for pattern in _NETWORK_PATTERNS):
-        return NetworkError(
-            primary or f"Network error while extracting media from {safe_url}"
-        )
+        return NetworkError(primary or f"Network error while extracting media from {safe_url}")
 
     if primary:
         return ExtractionError(f"Media extraction failed: {primary}")

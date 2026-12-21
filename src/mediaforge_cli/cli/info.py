@@ -61,10 +61,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _field(console: Console, label: str, value: object) -> None:
-    console.print(
-        f"[bold]{label}:[/bold] "
-        f"{escape(redact_sensitive_text(str(value)))}"
-    )
+    console.print(f"[bold]{label}:[/bold] {escape(redact_sensitive_text(str(value)))}")
 
 
 def _format_type(fmt: MediaFormat) -> str:

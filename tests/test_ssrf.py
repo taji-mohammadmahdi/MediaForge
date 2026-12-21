@@ -246,9 +246,7 @@ class TestRestrictedAddressClassification:
             ),
         ],
     )
-    def test_address_classification(
-        self, address: str, expected: bool
-    ) -> None:
+    def test_address_classification(self, address: str, expected: bool) -> None:
         assert is_restricted_address(ipaddress.ip_address(address)) is expected
 
     @pytest.mark.parametrize(
@@ -264,9 +262,7 @@ class TestRestrictedAddressClassification:
             ("example.com", None),
         ],
     )
-    def test_legacy_numeric_ip_parsing(
-        self, literal: str, expected: str | None
-    ) -> None:
+    def test_legacy_numeric_ip_parsing(self, literal: str, expected: str | None) -> None:
         parsed = parse_ip_literal(literal)
         assert (str(parsed) if parsed is not None else None) == expected
 
@@ -343,9 +339,7 @@ class TestPublicURLValidation:
             "http://example.com../video",
         ],
     )
-    def test_rejects_restricted_or_ambiguous_destinations(
-        self, url: str
-    ) -> None:
+    def test_rejects_restricted_or_ambiguous_destinations(self, url: str) -> None:
         with pytest.raises(InvalidURLError):
             validate_media_url(url)
 
@@ -370,10 +364,7 @@ class TestPublicURLValidation:
         assert validate_transport_url(data_url, allow_data=True) == data_url
 
     def test_public_validator_returns_stripped_url(self) -> None:
-        assert (
-            validate_public_url("  https://example.com/video\n")
-            == "https://example.com/video"
-        )
+        assert validate_public_url("  https://example.com/video\n") == "https://example.com/video"
 
     def test_restricted_url_is_rejected_before_ytdlp_construction(
         self,
@@ -415,9 +406,7 @@ class TestHostnameResolutionBoundary:
         calls = _install_dns(monkeypatch, {"private.test": "127.0.0.1"})
 
         with pytest.raises(NetworkError, match="non-public|Blocked"):
-            extract_media(
-                f"http://private.test:{port}/page", socket_timeout=2.0
-            )
+            extract_media(f"http://private.test:{port}/page", socket_timeout=2.0)
 
         assert any(host == "private.test" for host, _ in calls)
         assert server.hits == []
@@ -434,9 +423,7 @@ class TestHostnameResolutionBoundary:
         )
 
         with pytest.raises(NetworkError, match="127.0.0.1|non-public"):
-            extract_media(
-                f"http://mixed.test:{port}/page", socket_timeout=2.0
-            )
+            extract_media(f"http://mixed.test:{port}/page", socket_timeout=2.0)
 
         assert server.hits == []
 
@@ -448,11 +435,7 @@ class TestHostnameResolutionBoundary:
         server, port = local_server
         _install_dns(
             monkeypatch,
-            {
-                "unresolvable.test": socket.gaierror(
-                    "controlled DNS failure"
-                )
-            },
+            {"unresolvable.test": socket.gaierror("controlled DNS failure")},
         )
 
         with pytest.raises(NetworkError, match="Could not resolve"):
@@ -472,9 +455,7 @@ class TestHostnameResolutionBoundary:
         _allow_fixture_loopback(monkeypatch)
         _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
 
-        result = extract_media(
-            f"http://public.test:{port}/page", socket_timeout=2.0
-        )
+        result = extract_media(f"http://public.test:{port}/page", socket_timeout=2.0)
 
         assert "SSRF Fixture Page" in (result.metadata.title or "")
         assert result.formats
@@ -503,9 +484,7 @@ class TestHostnameResolutionBoundary:
             "socket_timeout": 2.0,
         }
         with SecureYoutubeDL(options) as ydl:
-            response = ydl.urlopen(
-                Request(f"http://rebind.test:{port}/page")
-            )
+            response = ydl.urlopen(Request(f"http://rebind.test:{port}/page"))
             try:
                 body = response.read()
             finally:
@@ -552,13 +531,9 @@ class TestHostnameResolutionBoundary:
                 pass
 
         monkeypatch.setattr(socket, "getaddrinfo", fake_gai)
-        monkeypatch.setattr(
-            _network.socket, "socket", FakeSocket
-        )
+        monkeypatch.setattr(_network.socket, "socket", FakeSocket)
 
-        sock = _network._guarded_create_connection(
-            ("public.example", 443), 1.0
-        )
+        sock = _network._guarded_create_connection(("public.example", 443), 1.0)
 
         assert isinstance(sock, FakeSocket)
         assert gai_calls == [("public.example", 443)]
@@ -583,9 +558,7 @@ class TestHostnameResolutionBoundary:
             ],
         )
 
-        with pytest.raises(
-            _network.RestrictedNetworkError, match="non-public"
-        ):
+        with pytest.raises(_network.RestrictedNetworkError, match="non-public"):
             resolve_and_validate_host("ipv6.example", 443)
 
 
@@ -600,9 +573,7 @@ class TestRedirectBoundary:
         _allow_fixture_loopback(monkeypatch)
         _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
 
-        result = extract_media(
-            f"http://public.test:{port}/redirect", socket_timeout=2.0
-        )
+        result = extract_media(f"http://public.test:{port}/redirect", socket_timeout=2.0)
 
         assert "SSRF Fixture Page" in (result.metadata.title or "")
         assert ("GET", "/redirect") in server.hits
@@ -614,9 +585,7 @@ class TestRedirectBoundary:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         server, port = local_server
-        server.redirects["/redirect-private"] = (
-            f"http://127.0.0.2:{port}/private"
-        )
+        server.redirects["/redirect-private"] = f"http://127.0.0.2:{port}/private"
         _allow_fixture_loopback(monkeypatch, "127.0.0.1")
         _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
 
@@ -634,9 +603,7 @@ class TestRedirectBoundary:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         server, port = local_server
-        server.redirects["/redirect-private-host"] = (
-            f"http://private.test:{port}/private"
-        )
+        server.redirects["/redirect-private-host"] = f"http://private.test:{port}/private"
         _allow_fixture_loopback(monkeypatch, "127.0.0.1")
         _install_dns(
             monkeypatch,
@@ -683,9 +650,7 @@ class TestRedirectBoundary:
         _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
 
         with pytest.raises(NetworkError, match="redirect loop|HTTP Error"):
-            extract_media(
-                f"http://public.test:{port}/loop", socket_timeout=2.0
-            )
+            extract_media(f"http://public.test:{port}/loop", socket_timeout=2.0)
 
         assert 1 <= len(server.hits) <= 10
 
@@ -728,9 +693,7 @@ class TestDownloadBoundary:
             "validate_media",
             lambda *args, **kwargs: None,
         )
-        extraction = _make_download_extraction(
-            f"http://public.test:{port}/video.mp4"
-        )
+        extraction = _make_download_extraction(f"http://public.test:{port}/video.mp4")
         selection = select_format(extraction.formats, "best")
 
         result = downloader_module.download_media(
@@ -764,9 +727,7 @@ class TestDownloadBoundary:
             "validate_media",
             lambda *args, **kwargs: None,
         )
-        extraction = _make_download_extraction(
-            f"http://public.test:{port}/video.mp4"
-        )
+        extraction = _make_download_extraction(f"http://public.test:{port}/video.mp4")
         selection = select_format(extraction.formats, "best")
 
         with pytest.raises(NetworkError, match="non-public|Blocked"):
@@ -787,9 +748,7 @@ class TestDownloadBoundary:
         tmp_path: Path,
     ) -> None:
         server, port = local_server
-        server.redirects["/video-redirect"] = (
-            f"http://127.0.0.2:{port}/video.mp4"
-        )
+        server.redirects["/video-redirect"] = f"http://127.0.0.2:{port}/video.mp4"
         _allow_fixture_loopback(monkeypatch, "127.0.0.1")
         _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
         monkeypatch.setattr(
@@ -802,9 +761,7 @@ class TestDownloadBoundary:
             "validate_media",
             lambda *args, **kwargs: None,
         )
-        extraction = _make_download_extraction(
-            f"http://public.test:{port}/video-redirect"
-        )
+        extraction = _make_download_extraction(f"http://public.test:{port}/video-redirect")
         selection = select_format(extraction.formats, "best")
 
         with pytest.raises(NetworkError, match="restricted|non-public"):
@@ -882,7 +839,5 @@ class TestYtDlpSurface:
             format=SimpleNamespace(format_id="mp4"),
             output_template=str(Path("/tmp/out.%(ext)s")),
         )
-        options = downloader_module._build_download_options(
-            plan, 2.0, None, None
-        )
+        options = downloader_module._build_download_options(plan, 2.0, None, None)
         assert options["external_downloader"] == {"default": "native"}

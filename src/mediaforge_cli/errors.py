@@ -44,9 +44,7 @@ class MediaForgeError(Exception):
 
     def __init__(self, *args: object) -> None:
         redacted = tuple(
-            redact_sensitive_text(argument)
-            if isinstance(argument, str)
-            else argument
+            redact_sensitive_text(argument) if isinstance(argument, str) else argument
             for argument in args
         )
         super().__init__(*redacted)
@@ -136,19 +134,13 @@ class FFmpegExecutionError(FFmpegError):
         redacted_message = redact_sensitive_text(message)
         redacted_command = (
             tuple(
-                redact_sensitive_text(argument)
-                if isinstance(argument, str)
-                else argument
+                redact_sensitive_text(argument) if isinstance(argument, str) else argument
                 for argument in command
             )
             if command is not None
             else None
         )
-        redacted_stderr = (
-            redact_sensitive_text(stderr)
-            if isinstance(stderr, str)
-            else stderr
-        )
+        redacted_stderr = redact_sensitive_text(stderr) if isinstance(stderr, str) else stderr
         super().__init__(redacted_message)
         self.command: tuple[str, ...] | None = redacted_command
         self.returncode = returncode

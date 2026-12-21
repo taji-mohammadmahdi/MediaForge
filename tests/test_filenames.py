@@ -280,16 +280,12 @@ class TestUniquePath:
             unique_path(desired, max_attempts=1)
 
     @pytest.mark.parametrize("max_attempts", [0, -1])
-    def test_rejects_non_positive_max_attempts(
-        self, tmp_path: Path, max_attempts: int
-    ) -> None:
+    def test_rejects_non_positive_max_attempts(self, tmp_path: Path, max_attempts: int) -> None:
         with pytest.raises(ValueError):
             unique_path(tmp_path / "video.mp4", max_attempts=max_attempts)
 
     @pytest.mark.parametrize("max_attempts", [True, 1.5, "5"])
-    def test_rejects_non_integer_max_attempts(
-        self, tmp_path: Path, max_attempts: object
-    ) -> None:
+    def test_rejects_non_integer_max_attempts(self, tmp_path: Path, max_attempts: object) -> None:
         with pytest.raises(TypeError):
             unique_path(
                 tmp_path / "video.mp4",

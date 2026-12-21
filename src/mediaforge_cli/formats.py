@@ -97,9 +97,7 @@ class MediaFormat:
         ):
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, str):
-                raise InvalidFormatError(
-                    f"{field_name} must be a string or None"
-                )
+                raise InvalidFormatError(f"{field_name} must be a string or None")
         note = self.format_note
         if isinstance(note, str):
             redacted_note = redact_sensitive_text(note)
@@ -117,43 +115,28 @@ class MediaFormat:
             if value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise InvalidFormatError(
-                    f"{field_name} must be a positive integer or None"
-                )
+                raise InvalidFormatError(f"{field_name} must be a positive integer or None")
             if isinstance(value, float):
-                if (
-                    not math.isfinite(value)
-                    or value <= 0
-                    or not value.is_integer()
-                ):
-                    raise InvalidFormatError(
-                        f"{field_name} must be a positive integer or None"
-                    )
+                if not math.isfinite(value) or value <= 0 or not value.is_integer():
+                    raise InvalidFormatError(f"{field_name} must be a positive integer or None")
                 object.__setattr__(self, field_name, int(value))
             elif value <= 0:
-                raise InvalidFormatError(
-                    f"{field_name} must be a positive integer or None"
-                )
+                raise InvalidFormatError(f"{field_name} must be a positive integer or None")
 
         for field_name in ("fps", "tbr", "vbr", "abr"):
             value = getattr(self, field_name)
             if value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise InvalidFormatError(
-                    f"{field_name} must be a positive number when provided"
-                )
+                raise InvalidFormatError(f"{field_name} must be a positive number when provided")
             try:
                 number = float(value)
             except OverflowError:
                 raise InvalidFormatError(
-                    f"{field_name} must be a finite positive number when "
-                    "provided"
+                    f"{field_name} must be a finite positive number when provided"
                 ) from None
             if not math.isfinite(number) or number <= 0:
-                raise InvalidFormatError(
-                    f"{field_name} must be a positive number when provided"
-                )
+                raise InvalidFormatError(f"{field_name} must be a positive number when provided")
             if isinstance(value, int):
                 object.__setattr__(self, field_name, number)
 
@@ -180,9 +163,7 @@ class MediaFormat:
 
         raw_id = data.get("format_id")
         if not isinstance(raw_id, str) or not raw_id.strip():
-            raise InvalidFormatError(
-                "Format data must include a non-empty string 'format_id'"
-            )
+            raise InvalidFormatError("Format data must include a non-empty string 'format_id'")
 
         ext = _coerce_text(data.get("ext"))
         if ext is not None:
@@ -285,16 +266,14 @@ def parse_quality(value: Quality | str) -> Quality:
         return value
     if not isinstance(value, str):
         raise InvalidQualityError(
-            f"Unsupported quality {value!r}. "
-            f"Supported qualities: {_supported_qualities_text()}."
+            f"Unsupported quality {value!r}. Supported qualities: {_supported_qualities_text()}."
         )
     normalized = value.strip().lower()
     try:
         return Quality(normalized)
     except ValueError as exc:
         raise InvalidQualityError(
-            f"Unsupported quality {value!r}. "
-            f"Supported qualities: {_supported_qualities_text()}."
+            f"Unsupported quality {value!r}. Supported qualities: {_supported_qualities_text()}."
         ) from exc
 
 
@@ -314,30 +293,20 @@ class FormatSelection:
 
     def __post_init__(self) -> None:
         if self.video is not None and not isinstance(self.video, MediaFormat):
-            raise InvalidFormatError(
-                "video must be a MediaFormat or None"
-            )
+            raise InvalidFormatError("video must be a MediaFormat or None")
         if self.audio is not None and not isinstance(self.audio, MediaFormat):
-            raise InvalidFormatError(
-                "audio must be a MediaFormat or None"
-            )
+            raise InvalidFormatError("audio must be a MediaFormat or None")
         if self.video is None and self.audio is None:
-            raise InvalidFormatError(
-                "FormatSelection requires at least one selected format"
-            )
+            raise InvalidFormatError("FormatSelection requires at least one selected format")
         if (
             self.video is not None
             and not self.video.has_video
             and not _has_unknown_streams(self.video)
         ):
-            raise InvalidFormatError(
-                "Selected video format must contain a video stream"
-            )
+            raise InvalidFormatError("Selected video format must contain a video stream")
         if self.audio is not None:
             if not self.audio.has_audio or self.audio.has_video:
-                raise InvalidFormatError(
-                    "Selected audio format must be an audio-only format"
-                )
+                raise InvalidFormatError("Selected audio format must be an audio-only format")
             if self.video is not None and self.video.has_audio:
                 raise InvalidFormatError(
                     "A video format containing audio cannot be combined with "
@@ -401,9 +370,7 @@ def _normalize_formats(formats: Iterable[MediaFormat]) -> list[MediaFormat]:
     normalized = list(formats)
     for fmt in normalized:
         if not isinstance(fmt, MediaFormat):
-            raise InvalidFormatError(
-                "formats must contain MediaFormat instances"
-            )
+            raise InvalidFormatError("formats must contain MediaFormat instances")
     return normalized
 
 
@@ -470,20 +437,15 @@ def select_format(
     parsed_quality = parse_quality(quality)
     available = _normalize_formats(formats)
     if not available:
-        raise FormatUnavailableError(
-            "No media formats are available for selection"
-        )
+        raise FormatUnavailableError("No media formats are available for selection")
 
     max_height = parsed_quality.max_height
     video_formats = [fmt for fmt in available if fmt.has_video]
-    audio_only_formats = [
-        fmt for fmt in available if fmt.has_audio and not fmt.has_video
-    ]
+    audio_only_formats = [fmt for fmt in available if fmt.has_audio and not fmt.has_video]
     eligible_video = [
         fmt
         for fmt in video_formats
-        if max_height is None
-        or (fmt.height is not None and fmt.height <= max_height)
+        if max_height is None or (fmt.height is not None and fmt.height <= max_height)
     ]
 
     if eligible_video:
@@ -509,20 +471,15 @@ def select_format(
     if audio_only_formats:
         return FormatSelection(audio=max(audio_only_formats, key=_audio_score))
 
-    unknown_formats = [
-        fmt for fmt in available if _has_unknown_streams(fmt)
-    ]
+    unknown_formats = [fmt for fmt in available if _has_unknown_streams(fmt)]
     if unknown_formats:
         eligible_unknown = [
             fmt
             for fmt in unknown_formats
-            if max_height is None
-            or (fmt.height is not None and fmt.height <= max_height)
+            if max_height is None or (fmt.height is not None and fmt.height <= max_height)
         ]
         if eligible_unknown:
-            return FormatSelection(
-                video=max(eligible_unknown, key=_video_score)
-            )
+            return FormatSelection(video=max(eligible_unknown, key=_video_score))
         if max_height is not None:
             raise FormatUnavailableError(
                 f"No video format at or below {max_height}p is available "
@@ -530,9 +487,7 @@ def select_format(
                 f"{_available_heights_text(unknown_formats)})"
             )
 
-    raise FormatUnavailableError(
-        "No usable video or audio format is available"
-    )
+    raise FormatUnavailableError("No usable video or audio format is available")
 
 
 def select_formats_by_id(
@@ -567,9 +522,7 @@ def select_formats_by_id(
             "Format specification must contain one or two non-empty format IDs"
         )
     if len(set(parts)) != len(parts):
-        raise InvalidFormatError(
-            f"Format specification contains duplicate IDs: {format_spec!r}"
-        )
+        raise InvalidFormatError(f"Format specification contains duplicate IDs: {format_spec!r}")
 
     available = _normalize_formats(formats)
     formats_by_id: dict[str, MediaFormat] = {}
@@ -579,9 +532,7 @@ def select_formats_by_id(
     missing = [part for part in parts if part not in formats_by_id]
     if missing:
         missing_text = ", ".join(repr(item) for item in missing)
-        raise FormatUnavailableError(
-            f"Requested format ID(s) not available: {missing_text}"
-        )
+        raise FormatUnavailableError(f"Requested format ID(s) not available: {missing_text}")
 
     selected = [formats_by_id[part] for part in parts]
     if len(selected) == 1:
@@ -602,9 +553,7 @@ def select_formats_by_id(
         )
 
     video_formats = [fmt for fmt in selected if fmt.has_video]
-    audio_formats = [
-        fmt for fmt in selected if fmt.has_audio and not fmt.has_video
-    ]
+    audio_formats = [fmt for fmt in selected if fmt.has_audio and not fmt.has_video]
     if len(video_formats) != 1 or len(audio_formats) != 1:
         raise InvalidFormatError(
             "A two-part format specification must contain one video format "

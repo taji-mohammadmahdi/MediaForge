@@ -185,9 +185,7 @@ def install_fake_ytdlp(
         def __exit__(self, *args: object) -> bool:
             return False
 
-        def extract_info(
-            self, url: str, download: bool = True
-        ) -> dict[str, Any]:
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
             self.calls.append((url, download))
             if handler is not None:
                 return handler(self, url, download)
@@ -221,11 +219,7 @@ def install_fake_ytdlp(
                         "info_dict": info,
                     }
                 )
-            return {
-                "requested_downloads": [
-                    {"format_id": format_id, "filepath": str(path)}
-                ]
-            }
+            return {"requested_downloads": [{"format_id": format_id, "filepath": str(path)}]}
 
     monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
     return FakeYoutubeDL
@@ -419,14 +413,8 @@ class TestFullCliDownloadLifecycle:
         assert info.duration is not None
         assert abs(info.duration - 0.6) <= 1.0
         assert len(fake.instances) == 2
-        assert all(
-            instance.options["noprogress"] is True
-            for instance in fake.instances
-        )
-        assert all(
-            instance.options["format"] in ("137", "140")
-            for instance in fake.instances
-        )
+        assert all(instance.options["noprogress"] is True for instance in fake.instances)
+        assert all(instance.options["format"] in ("137", "140") for instance in fake.instances)
         summary = plain(stdout)
         assert "Title: Lecture" in summary
         assert "Format: 137+140" in summary

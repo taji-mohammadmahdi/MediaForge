@@ -51,9 +51,7 @@ from mediaforge_cli._redact import (
 from mediaforge_cli.errors import InvalidURLError
 
 _HOSTNAME_MAX_LENGTH = 253
-_UNICODE_DOTS = str.maketrans(
-    {"\u3002": ".", "\uff0e": ".", "\uff61": "."}
-)
+_UNICODE_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
 _LOCALHOST_NAMES = frozenset(
     {
         "localhost",
@@ -126,9 +124,7 @@ def _normalize_hostname(hostname: str) -> str:
 
 def _is_localhost_name(hostname: str) -> bool:
     normalized = _normalize_hostname(hostname)
-    return normalized in _LOCALHOST_NAMES or normalized.endswith(
-        _INTERNAL_SUFFIXES
-    )
+    return normalized in _LOCALHOST_NAMES or normalized.endswith(_INTERNAL_SUFFIXES)
 
 
 def parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -202,9 +198,7 @@ def _validate_public_hostname(
 ) -> str:
     def fail(detail: str) -> Exception:
         safe_url = redact_sensitive_text(str(url))
-        return error_type(
-            f"Invalid or restricted media URL ({detail}): {safe_url!r}"
-        )
+        return error_type(f"Invalid or restricted media URL ({detail}): {safe_url!r}")
 
     if not hostname:
         raise fail("missing host")
@@ -234,10 +228,7 @@ def _validate_http_url(url: object) -> str:
     candidate = url.strip()
     if not candidate:
         raise InvalidURLError("Media URL must not be empty")
-    if any(
-        char.isspace() or ord(char) < 32 or ord(char) == 127
-        for char in candidate
-    ):
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in candidate):
         raise InvalidURLError(f"Invalid media URL: {safe_url!r}")
     if "\\" in candidate:
         raise InvalidURLError(f"Invalid media URL: {safe_url!r}")
@@ -256,9 +247,7 @@ def _validate_http_url(url: object) -> str:
             f"Unsupported URL scheme in {safe_url!r}; only http and https are supported"
         )
     if not hostname:
-        raise InvalidURLError(
-            f"Invalid media URL (missing host): {safe_url!r}"
-        )
+        raise InvalidURLError(f"Invalid media URL (missing host): {safe_url!r}")
     if port == 0:
         raise InvalidURLError(f"Invalid media URL (port 0): {safe_url!r}")
     _validate_public_hostname(hostname, candidate)
@@ -299,16 +288,11 @@ def validate_proxy_url(proxy: object) -> str | None:
     candidate = proxy.strip()
     if not candidate:
         raise ValueError("proxy must be a non-empty string or None")
-    if any(
-        char.isspace() or ord(char) < 32 or ord(char) == 127
-        for char in candidate
-    ):
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in candidate):
         raise ValueError(f"Invalid proxy URL: {safe_proxy!r}")
     if "\\" in candidate:
         raise ValueError(f"Invalid proxy URL: {safe_proxy!r}")
-    parse_candidate = (
-        candidate if "://" in candidate else f"http://{candidate}"
-    )
+    parse_candidate = candidate if "://" in candidate else f"http://{candidate}"
     try:
         parsed = urllib.parse.urlsplit(parse_candidate)
         port = parsed.port
@@ -320,13 +304,10 @@ def validate_proxy_url(proxy: object) -> str | None:
     if scheme not in _PROXY_SCHEMES:
         supported = ", ".join(sorted(_PROXY_SCHEMES))
         raise ValueError(
-            f"Unsupported proxy scheme in {safe_proxy!r}; expected one of: "
-            f"{supported}"
+            f"Unsupported proxy scheme in {safe_proxy!r}; expected one of: {supported}"
         )
     if not hostname:
-        raise ValueError(
-            f"Invalid proxy URL (missing host): {safe_proxy!r}"
-        )
+        raise ValueError(f"Invalid proxy URL (missing host): {safe_proxy!r}")
     if port == 0:
         raise ValueError(f"Invalid proxy URL (port 0): {safe_proxy!r}")
     return candidate
@@ -354,8 +335,7 @@ def resolve_and_validate_host(
     normalized_host = _normalize_hostname(host)
     if _is_localhost_name(normalized_host):
         raise RestrictedNetworkError(
-            f"Blocked network destination: localhost host {hostname!r}"
-            f"{_url_suffix(original_url)}"
+            f"Blocked network destination: localhost host {hostname!r}{_url_suffix(original_url)}"
         )
     literal = parse_ip_literal(normalized_host)
     if literal is not None:
@@ -371,8 +351,7 @@ def resolve_and_validate_host(
         results = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
     except (OSError, UnicodeError) as exc:
         raise RestrictedNetworkError(
-            f"Could not resolve network destination {hostname!r}"
-            f"{_url_suffix(original_url)}: {exc}"
+            f"Could not resolve network destination {hostname!r}{_url_suffix(original_url)}: {exc}"
         ) from exc
     if not results:
         raise RestrictedNetworkError(
@@ -559,16 +538,11 @@ class _RestrictedRedirectHandler(_YtDlpRedirectHandler):
             except ValueError as exc:
                 redact_exception_chain_in_place(exc)
                 raise RestrictedNetworkError(
-                    f"Invalid redirect URL "
-                    f"{redact_sensitive_text(resolved)!r}: {exc}"
+                    f"Invalid redirect URL {redact_sensitive_text(resolved)!r}: {exc}"
                 ) from exc
             if hostname:
-                resolve_and_validate_host(
-                    hostname, port, original_url=resolved
-                )
-        return super().redirect_request(
-            req, fp, code, msg, headers, newurl
-        )
+                resolve_and_validate_host(hostname, port, original_url=resolved)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class UrllibRH(_BaseUrllibRH):
@@ -589,9 +563,7 @@ class UrllibRH(_BaseUrllibRH):
             _YtDlpProxyHandler(proxies),
             _RestrictedHTTPHandler(
                 debuglevel=int(bool(self.verbose)),
-                context=self._make_sslcontext(
-                    legacy_ssl_support=legacy_ssl_support
-                ),
+                context=self._make_sslcontext(legacy_ssl_support=legacy_ssl_support),
                 source_address=self.source_address,
                 proxy_endpoints=proxy_endpoints,
             ),
@@ -618,13 +590,10 @@ class UrllibRH(_BaseUrllibRH):
             except ValueError as exc:
                 redact_exception_chain_in_place(exc)
                 raise RestrictedNetworkError(
-                    f"Invalid network URL "
-                    f"{redact_sensitive_text(request.url)!r}: {exc}"
+                    f"Invalid network URL {redact_sensitive_text(request.url)!r}: {exc}"
                 ) from exc
             if hostname:
-                resolve_and_validate_host(
-                    hostname, port, original_url=request.url
-                )
+                resolve_and_validate_host(hostname, port, original_url=request.url)
         return super()._send(request)
 
 
@@ -637,8 +606,7 @@ def _validate_download_url(url: Any) -> None:
     except ValueError as exc:
         redact_exception_chain_in_place(exc)
         raise RestrictedNetworkError(
-            f"Invalid download URL "
-            f"{redact_sensitive_text(candidate)!r}: {exc}"
+            f"Invalid download URL {redact_sensitive_text(candidate)!r}: {exc}"
         ) from exc
     if scheme:
         validate_transport_url(candidate, allow_data=True)
@@ -649,9 +617,7 @@ def _validate_download_url(url: Any) -> None:
 def _validate_download_info_urls(info: Mapping[str, Any]) -> None:
     requested = info.get("requested_formats")
     if isinstance(requested, (list, tuple)) and requested:
-        formats: list[Mapping[str, Any]] = [
-            item for item in requested if isinstance(item, Mapping)
-        ]
+        formats: list[Mapping[str, Any]] = [item for item in requested if isinstance(item, Mapping)]
     else:
         formats = [info]
     for fmt in formats:
@@ -680,12 +646,8 @@ class SecureYoutubeDL(YoutubeDL):
         merged.setdefault("external_downloader", {"default": "native"})
         super().__init__(merged, auto_init)
 
-    def build_request_director(
-        self, handlers: Any, preferences: Any = None
-    ) -> Any:
-        return super().build_request_director(
-            [UrllibRH], preferences
-        )
+    def build_request_director(self, handlers: Any, preferences: Any = None) -> Any:
+        return super().build_request_director([UrllibRH], preferences)
 
     def dl(
         self,
@@ -713,14 +675,11 @@ class SecureYoutubeDL(YoutubeDL):
         else:
             params = self.params
         try:
-            fd_cls = get_suitable_downloader(
-                info, params, to_stdout=(name == "-")
-            )
+            fd_cls = get_suitable_downloader(info, params, to_stdout=(name == "-"))
         except Exception as exc:
             redact_exception_chain_in_place(exc)
             raise RestrictedNetworkError(
-                f"Unable to select a verified downloader for "
-                f"{info.get('protocol')!r}: {exc}"
+                f"Unable to select a verified downloader for {info.get('protocol')!r}: {exc}"
             ) from exc
         if fd_cls not in _SAFE_DOWNLOADERS:
             display = (
@@ -752,10 +711,7 @@ class SecureYoutubeDL(YoutubeDL):
                 )
                 for f in info.get("requested_formats", []) or [info]
             )
-            self.write_debug(
-                f'Invoking {fd.FD_NAME} downloader on '
-                f'"{redact_sensitive_text(urls)}"'
-            )
+            self.write_debug(f'Invoking {fd.FD_NAME} downloader on "{redact_sensitive_text(urls)}"')
         new_info = self._copy_infodict(info)
         if new_info.get("http_headers") is None:
             new_info["http_headers"] = self._calc_headers(new_info)
@@ -765,8 +721,7 @@ class SecureYoutubeDL(YoutubeDL):
             redact_exception_chain_in_place(exc)
             if (
                 fd_cls in _HLS_WRAPPERS
-                and "m3u8 download detected but ffmpeg could not be found"
-                in str(exc)
+                and "m3u8 download detected but ffmpeg could not be found" in str(exc)
             ):
                 raise RestrictedNetworkError(
                     "Blocked HLS fallback to external FFmpeg: fallback "

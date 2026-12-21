@@ -73,9 +73,7 @@ _SENSITIVE_SUFFIXES = (
     "authkey",
     "authorization",
 )
-_URL_SCHEMES = (
-    r"https?|ftps?|rtmps?e?|rtmp_ffmpeg|wss?|socks(?:4a?|5h?)?|file|data"
-)
+_URL_SCHEMES = r"https?|ftps?|rtmps?e?|rtmp_ffmpeg|wss?|socks(?:4a?|5h?)?|file|data"
 _GENERIC_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*"
 _URL_RE = re.compile(
     rf"(?i)\b(?:(?:{_URL_SCHEMES}):[^\s<>\"'`]+"
@@ -83,9 +81,7 @@ _URL_RE = re.compile(
 )
 _AUTHORITY_URL_RE = re.compile(rf"(?i){_GENERIC_SCHEME}://")
 _ENCODED_URL_TOKEN_RE = re.compile(
-    r"(?i)\b"
-    + _GENERIC_SCHEME
-    + r"(?:(?:%3A)|(?:(?:%25)+3A))"
+    r"(?i)\b" + _GENERIC_SCHEME + r"(?:(?:%3A)|(?:(?:%25)+3A))"
     r"(?:(?:%2F)|(?:(?:%25)+2F))"
     r"[A-Za-z0-9%._~:/?#\[\]@!$'()*+,;=-]+"
 )
@@ -96,18 +92,14 @@ _ASSIGNMENT_RE = re.compile(
     r"(?:(?P<quote>[\"'])(?P<quoted>[^\"']*)(?P=quote)"
     r"|(?P<value>[^\s&,;)#\"'<>]+))"
 )
-_USERINFO_FALLBACK_RE = re.compile(
-    r"(?i)(:/*)([^/?#\s]*@)([^/?#\s]*)"
-)
+_USERINFO_FALLBACK_RE = re.compile(r"(?i)(:/*)([^/?#\s]*@)([^/?#\s]*)")
 _SCHEME_SPACE_USERINFO_RE = re.compile(
     rf"(?i)\b((?:(?:{_URL_SCHEMES}):/+|{_GENERIC_SCHEME}:/+))"
     r"(\s+)([^\s/?#@]+@)"
     r"(?=[A-Za-z0-9\[\]._-])"
 )
 _TRAILING_PUNCTUATION = ".,;:!?"
-_FRAGMENT_CREDENTIAL_RE = re.compile(
-    r"(?<![\w/])([^\s/@:#]+):([^\s/@#]+)@(?=[A-Za-z0-9\[\]._-])"
-)
+_FRAGMENT_CREDENTIAL_RE = re.compile(r"(?<![\w/])([^\s/@:#]+):([^\s/@#]+)@(?=[A-Za-z0-9\[\]._-])")
 _CLOSING_BRACKETS = {")": "(", "]": "[", "}": "{"}
 _AUTH_SCHEMES = frozenset(
     {
@@ -129,9 +121,7 @@ _OPAQUE_USERINFO_RE = re.compile(
     r"(?P<userinfo>[^\s/?#@\\]*:[^\s/?#@\\]*@)"
     r"(?=[A-Za-z0-9\[\]._-])"
 )
-_TRUNCATION_MARKER_RE = re.compile(
-    r"\n\.\.\.\s*\[truncated[^\]]*\]\s*\.\.\.\n"
-)
+_TRUNCATION_MARKER_RE = re.compile(r"\n\.\.\.\s*\[truncated[^\]]*\]\s*\.\.\.\n")
 
 
 def _decode_parameter_name(name: str) -> str:
@@ -167,9 +157,7 @@ def _split_trailing_punctuation(candidate: str) -> tuple[str, str]:
             suffix = last + suffix
             continue
         opening = _CLOSING_BRACKETS.get(last)
-        if opening is not None and candidate.count(last) > candidate.count(
-            opening
-        ):
+        if opening is not None and candidate.count(last) > candidate.count(opening):
             candidate = candidate[:-1]
             suffix = last + suffix
             continue
@@ -214,9 +202,7 @@ def _redact_fragment(fragment: str, depth: int) -> str:
 
 def _redact_url_fallback(url: str, depth: int) -> str:
     redacted = _USERINFO_FALLBACK_RE.sub(
-        lambda match: (
-            f"{match.group(1)}{REDACTED}@{match.group(3)}"
-        ),
+        lambda match: f"{match.group(1)}{REDACTED}@{match.group(3)}",
         url,
     )
     before_fragment, fragment_separator, fragment = redacted.partition("#")
@@ -245,16 +231,10 @@ def _redact_url(url: str, depth: int = 0) -> str:
     netloc = _redact_netloc(parsed.netloc)
     query = _redact_query(parsed.query, depth + 1)
     fragment = _redact_fragment(parsed.fragment, depth + 1)
-    if (
-        netloc == parsed.netloc
-        and query == parsed.query
-        and fragment == parsed.fragment
-    ):
+    if netloc == parsed.netloc and query == parsed.query and fragment == parsed.fragment:
         return url
     try:
-        return urllib.parse.urlunsplit(
-            (parsed.scheme, netloc, parsed.path, query, fragment)
-        )
+        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, fragment))
     except ValueError:
         return _redact_url_fallback(url, depth)
 
@@ -325,14 +305,9 @@ def _redact_assignments(text: str) -> str:
             break
         name = match.group("name")
         quote = match.group("quote")
-        value = (
-            match.group("quoted")
-            if quote is not None
-            else match.group("value")
-        ) or ""
+        value = (match.group("quoted") if quote is not None else match.group("value")) or ""
         assignment = (
-            f"{match.group('namequote')}{name}"
-            f"{match.group('namequote')}{match.group('sep')}"
+            f"{match.group('namequote')}{name}{match.group('namequote')}{match.group('sep')}"
         )
         if not _is_sensitive_parameter_name(name):
             next_pos = match.end("sep")
@@ -370,9 +345,7 @@ def _redact_assignments(text: str) -> str:
 
 def _redact_scheme_space_userinfo(text: str) -> str:
     return _SCHEME_SPACE_USERINFO_RE.sub(
-        lambda match: (
-            f"{match.group(1)}{match.group(2)}{REDACTED}@"
-        ),
+        lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}@",
         text,
     )
 
@@ -408,9 +381,7 @@ def _repair_truncated_url_boundaries(text: str) -> str:
         if head_token and tail_token:
             combined = head_token + tail_token
             if any(
-                url_match.start()
-                < len(head_token)
-                < url_match.end()
+                url_match.start() < len(head_token) < url_match.end()
                 for url_match in _URL_RE.finditer(combined)
             ):
                 replacement = head_chunk[:token_start] + combined
@@ -462,23 +433,13 @@ def _redact_value(value: object) -> object:
     if isinstance(value, str):
         return redact_sensitive_text(value)
     if isinstance(value, list):
-        return [
-            _redact_value(item)
-            for item in value
-        ]
+        return [_redact_value(item) for item in value]
     if isinstance(value, tuple):
-        return tuple(
-            _redact_value(item)
-            for item in value
-        )
+        return tuple(_redact_value(item) for item in value)
     if isinstance(value, dict):
         redacted: dict[object, object] = {}
         for key, item in value.items():
-            redacted_key = (
-                redact_sensitive_text(key)
-                if isinstance(key, str)
-                else key
-            )
+            redacted_key = redact_sensitive_text(key) if isinstance(key, str) else key
             if (
                 isinstance(key, str)
                 and _is_sensitive_parameter_name(key)
@@ -572,8 +533,7 @@ def _redact_exception_object(
     notes = getattr(exc, "__notes__", None)
     if isinstance(notes, list):
         redacted_notes = [
-            redact_sensitive_text(note) if isinstance(note, str) else note
-            for note in notes
+            redact_sensitive_text(note) if isinstance(note, str) else note for note in notes
         ]
         if redacted_notes != notes:
             try:
@@ -583,10 +543,7 @@ def _redact_exception_object(
 
     args = getattr(exc, "args", None)
     if isinstance(args, tuple):
-        redacted_args = tuple(
-            _redact_value(arg)
-            for arg in args
-        )
+        redacted_args = tuple(_redact_value(arg) for arg in args)
         if redacted_args != args:
             try:
                 exc.args = redacted_args

@@ -146,18 +146,12 @@ def progress_ytdlp(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     class Fake(ProgressFakeYoutubeDL):
         instances = []
 
-    def default_transport(
-        fake: ProgressFakeYoutubeDL, url: str, download: bool
-    ) -> dict[str, Any]:
+    def default_transport(fake: ProgressFakeYoutubeDL, url: str, download: bool) -> dict[str, Any]:
         emit_progress(fake)
         path = output_path(fake)
         path.write_bytes(b"downloaded media bytes")
         format_id = fake.options["format"]
-        return {
-            "requested_downloads": [
-                {"format_id": format_id, "filepath": str(path)}
-            ]
-        }
+        return {"requested_downloads": [{"format_id": format_id, "filepath": str(path)}]}
 
     Fake.transport = default_transport
     monkeypatch.setattr(downloader_module, "YoutubeDL", Fake)
@@ -227,9 +221,7 @@ class TestDownloadProgressCallback:
     ) -> None:
         events: list[DownloadProgress] = []
         extraction_result = extraction()
-        selection = select_formats_by_id(
-            extraction_result.formats, "137+140"
-        )
+        selection = select_formats_by_id(extraction_result.formats, "137+140")
 
         result = download_media(
             extraction_result,
@@ -326,9 +318,7 @@ class TestDownloadProgressCallback:
     ) -> None:
         events: list[DownloadProgress] = []
 
-        def transport(
-            fake: ProgressFakeYoutubeDL, url: str, download: bool
-        ) -> dict[str, Any]:
+        def transport(fake: ProgressFakeYoutubeDL, url: str, download: bool) -> dict[str, Any]:
             path = output_path(fake)
             format_id = fake.options["format"]
             for hook in fake.options["progress_hooks"]:
@@ -345,11 +335,7 @@ class TestDownloadProgressCallback:
                     }
                 )
             path.write_bytes(b"downloaded media bytes")
-            return {
-                "requested_downloads": [
-                    {"format_id": format_id, "filepath": str(path)}
-                ]
-            }
+            return {"requested_downloads": [{"format_id": format_id, "filepath": str(path)}]}
 
         progress_ytdlp.fake.transport = transport
         extraction_result = extraction()
@@ -377,9 +363,7 @@ class TestDownloadProgressCallback:
     ) -> None:
         events: list[DownloadProgress] = []
 
-        def transport(
-            fake: ProgressFakeYoutubeDL, url: str, download: bool
-        ) -> dict[str, Any]:
+        def transport(fake: ProgressFakeYoutubeDL, url: str, download: bool) -> dict[str, Any]:
             path = output_path(fake)
             for hook in fake.options["progress_hooks"]:
                 hook(
@@ -417,9 +401,7 @@ class TestDownloadProgressCallback:
     ) -> None:
         events: list[DownloadProgress] = []
 
-        def transport(
-            fake: ProgressFakeYoutubeDL, url: str, download: bool
-        ) -> dict[str, Any]:
+        def transport(fake: ProgressFakeYoutubeDL, url: str, download: bool) -> dict[str, Any]:
             raise DownloadError("download failed")
 
         progress_ytdlp.fake.transport = transport
@@ -494,9 +476,7 @@ class FakeFFmpegProcess:
         self.gone = threading.Event()
         if not block:
             self.gone.set()
-        self.stdout: Any = (
-            BlockingStdout(self) if block else io.StringIO(stdout_text)
-        )
+        self.stdout: Any = BlockingStdout(self) if block else io.StringIO(stdout_text)
         self.stderr = io.StringIO(stderr_text)
         if content is not None:
             Path(command[-1]).write_bytes(content)
@@ -650,9 +630,7 @@ def muxed_selection() -> FormatSelection:
     )
 
 
-def merge_result(
-    video: Path, audio: Path, output_dir: Path
-) -> DownloadResult:
+def merge_result(video: Path, audio: Path, output_dir: Path) -> DownloadResult:
     selection = merge_selection()
     assert selection.video is not None
     assert selection.audio is not None
@@ -907,16 +885,9 @@ class TestFFmpegProgressCallback:
     ) -> None:
         video, audio, output_dir = merge_inputs
         stdout_text = (
-            "garbage\n"
-            "=bad\n"
-            "out_time_us=1000000\n"
-            "speed=N/A\n"
-            "progress=continue\n"
-            "progress=end\n"
+            "garbage\n=bad\nout_time_us=1000000\nspeed=N/A\nprogress=continue\nprogress=end\n"
         )
-        fake_ffmpeg.configure(
-            monkeypatch, stdout_text=stdout_text, returncode=0
-        )
+        fake_ffmpeg.configure(monkeypatch, stdout_text=stdout_text, returncode=0)
         events: list[ProcessingProgress] = []
 
         merge_video_audio(
@@ -945,10 +916,7 @@ class TestFFmpegProgressCallback:
         video, audio, output_dir = merge_inputs
         fake_ffmpeg.configure(
             monkeypatch,
-            stdout_text=(
-                "out_time_us=1000000\n"
-                "progress=continue\n"
-            ),
+            stdout_text=("out_time_us=1000000\nprogress=continue\n"),
             stderr_text="encoder failed",
             returncode=1,
         )
@@ -1094,9 +1062,7 @@ class TestFFmpegProgressCallback:
         merge_inputs: tuple[Path, Path, Path],
     ) -> None:
         video, audio, output_dir = merge_inputs
-        fake_ffmpeg.configure(
-            monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0
-        )
+        fake_ffmpeg.configure(monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0)
 
         def failing_inspect(path: object, **kwargs: object) -> SimpleNamespace:
             raise FFmpegExecutionError("probe failed", command=["ffprobe"])
@@ -1126,9 +1092,7 @@ class TestFFmpegProgressCallback:
         merge_inputs: tuple[Path, Path, Path],
     ) -> None:
         video, audio, output_dir = merge_inputs
-        fake_ffmpeg.configure(
-            monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0
-        )
+        fake_ffmpeg.configure(monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0)
         durations = iter([None, 7.5])
         calls: list[object] = []
 
@@ -1157,9 +1121,7 @@ class TestFFmpegProgressCallback:
         merge_inputs: tuple[Path, Path, Path],
     ) -> None:
         video, audio, output_dir = merge_inputs
-        fake_ffmpeg.configure(
-            monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0
-        )
+        fake_ffmpeg.configure(monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0)
         result = merge_result(video, audio, video.parent)
         events: list[ProcessingProgress] = []
 
@@ -1187,9 +1149,7 @@ class TestFFmpegProgressCallback:
         source = tmp_path / "source.mp4"
         source.write_bytes(b"source media bytes")
         output_dir = tmp_path / "output"
-        fake_ffmpeg.configure(
-            monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0
-        )
+        fake_ffmpeg.configure(monkeypatch, stdout_text=PROGRESS_OUTPUT, returncode=0)
         result = single_result(source, tmp_path)
         events: list[ProcessingProgress] = []
 

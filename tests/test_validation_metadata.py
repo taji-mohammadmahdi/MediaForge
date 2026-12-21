@@ -116,9 +116,7 @@ class FakeFFprobe:
         self.executables.append(executable)
         return FAKE_FFPROBE
 
-    def run(
-        self, command: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[str]:
+    def run(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         command_list = list(command)
         self.commands.append(command_list)
         self.options.append(kwargs)
@@ -163,9 +161,7 @@ class TestMediaMetadataModel:
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "movie.mp4", b"media content")
-        mock_ffprobe.set_payload(
-            probe_payload(bit_rate="1500000")
-        )
+        mock_ffprobe.set_payload(probe_payload(bit_rate="1500000"))
 
         inspection = inspect_media(path)
 
@@ -309,9 +305,7 @@ class TestValidationExceptions:
         directory = tmp_path / "directory.mp4"
         directory.mkdir()
 
-        with pytest.raises(
-            MediaNotFoundError, match="not a regular file"
-        ):
+        with pytest.raises(MediaNotFoundError, match="not a regular file"):
             inspect_media(directory)
 
         assert mock_ffprobe.commands == []
@@ -336,9 +330,7 @@ class TestValidationExceptions:
     ) -> None:
         path = make_file(tmp_path / "empty.mp4", b"")
 
-        with pytest.raises(
-            InvalidMediaFormatError, match="empty"
-        ) as excinfo:
+        with pytest.raises(InvalidMediaFormatError, match="empty") as excinfo:
             inspect_media(path)
 
         assert isinstance(excinfo.value, OutputValidationError)
@@ -392,15 +384,11 @@ class TestValidationExceptions:
         mock_ffprobe.set_payload(
             probe_payload(
                 format_name="matroska,webm",
-                streams=[
-                    {"index": 0, "codec_type": "subtitle", "codec_name": "srt"}
-                ],
+                streams=[{"index": 0, "codec_type": "subtitle", "codec_name": "srt"}],
             )
         )
 
-        with pytest.raises(
-            InvalidMediaFormatError, match="no audio or video streams"
-        ):
+        with pytest.raises(InvalidMediaFormatError, match="no audio or video streams"):
             validate_media(path)
 
     def test_process_failures_remain_execution_errors(
@@ -423,9 +411,7 @@ class TestValidationExceptions:
             stderr="Invalid data found when processing input",
         )
 
-        with pytest.raises(
-            InvalidMediaFormatError, match="exit code 1"
-        ) as excinfo:
+        with pytest.raises(InvalidMediaFormatError, match="exit code 1") as excinfo:
             inspect_media(path)
 
         error = excinfo.value
@@ -457,28 +443,20 @@ class TestDurationValidation:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload(duration="12.5"))
 
-        with pytest.raises(
-            OutputValidationError, match="duration mismatch"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="duration mismatch") as excinfo:
             validate_media(path, expected_duration=11.4)
 
         message = str(excinfo.value)
         assert "11.4" in message
         assert "12.5" in message
 
-    def test_custom_tolerance_is_applied(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_custom_tolerance_is_applied(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload(duration="12.5"))
 
-        validate_media(
-            path, expected_duration=10.0, duration_tolerance=2.5
-        )
+        validate_media(path, expected_duration=10.0, duration_tolerance=2.5)
         with pytest.raises(OutputValidationError, match="duration mismatch"):
-            validate_media(
-                path, expected_duration=10.0, duration_tolerance=2.0
-            )
+            validate_media(path, expected_duration=10.0, duration_tolerance=2.0)
         validate_media(path, expected_duration=12.5, duration_tolerance=0)
 
     def test_fractional_boundary_within_tolerance(
@@ -519,9 +497,7 @@ class TestDurationValidation:
             )
         )
 
-        with pytest.raises(
-            OutputValidationError, match="duration could not be determined"
-        ):
+        with pytest.raises(OutputValidationError, match="duration could not be determined"):
             validate_media(path, expected_duration=10.0)
 
     @pytest.mark.parametrize("value", [True, "12.5", object()])
@@ -535,14 +511,13 @@ class TestDurationValidation:
 
         with pytest.raises(TypeError, match="expected_duration"):
             validate_media(
-                path, expected_duration=value  # type: ignore[arg-type]
+                path,
+                expected_duration=value,  # type: ignore[arg-type]
             )
 
         assert mock_ffprobe.commands == []
 
-    @pytest.mark.parametrize(
-        "value", [0, -1, float("nan"), float("inf"), 10**400]
-    )
+    @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), 10**400])
     def test_rejects_invalid_expected_duration_value(
         self,
         mock_ffprobe: FakeFFprobe,
@@ -573,9 +548,7 @@ class TestDurationValidation:
 
         assert mock_ffprobe.commands == []
 
-    @pytest.mark.parametrize(
-        "value", [-1, -0.5, float("nan"), float("inf"), 10**400]
-    )
+    @pytest.mark.parametrize("value", [-1, -0.5, float("nan"), float("inf"), 10**400])
     def test_rejects_invalid_duration_tolerance_value(
         self,
         mock_ffprobe: FakeFFprobe,
@@ -637,9 +610,7 @@ class TestResolutionValidation:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(
-            OutputValidationError, match="resolution mismatch"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="resolution mismatch") as excinfo:
             validate_media(path, **kwargs)
 
         message = str(excinfo.value)
@@ -650,9 +621,7 @@ class TestResolutionValidation:
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "audio.m4a")
-        mock_ffprobe.set_payload(
-            probe_payload(streams=[audio_stream(0)])
-        )
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
 
         with pytest.raises(
             OutputValidationError,
@@ -719,9 +688,7 @@ class TestResolutionValidation:
 
         assert mock_ffprobe.commands == []
 
-    @pytest.mark.parametrize(
-        "value", [1920, "1920x1080", (1920,), (1920, 1080, 1)]
-    )
+    @pytest.mark.parametrize("value", [1920, "1920x1080", (1920,), (1920, 1080, 1)])
     def test_rejects_invalid_expected_resolution_shape(
         self,
         mock_ffprobe: FakeFFprobe,
@@ -730,9 +697,7 @@ class TestResolutionValidation:
     ) -> None:
         path = make_file(tmp_path / "movie.mp4")
 
-        with pytest.raises(
-            (TypeError, ValueError), match="expected_resolution"
-        ):
+        with pytest.raises((TypeError, ValueError), match="expected_resolution"):
             validate_media(
                 path,
                 expected_resolution=value,  # type: ignore[arg-type]
@@ -807,30 +772,22 @@ class TestCodecValidation:
         assert result.video_codec == "h264"
         assert result.audio_codec == "aac"
 
-    def test_video_codec_mismatch_fails(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_video_codec_mismatch_fails(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(
-            OutputValidationError, match="video codec mismatch"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="video codec mismatch") as excinfo:
             validate_media(path, expected_video_codec="hevc")
 
         message = str(excinfo.value)
         assert "hevc" in message
         assert "h264" in message
 
-    def test_audio_codec_mismatch_fails(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_audio_codec_mismatch_fails(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(
-            OutputValidationError, match="audio codec mismatch"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="audio codec mismatch") as excinfo:
             validate_media(path, expected_audio_codec="opus")
 
         message = str(excinfo.value)
@@ -877,9 +834,7 @@ class TestCodecValidation:
 
         path = make_file(tmp_path / "video.mp4")
         mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0)]))
-        with pytest.raises(
-            OutputValidationError, match="unexpected video stream"
-        ):
+        with pytest.raises(OutputValidationError, match="unexpected video stream"):
             validate_media(path, expected_video_codec="none")
         result = validate_media(path, expected_audio_codec="none")
         assert result.has_audio is False
@@ -890,9 +845,7 @@ class TestCodecValidation:
             validate_media(path, expected_audio_codec="aac")
 
         mock_ffprobe.set_payload(probe_payload())
-        with pytest.raises(
-            OutputValidationError, match="unexpected audio stream"
-        ):
+        with pytest.raises(OutputValidationError, match="unexpected audio stream"):
             validate_media(path, expected_audio_codec="none")
 
     def test_expected_codec_requires_present_stream(
@@ -935,9 +888,7 @@ class TestCodecValidation:
             )
         )
 
-        result = validate_media(
-            path, expected_video_codec="avc1", expected_audio_codec="mp4a"
-        )
+        result = validate_media(path, expected_video_codec="avc1", expected_audio_codec="mp4a")
 
         assert result.video_codec == "h264"
         assert len(result.streams) == 3
@@ -1003,37 +954,27 @@ class TestBitrateValidation:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload(bit_rate="1000000"))
 
-        result = validate_media(
-            path, min_bitrate=500000, max_bitrate=1500000
-        )
+        result = validate_media(path, min_bitrate=500000, max_bitrate=1500000)
 
         assert result.bitrate == 1000000
         validate_media(path, min_bitrate=1000000, max_bitrate=1000000)
         validate_media(path, min_bitrate=1000000.0, max_bitrate=1000000.5)
 
-    def test_bitrate_below_minimum_fails(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_bitrate_below_minimum_fails(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload(bit_rate="1000000"))
 
-        with pytest.raises(
-            OutputValidationError, match="below the minimum"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="below the minimum") as excinfo:
             validate_media(path, min_bitrate=2000000)
 
         assert "1000000 bps" in str(excinfo.value)
         assert "2000000 bps" in str(excinfo.value)
 
-    def test_bitrate_above_maximum_fails(
-        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
-    ) -> None:
+    def test_bitrate_above_maximum_fails(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(probe_payload(bit_rate="1000000"))
 
-        with pytest.raises(
-            OutputValidationError, match="above the maximum"
-        ) as excinfo:
+        with pytest.raises(OutputValidationError, match="above the maximum") as excinfo:
             validate_media(path, max_bitrate=500000)
 
         assert "1000000 bps" in str(excinfo.value)
@@ -1045,9 +986,7 @@ class TestBitrateValidation:
         path = make_file(tmp_path / "movie.mp4", b"x" * 1250)
         mock_ffprobe.set_payload(probe_payload(duration="10.0"))
 
-        result = validate_media(
-            path, min_bitrate=1000, max_bitrate=1000
-        )
+        result = validate_media(path, min_bitrate=1000, max_bitrate=1000)
 
         assert result.size_bytes == 1250
         assert result.duration == 10.0
@@ -1070,9 +1009,7 @@ class TestBitrateValidation:
             )
         )
 
-        result = validate_media(
-            path, min_bitrate=1028000, max_bitrate=1028000
-        )
+        result = validate_media(path, min_bitrate=1028000, max_bitrate=1028000)
 
         assert result.bitrate == 1028000
 
@@ -1090,9 +1027,7 @@ class TestBitrateValidation:
             )
         )
 
-        with pytest.raises(
-            OutputValidationError, match="bitrate could not be determined"
-        ):
+        with pytest.raises(OutputValidationError, match="bitrate could not be determined"):
             validate_media(path, min_bitrate=1)
 
     @pytest.mark.parametrize("name", ["min_bitrate", "max_bitrate"])
@@ -1113,9 +1048,7 @@ class TestBitrateValidation:
         assert mock_ffprobe.commands == []
 
     @pytest.mark.parametrize("name", ["min_bitrate", "max_bitrate"])
-    @pytest.mark.parametrize(
-        "value", [0, -1, float("nan"), float("inf"), 10**400]
-    )
+    @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), 10**400])
     def test_rejects_invalid_bitrate_bound_value(
         self,
         mock_ffprobe: FakeFFprobe,
@@ -1263,9 +1196,7 @@ class TestTechnicalValidationCombined:
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "movie.mp4", b"combined validation bytes")
-        mock_ffprobe.set_payload(
-            probe_payload(duration="12.5", bit_rate="1500000")
-        )
+        mock_ffprobe.set_payload(probe_payload(duration="12.5", bit_rate="1500000"))
 
         result = validate_media(
             path,

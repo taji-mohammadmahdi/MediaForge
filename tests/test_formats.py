@@ -103,9 +103,7 @@ class TestQuality:
     def test_max_height(self, quality: Quality, expected: int | None) -> None:
         assert quality.max_height == expected
 
-    @pytest.mark.parametrize(
-        "raw", ["", "  ", "4k", "2160p", "720", "720i", "high", None, 720]
-    )
+    @pytest.mark.parametrize("raw", ["", "  ", "4k", "2160p", "720", "720i", "high", None, 720])
     def test_parse_quality_rejects_unsupported_values(self, raw: object) -> None:
         with pytest.raises(InvalidQualityError) as excinfo:
             parse_quality(raw)  # type: ignore[arg-type]
@@ -186,9 +184,7 @@ class TestMediaFormat:
         assert fmt.resolution_label == "unknown"
 
     def test_estimated_size_falls_back_to_approximation(self) -> None:
-        fmt = MediaFormat.from_ytdlp(
-            {"format_id": "x", "filesize": None, "filesize_approx": 500}
-        )
+        fmt = MediaFormat.from_ytdlp({"format_id": "x", "filesize": None, "filesize_approx": 500})
 
         assert fmt.estimated_size == 500
 
@@ -260,16 +256,12 @@ class TestMediaFormat:
             ("filesize_approx", -10),
         ],
     )
-    def test_rejects_non_positive_numeric_fields(
-        self, field_name: str, value: int
-    ) -> None:
+    def test_rejects_non_positive_numeric_fields(self, field_name: str, value: int) -> None:
         with pytest.raises(InvalidFormatError):
             MediaFormat(format_id="x", **{field_name: value})
 
     @pytest.mark.parametrize("value", ["1080", True, float("nan"), float("inf")])
-    def test_rejects_non_numeric_or_non_finite_fields_when_constructed(
-        self, value: object
-    ) -> None:
+    def test_rejects_non_numeric_or_non_finite_fields_when_constructed(self, value: object) -> None:
         with pytest.raises(InvalidFormatError):
             MediaFormat(
                 format_id="x",
@@ -286,9 +278,7 @@ class TestMediaFormat:
             {"format_id": None},
         ],
     )
-    def test_from_ytdlp_rejects_missing_or_invalid_format_id(
-        self, raw: dict[str, Any]
-    ) -> None:
+    def test_from_ytdlp_rejects_missing_or_invalid_format_id(self, raw: dict[str, Any]) -> None:
         with pytest.raises(InvalidFormatError):
             MediaFormat.from_ytdlp(raw)
 
@@ -646,13 +636,12 @@ class TestSelectFormatsById:
         with pytest.raises(InvalidFormatError):
             select_formats_by_id(self.make_formats(), "137+137")
 
-    @pytest.mark.parametrize(
-        "spec", ["", "   ", "+", "137+", "+140", "137++140", None, 137]
-    )
+    @pytest.mark.parametrize("spec", ["", "   ", "+", "137+", "+140", "137++140", None, 137])
     def test_malformed_specifications_are_rejected(self, spec: object) -> None:
         with pytest.raises(InvalidFormatError):
             select_formats_by_id(
-                self.make_formats(), spec  # type: ignore[arg-type]
+                self.make_formats(),
+                spec,  # type: ignore[arg-type]
             )
 
     def test_rejects_more_than_two_formats(self) -> None:

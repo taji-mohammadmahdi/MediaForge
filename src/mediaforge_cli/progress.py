@@ -151,8 +151,7 @@ class DownloadProgress:
     def __post_init__(self) -> None:
         if self.status not in ("downloading", "finished", "error"):
             raise ValueError(
-                "DownloadProgress status must be 'downloading', 'finished', "
-                "or 'error'"
+                "DownloadProgress status must be 'downloading', 'finished', or 'error'"
             )
         for field_name in (
             "downloaded_bytes",
@@ -162,26 +161,18 @@ class DownloadProgress:
             "fragment_count",
         ):
             value = getattr(self, field_name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int)
-            ):
-                raise TypeError(
-                    f"DownloadProgress {field_name} must be an integer or None"
-                )
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                raise TypeError(f"DownloadProgress {field_name} must be an integer or None")
         for field_name in ("speed", "eta", "elapsed"):
             value = getattr(self, field_name)
             if value is not None and (
                 isinstance(value, bool) or not isinstance(value, (int, float))
             ):
-                raise TypeError(
-                    f"DownloadProgress {field_name} must be a number or None"
-                )
+                raise TypeError(f"DownloadProgress {field_name} must be a number or None")
         for field_name in ("filename", "format_id", "title", "message"):
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, str):
-                raise TypeError(
-                    f"DownloadProgress {field_name} must be a string or None"
-                )
+                raise TypeError(f"DownloadProgress {field_name} must be a string or None")
             if value is not None:
                 redacted = redact_sensitive_text(value)
                 if redacted != value:
@@ -251,13 +242,10 @@ class ProcessingProgress:
     def __post_init__(self) -> None:
         if self.status not in ("started", "progress", "finished"):
             raise ValueError(
-                "ProcessingProgress status must be 'started', 'progress', "
-                "or 'finished'"
+                "ProcessingProgress status must be 'started', 'progress', or 'finished'"
             )
         if self.operation is not None and not isinstance(self.operation, str):
-            raise TypeError(
-                "ProcessingProgress operation must be a string or None"
-            )
+            raise TypeError("ProcessingProgress operation must be a string or None")
         for field_name in (
             "out_time_seconds",
             "duration_seconds",
@@ -267,16 +255,11 @@ class ProcessingProgress:
             if value is not None and (
                 isinstance(value, bool) or not isinstance(value, (int, float))
             ):
-                raise TypeError(
-                    f"ProcessingProgress {field_name} must be a number or None"
-                )
+                raise TypeError(f"ProcessingProgress {field_name} must be a number or None")
         if self.total_size_bytes is not None and (
-            isinstance(self.total_size_bytes, bool)
-            or not isinstance(self.total_size_bytes, int)
+            isinstance(self.total_size_bytes, bool) or not isinstance(self.total_size_bytes, int)
         ):
-            raise TypeError(
-                "ProcessingProgress total_size_bytes must be an integer or None"
-            )
+            raise TypeError("ProcessingProgress total_size_bytes must be an integer or None")
 
     @property
     def fraction(self) -> float | None:
@@ -298,9 +281,7 @@ class ProcessingProgress:
             or self.duration_seconds <= 0
         ):
             return None
-        return _clamped_fraction(
-            self.out_time_seconds, self.duration_seconds
-        )
+        return _clamped_fraction(self.out_time_seconds, self.duration_seconds)
 
     @property
     def percentage(self) -> float | None:
@@ -404,9 +385,7 @@ def parse_ytdlp_progress(data: object) -> DownloadProgress | None:
         status=status_value,
         downloaded_bytes=_non_negative_int(data.get("downloaded_bytes")),
         total_bytes=_positive_int(data.get("total_bytes")),
-        total_bytes_estimate=_positive_int(
-            data.get("total_bytes_estimate")
-        ),
+        total_bytes_estimate=_positive_int(data.get("total_bytes_estimate")),
         speed=_positive_float(data.get("speed")),
         eta=_non_negative_float(data.get("eta")),
         elapsed=_non_negative_float(data.get("elapsed")),
@@ -495,9 +474,7 @@ class FFmpegProgressParser:
         operation: str | None = None,
         duration_seconds: float | None = None,
     ) -> None:
-        self._operation = (
-            operation if isinstance(operation, str) and operation else None
-        )
+        self._operation = operation if isinstance(operation, str) and operation else None
         self._duration = _positive_float(duration_seconds)
         self._values: dict[str, str] = {}
         self._finished = False
@@ -534,9 +511,7 @@ class FFmpegProgressParser:
             self._values.clear()
             return None
 
-        status: ProcessingStatus = (
-            "finished" if value == "end" else "progress"
-        )
+        status: ProcessingStatus = "finished" if value == "end" else "progress"
         event = self._build_event(status)
         self._values.clear()
         if status == "finished":

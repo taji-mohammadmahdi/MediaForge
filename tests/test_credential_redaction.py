@@ -61,8 +61,7 @@ SECRET_URL = (
     f"#access_token={FRAG_SECRET}"
 )
 SECRET_URL_NO_CREDS = (
-    f"https://example.com/watch?v=abc123&token={TOKEN_SECRET}"
-    f"#access_token={FRAG_SECRET}"
+    f"https://example.com/watch?v=abc123&token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
 )
 
 
@@ -209,9 +208,7 @@ class TestURLValidationAndProxyRedaction:
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        proxy = (
-            f"ftp://{USER_SECRET}:{PROXY_SECRET}@proxy.example:21"
-        )
+        proxy = f"ftp://{USER_SECRET}:{PROXY_SECRET}@proxy.example:21"
         with pytest.raises(SystemExit) as excinfo:
             main(
                 [
@@ -292,13 +289,11 @@ class TestURLValidationAndProxyRedaction:
         ("url", "expected"),
         [
             (
-                f"rtsp:{USER_SECRET}:{PASS_SECRET}@example.com:8554/stream"
-                f"?token={TOKEN_SECRET}",
+                f"rtsp:{USER_SECRET}:{PASS_SECRET}@example.com:8554/stream?token={TOKEN_SECRET}",
                 "rtsp:***@example.com:8554/stream?token=***",
             ),
             (
-                f"custom:{USER_SECRET}:{PASS_SECRET}@[2001:db8::1]:8443/play"
-                f"?token={TOKEN_SECRET}",
+                f"custom:{USER_SECRET}:{PASS_SECRET}@[2001:db8::1]:8443/play?token={TOKEN_SECRET}",
                 "custom:***@[2001:db8::1]:8443/play?token=***",
             ),
         ],
@@ -332,8 +327,7 @@ class TestURLValidationAndProxyRedaction:
         assert "access_token=***" in redacted
 
         ipv4_redacted = _redact.redact_sensitive_text(
-            f"rtsp://{USER_SECRET}:{PASS_SECRET}@192.0.2.1:8554/stream"
-            f"?token={TOKEN_SECRET}"
+            f"rtsp://{USER_SECRET}:{PASS_SECRET}@192.0.2.1:8554/stream?token={TOKEN_SECRET}"
         )
         assert_no_secrets(ipv4_redacted)
         assert "rtsp://***@192.0.2.1:8554/stream" in ipv4_redacted
@@ -342,9 +336,7 @@ class TestURLValidationAndProxyRedaction:
     def test_unsupported_scheme_proxy_validation_redacts_credentials(
         self,
     ) -> None:
-        proxy = (
-            f"rtmpt://{USER_SECRET}:{PROXY_SECRET}@proxy.example:8080"
-        )
+        proxy = f"rtmpt://{USER_SECRET}:{PROXY_SECRET}@proxy.example:8080"
         with pytest.raises(ValueError) as excinfo:
             extraction_module.validate_proxy_url(proxy)
 
@@ -378,10 +370,7 @@ class TestURLValidationAndProxyRedaction:
         assert "token=***" in text
 
     def test_non_url_text_is_not_corrupted(self) -> None:
-        text = (
-            "contact user@example.com; file C:/path/file; "
-            "note:/plain/value; token=S3TOKEN_c53e"
-        )
+        text = "contact user@example.com; file C:/path/file; note:/plain/value; token=S3TOKEN_c53e"
         redacted = _redact.redact_sensitive_text(text)
 
         assert "user@example.com" in redacted
@@ -402,8 +391,7 @@ class TestURLValidationAndProxyRedaction:
                 "Proxy-Authorization: Basic ***",
             ),
             (
-                f'Authorization: Digest username="{USER_SECRET}", '
-                f'response="{PASS_SECRET}"',
+                f'Authorization: Digest username="{USER_SECRET}", response="{PASS_SECRET}"',
                 "Authorization: Digest ***",
             ),
             (
@@ -432,9 +420,7 @@ class TestExtractionDownloadRedaction:
         inner = RuntimeError(f"inner failure at {SECRET_URL}")
         outer = TypeError(f"outer failure at {SECRET_URL_NO_CREDS}")
         outer.__cause__ = inner
-        fake = _install_fake_ytdlp(
-            monkeypatch, extraction_module, error=outer
-        )
+        fake = _install_fake_ytdlp(monkeypatch, extraction_module, error=outer)
 
         with pytest.raises(Exception) as excinfo:
             extraction_module.extract_media("https://example.com/ok")
@@ -454,9 +440,7 @@ class TestExtractionDownloadRedaction:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _install_fake_ytdlp(
-            monkeypatch, extraction_module, error=RuntimeError("")
-        )
+        _install_fake_ytdlp(monkeypatch, extraction_module, error=RuntimeError(""))
 
         with pytest.raises(Exception) as excinfo:
             extraction_module.extract_media(SECRET_URL)
@@ -486,9 +470,7 @@ class TestExtractionDownloadRedaction:
                 }
             ],
         }
-        fake = _install_fake_ytdlp(
-            monkeypatch, extraction_module, result=info
-        )
+        fake = _install_fake_ytdlp(monkeypatch, extraction_module, result=info)
 
         extraction = extraction_module.extract_media(SECRET_URL)
 
@@ -518,22 +500,20 @@ class TestExtractionDownloadRedaction:
             def extract_info(self, url: str, download: bool = True) -> Any:
                 download_calls.append(url)
                 template = self.options["outtmpl"]["default"]
-                path = Path(
-                    template[: -len("%(ext)s")] + "mp4"
-                ) if template.endswith("%(ext)s") else Path(template)
+                path = (
+                    Path(template[: -len("%(ext)s")] + "mp4")
+                    if template.endswith("%(ext)s")
+                    else Path(template)
+                )
                 path.write_bytes(b"downloaded media")
                 return {
                     "id": "abc123",
                     "format_id": "18",
                     "filepath": str(path),
-                    "requested_downloads": [
-                        {"format_id": "18", "filepath": str(path)}
-                    ],
+                    "requested_downloads": [{"format_id": "18", "filepath": str(path)}],
                 }
 
-        monkeypatch.setattr(
-            downloader_module, "YoutubeDL", FakeDownloadYDL
-        )
+        monkeypatch.setattr(downloader_module, "YoutubeDL", FakeDownloadYDL)
         monkeypatch.setattr(
             downloader_module,
             "find_ffprobe",
@@ -581,9 +561,7 @@ class TestExtractionDownloadRedaction:
         inner = RuntimeError(f"inner at {SECRET_URL}")
         transport = TransportError(f"transport failed at {SECRET_URL}")
         transport.__cause__ = inner
-        _install_fake_ytdlp(
-            monkeypatch, downloader_module, error=transport
-        )
+        _install_fake_ytdlp(monkeypatch, downloader_module, error=transport)
         monkeypatch.setattr(
             downloader_module,
             "find_ffprobe",
@@ -634,10 +612,7 @@ class TestExtractionDownloadRedaction:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        message = (
-            f"note: token={TOKEN_SECRET} "
-            f"error: password=\"{PASS_SECRET}\""
-        )
+        message = f'note: token={TOKEN_SECRET} error: password="{PASS_SECRET}"'
         _install_fake_ytdlp(
             monkeypatch,
             extraction_module,
@@ -675,10 +650,7 @@ class TestExtractionDownloadRedaction:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        decoded_url = (
-            f"https://{USER_SECRET}:{PASS_SECRET}@inner.example/play"
-            f"?token={TOKEN_SECRET}"
-        )
+        decoded_url = f"https://{USER_SECRET}:{PASS_SECRET}@inner.example/play?token={TOKEN_SECRET}"
         encoded_url = urllib.parse.quote(decoded_url, safe="")
         double_encoded = urllib.parse.quote(encoded_url, safe="")
         message = (
@@ -708,13 +680,7 @@ class TestCLIOutputRedaction:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        description = (
-            "x" * 190
-            + " token="
-            + TOKEN_SECRET
-            + " "
-            + SECRET_URL
-        )
+        description = "x" * 190 + " token=" + TOKEN_SECRET + " " + SECRET_URL
         metadata = MediaMetadata(
             source_url=SECRET_URL,
             webpage_url=SECRET_URL,
@@ -740,9 +706,7 @@ class TestCLIOutputRedaction:
             lambda url, **kwargs: extraction,
         )
 
-        assert (
-            main(["info", "https://example.com/watch?v=abc123"]) == 0
-        )
+        assert main(["info", "https://example.com/watch?v=abc123"]) == 0
 
         captured = capsys.readouterr()
         assert_no_secrets(captured.out)
@@ -846,13 +810,7 @@ class TestProgressAndDebugRedaction:
         assert "token=***" in (event.message or "")
 
     def test_terminal_progress_redacts_before_truncation(self) -> None:
-        message = (
-            "x" * 110
-            + " token="
-            + TOKEN_SECRET
-            + " "
-            + SECRET_URL_NO_CREDS
-        )
+        message = "x" * 110 + " token=" + TOKEN_SECRET + " " + SECRET_URL_NO_CREDS
         output = io.StringIO()
         console = Console(
             file=output,
@@ -899,9 +857,7 @@ class TestProgressAndDebugRedaction:
             "get_suitable_downloader",
             lambda info, params, to_stdout=False: FakeFD,
         )
-        monkeypatch.setattr(
-            _network, "_SAFE_DOWNLOADERS", frozenset({FakeFD})
-        )
+        monkeypatch.setattr(_network, "_SAFE_DOWNLOADERS", frozenset({FakeFD}))
         options = {
             "quiet": True,
             "no_warnings": True,
@@ -971,9 +927,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
                 stderr=f"probe failure at {SECRET_URL}",
             )
 
-        monkeypatch.setattr(
-            validation_module, "run_bounded_subprocess", fake_run
-        )
+        monkeypatch.setattr(validation_module, "run_bounded_subprocess", fake_run)
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             validation_module.inspect_media(path)
@@ -1005,9 +959,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
                 stderr=f"timeout at {SECRET_URL}",
             )
 
-        monkeypatch.setattr(
-            validation_module, "run_bounded_subprocess", fake_run
-        )
+        monkeypatch.setattr(validation_module, "run_bounded_subprocess", fake_run)
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             validation_module.inspect_media(path)
@@ -1050,9 +1002,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
                 stderr="",
             )
 
-        monkeypatch.setattr(
-            validation_module, "run_bounded_subprocess", fake_run
-        )
+        monkeypatch.setattr(validation_module, "run_bounded_subprocess", fake_run)
 
         with pytest.raises(InvalidMediaFormatError) as excinfo:
             validation_module.inspect_media(path)
@@ -1068,10 +1018,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
         tmp_path: Path,
     ) -> None:
         path = _media_file(tmp_path)
-        payload = (
-            f'{{"token": "{TOKEN_SECRET}", '
-            f'"url": "{SECRET_URL}", "next": true'
-        )
+        payload = f'{{"token": "{TOKEN_SECRET}", "url": "{SECRET_URL}", "next": true'
         monkeypatch.setattr(
             validation_module,
             "find_ffprobe",
@@ -1086,9 +1033,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
                 stderr="",
             )
 
-        monkeypatch.setattr(
-            validation_module, "run_bounded_subprocess", fake_run
-        )
+        monkeypatch.setattr(validation_module, "run_bounded_subprocess", fake_run)
 
         with pytest.raises(InvalidMediaFormatError) as excinfo:
             validation_module.inspect_media(path)
@@ -1123,9 +1068,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
                 stderr=f"ffmpeg failure at {SECRET_URL}",
             )
 
-        monkeypatch.setattr(
-            ffmpeg_module, "run_bounded_subprocess", fake_run
-        )
+        monkeypatch.setattr(ffmpeg_module, "run_bounded_subprocess", fake_run)
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
             ffmpeg_module.merge_video_audio(
@@ -1148,9 +1091,7 @@ class TestFFmpegFFprobeSubprocessRedaction:
         code = (
             "import sys\n"
             "sys.stdout.write('stdout-ok')\n"
-            "sys.stderr.write("
-            + repr(f"failure at {SECRET_URL}")
-            + ")\n"
+            "sys.stderr.write(" + repr(f"failure at {SECRET_URL}") + ")\n"
             "sys.exit(1)\n"
         )
         completed = _subprocess.run_bounded_subprocess(
@@ -1169,18 +1110,11 @@ class TestFFmpegFFprobeSubprocessRedaction:
     def test_bounded_stderr_redacts_url_split_across_retention_boundary(
         self,
     ) -> None:
-        url = (
-            f"https://{USER_SECRET}:{PASS_SECRET}@example.com/play"
-            f"?token={TOKEN_SECRET}"
-        )
+        url = f"https://{USER_SECRET}:{PASS_SECRET}@example.com/play?token={TOKEN_SECRET}"
         prefix_len = _subprocess.DEFAULT_DIAGNOSTIC_LIMIT // 2 - 8
         total_len = _subprocess.DEFAULT_DIAGNOSTIC_LIMIT + 1
         suffix_len = total_len - prefix_len - len(url)
-        code = (
-            "import sys\n"
-            f"sys.stderr.write('x' * {prefix_len} + {url!r} "
-            f"+ 'y' * {suffix_len})\n"
-        )
+        code = f"import sys\nsys.stderr.write('x' * {prefix_len} + {url!r} + 'y' * {suffix_len})\n"
         completed = _subprocess.run_bounded_subprocess(
             [sys.executable, "-c", code],
             timeout=5.0,
@@ -1197,18 +1131,14 @@ class TestFFmpegFFprobeSubprocessRedaction:
 class TestProxyRedirectCredentialRedaction:
     def test_redirect_credentials_error_is_redacted(self) -> None:
         handler = _network._RestrictedRedirectHandler({})
-        req = _network.urllib.request.Request(
-            "https://example.com/start"
-        )
+        req = _network.urllib.request.Request("https://example.com/start")
         redirect = (
             f"http://{USER_SECRET}:{REDIRECT_PASS}@127.0.0.1/private"
             f"?token={TOKEN_SECRET}#access_token={FRAG_SECRET}"
         )
 
         with pytest.raises(_network.RestrictedNetworkError) as excinfo:
-            handler.redirect_request(
-                req, None, 302, "Found", {}, redirect
-            )
+            handler.redirect_request(req, None, 302, "Found", {}, redirect)
 
         message = str(excinfo.value)
         assert_no_secrets(message)
@@ -1221,9 +1151,7 @@ class TestProxyRedirectCredentialRedaction:
     ) -> None:
         from yt_dlp.networking.exceptions import TransportError
 
-        proxy = (
-            f"http://{USER_SECRET}:{PROXY_SECRET}@proxy.example:8080"
-        )
+        proxy = f"http://{USER_SECRET}:{PROXY_SECRET}@proxy.example:8080"
         _install_fake_ytdlp(
             monkeypatch,
             extraction_module,
@@ -1249,10 +1177,7 @@ class TestProxyRedirectCredentialRedaction:
             f"https://example.com/v?token={TOKEN_SECRET}"
             f"&password={TOKEN_SECRET}#access_token={TOKEN_SECRET}"
         )
-        message = (
-            f"failure {url} and standalone token={TOKEN_SECRET} "
-            f"password=\"{TOKEN_SECRET}\""
-        )
+        message = f'failure {url} and standalone token={TOKEN_SECRET} password="{TOKEN_SECRET}"'
         _install_fake_ytdlp(
             monkeypatch,
             extraction_module,
@@ -1272,10 +1197,7 @@ class TestProxyRedirectCredentialRedaction:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         encoded_value = urllib.parse.quote("s3/encoded secret", safe="")
-        url = (
-            f"https://example.com/v?%61ccess%5Ftoken={TOKEN_SECRET}"
-            f"&api%5Fkey={encoded_value}"
-        )
+        url = f"https://example.com/v?%61ccess%5Ftoken={TOKEN_SECRET}&api%5Fkey={encoded_value}"
         _install_fake_ytdlp(
             monkeypatch,
             extraction_module,

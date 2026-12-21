@@ -62,10 +62,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         type=_quality,
         default=Quality.BEST.value,
         metavar="QUALITY",
-        help=(
-            "Quality preset: best, 1080p, 720p, 480p, or 360p "
-            "(default: %(default)s)."
-        ),
+        help=("Quality preset: best, 1080p, 720p, 480p, or 360p (default: %(default)s)."),
     )
     selection.add_argument(
         "-f",
@@ -120,8 +117,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "--no-process",
         action="store_true",
         help=(
-            "Skip post-download merging and processing; leave downloaded "
-            "files as they are."
+            "Skip optional post-download merging/processing; leave verified "
+            "downloaded files as they are. Required HLS container correction "
+            "still runs during download."
         ),
     )
     parser.add_argument(
@@ -136,20 +134,28 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "--ffmpeg",
         default=None,
         metavar="PATH",
-        help="FFmpeg executable name or path (default: search PATH).",
+        help=(
+            "FFmpeg executable name or path used for processing and HLS "
+            "container correction (default: search PATH)."
+        ),
     )
     parser.add_argument(
         "--ffprobe",
         default=None,
         metavar="PATH",
-        help="FFprobe executable name or path (default: search PATH).",
+        help=(
+            "FFprobe executable name or path used for validation, HLS "
+            "container checks, and processing (default: search PATH)."
+        ),
     )
     parser.add_argument(
         "--process-timeout",
         type=positive_timeout,
         default=None,
         metavar="SECONDS",
-        help="Timeout in seconds for FFmpeg and FFprobe processing.",
+        help=(
+            "Timeout in seconds for FFmpeg/FFprobe processing and native HLS container correction."
+        ),
     )
     parser.set_defaults(handler=run)
 
@@ -158,9 +164,7 @@ def _render_files(console: Console, download: DownloadResult) -> None:
     console.print("[bold]Downloaded files:[/bold]")
     for item in download.files:
         display_path = redact_sensitive_text(str(item.path))
-        console.print(
-            f"  {escape(display_path)} ({format_size(item.size_bytes)})"
-        )
+        console.print(f"  {escape(display_path)} ({format_size(item.size_bytes)})")
 
 
 def render_download_result(
@@ -174,12 +178,9 @@ def render_download_result(
     """Render the outcome of a download and any processing step."""
     title = extraction.metadata.title or extraction.metadata.id
     if title:
-        console.print(
-            f"[bold]Title:[/bold] {escape(redact_sensitive_text(title))}"
-        )
+        console.print(f"[bold]Title:[/bold] {escape(redact_sensitive_text(title))}")
     console.print(
-        "[bold]Format:[/bold] "
-        f"{escape(redact_sensitive_text(download.selection.format_spec))}"
+        f"[bold]Format:[/bold] {escape(redact_sensitive_text(download.selection.format_spec))}"
     )
     _render_files(console, download)
     if processed is not None:
@@ -217,9 +218,7 @@ def run(
             extraction_kwargs["proxy"] = proxy
         extraction = extract_media(args.url, **extraction_kwargs)
         if args.format_spec is not None:
-            selection = select_formats_by_id(
-                extraction.formats, args.format_spec
-            )
+            selection = select_formats_by_id(extraction.formats, args.format_spec)
         else:
             selection = select_format(extraction.formats, args.quality)
         reporter.set_formats(selection.formats)
@@ -230,13 +229,13 @@ def run(
             "filename_stem": args.filename,
             "socket_timeout": args.socket_timeout,
             "ffprobe_executable": args.ffprobe,
+            "ffmpeg_executable": args.ffmpeg,
+            "process_timeout": args.process_timeout,
         }
         if proxy is not None:
             download_kwargs["proxy"] = proxy
         if reporter.enabled:
-            download_kwargs["progress_callback"] = (
-                reporter.download_progress
-            )
+            download_kwargs["progress_callback"] = reporter.download_progress
         download = download_media(extraction, selection, **download_kwargs)
 
         processed: ProcessedMedia | None = None
@@ -244,13 +243,8 @@ def run(
             download.needs_merge or args.container is not None
         )
         if should_process:
-            current_container = (
-                download.primary_path.suffix.lstrip(".").lower() or None
-            )
-            if (
-                download.needs_merge
-                or args.container != current_container
-            ):
+            current_container = download.primary_path.suffix.lstrip(".").lower() or None
+            if download.needs_merge or args.container != current_container:
                 reporter.stage("Processing media")
             else:
                 reporter.stage("Validating output")
@@ -264,9 +258,7 @@ def run(
                 "ffprobe_executable": args.ffprobe,
             }
             if reporter.enabled:
-                process_kwargs["progress_callback"] = (
-                    reporter.processing_progress
-                )
+                process_kwargs["progress_callback"] = reporter.processing_progress
             processed = process_download(download, **process_kwargs)
 
     render_download_result(

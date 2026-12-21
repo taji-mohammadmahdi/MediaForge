@@ -27,6 +27,7 @@ __all__ = [
     "FFmpegProgressParser",
     "ProcessingProgress",
     "ProcessingProgressCallback",
+    "ProgressBasis",
     "format_bytes",
     "format_duration",
     "format_eta",
@@ -38,6 +39,18 @@ __all__ = [
 
 DownloadStatus = Literal["downloading", "finished", "error"]
 ProcessingStatus = Literal["started", "progress", "finished"]
+ProgressBasis = Literal["exact-bytes", "fragments", "estimated-bytes", "unknown"]
+"""Which denominator an authoritative completion fraction can be derived from.
+
+``"exact-bytes"``
+    The downloader reported an exact total size in bytes.
+``"fragments"``
+    The downloader reported an exact completed/total fragment count.
+``"estimated-bytes"``
+    Only a byte-size estimate is available; the total may still change.
+``"unknown"``
+    No usable total is available.
+"""
 
 _OUT_TIME_RE = re.compile(
     r"^(?P<sign>-)?(?:(?P<hours>\d+):)?(?P<minutes>\d{1,2}):"
@@ -191,12 +204,59 @@ class DownloadProgress:
         return self.total_bytes is None and self.total_bytes_estimate is not None
 
     @property
+    def fragment_fraction(self) -> float | None:
+        """Return completed fragments as a fraction, or ``None`` if unknown.
+
+        ``fragment_index`` counts fragments the downloader has finished, so this
+        ratio is exact when both counters were reported. It is the only
+        authoritative completion measure for segmented downloads, whose byte
+        totals can only be estimated.
+        """
+        if self.status != "downloading":
+            return None
+        index = self.fragment_index
+        count = self.fragment_count
+        if index is None or count is None or count <= 0:
+            return None
+        return _clamped_fraction(index, count)
+
+    @property
+    def progress_basis(self) -> ProgressBasis:
+        """Return the most authoritative denominator available for completion.
+
+        An exact byte total is preferred, then an exact fragment count. A byte
+        estimate is reported as such because the downloader may revise it while
+        the transfer runs, which can move a ratio derived from it in either
+        direction.
+
+        Returns ``"exact-bytes"`` for a finished download as well, because the
+        downloader reports the final size as an exact total at that point.
+        """
+        if self.status == "finished":
+            return "exact-bytes"
+        if self.status != "downloading":
+            return "unknown"
+        if self.total_bytes is not None and self.total_bytes > 0:
+            return "exact-bytes"
+        if self.fragment_fraction is not None:
+            return "fragments"
+        if self.total_bytes_estimate is not None and self.total_bytes_estimate > 0:
+            return "estimated-bytes"
+        return "unknown"
+
+    @property
     def fraction(self) -> float | None:
         """Return completed progress in ``[0, 1]``, or ``None`` if unknown.
 
         A finished download is complete regardless of whether a total size was
         reported. While downloading, a fraction is computed only when both the
         downloaded byte count and a usable total are available.
+
+        This ratio is byte-based. When the only available total is an estimate
+        the ratio follows that estimate, which the downloader may revise; use
+        :attr:`progress_basis` (and :attr:`fragment_fraction` for segmented
+        downloads) to present progress that does not move backwards with an
+        estimate.
         """
         if self.status == "finished":
             return 1.0
@@ -215,6 +275,38 @@ class DownloadProgress:
         if fraction is None:
             return None
         return fraction * 100.0
+
+    @property
+    def fragment_eta(self) -> float | None:
+        """Return remaining time estimated from fragment progress, or ``None``.
+
+        Derived from the elapsed time and the exact completed/total fragment
+        counts, so it stays consistent with :attr:`fragment_fraction` instead of
+        mixing a fragment-based percentage with a byte-estimate ETA. ``None``
+        when the counters, the elapsed time, or a completed fragment are
+        missing.
+        """
+        if self.status != "downloading":
+            if self.status == "finished":
+                return 0.0
+            return None
+        index = self.fragment_index
+        count = self.fragment_count
+        elapsed = self.elapsed
+        if index is None or count is None or index <= 0 or count <= 0:
+            return None
+        if elapsed is None or elapsed <= 0:
+            return None
+        remaining = count - index
+        if remaining <= 0:
+            return 0.0
+        try:
+            eta = elapsed / index * remaining
+        except (OverflowError, ZeroDivisionError):
+            return None
+        if not math.isfinite(eta) or eta < 0:
+            return None
+        return eta
 
 
 @dataclass(frozen=True, slots=True)

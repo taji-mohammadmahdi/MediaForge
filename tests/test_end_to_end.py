@@ -689,7 +689,7 @@ class TestFullCliDownloadLifecycle:
         progress_output = plain(progress)
         assert "Downloading fmp4" in progress_output
         assert "Downloaded fmp4" in progress_output
-        assert "Completed" in progress_output
+        assert "9.8 KiB transferred" in progress_output
         summary = plain(stdout)
         assert "Format: mp4" in summary
         assert "Downloaded files:" in summary

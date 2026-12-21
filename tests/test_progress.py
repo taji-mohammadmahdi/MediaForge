@@ -894,3 +894,189 @@ class TestProcessingProgress:
         event = ProcessingProgress(status="started")
         with pytest.raises(FrozenInstanceError):
             event.status = "finished"  # type: ignore[misc]
+
+
+class TestProgressBasis:
+    """Progress must rest on an authoritative denominator where one exists.
+
+    yt-dlp reports, for segmented downloads, a ``total_bytes_estimate`` that it
+    recomputes after every fragment as a running mean of fragment sizes
+    (``(bytes_so_far / fragments_done) * fragment_count``). Because fragment
+    sizes are uneven, that estimate moves in both directions while the transfer
+    runs, so a ratio derived from it can fall. The exact fragment counters are
+    the authoritative measure for those downloads.
+    """
+
+    def test_exact_total_is_the_preferred_basis(self) -> None:
+        event = DownloadProgress(
+            status="downloading",
+            downloaded_bytes=500,
+            total_bytes=2000,
+            total_bytes_estimate=8000,
+            fragment_index=1,
+            fragment_count=4,
+        )
+
+        assert event.progress_basis == "exact-bytes"
+        assert event.fraction == 0.25
+        assert event.percentage == 25.0
+
+    def test_fragment_count_is_the_basis_when_only_an_estimate_exists(self) -> None:
+        event = DownloadProgress(
+            status="downloading",
+            downloaded_bytes=500,
+            total_bytes_estimate=8000,
+            fragment_index=2,
+            fragment_count=8,
+        )
+
+        assert event.progress_basis == "fragments"
+        assert event.fragment_fraction == 0.25
+
+    def test_byte_estimate_alone_is_reported_as_estimated(self) -> None:
+        event = DownloadProgress(
+            status="downloading",
+            downloaded_bytes=500,
+            total_bytes_estimate=2000,
+        )
+
+        assert event.progress_basis == "estimated-bytes"
+        assert event.fragment_fraction is None
+
+    def test_unknown_total_is_reported_as_unknown(self) -> None:
+        event = DownloadProgress(status="downloading", downloaded_bytes=500)
+
+        assert event.progress_basis == "unknown"
+
+    def test_finished_download_is_an_exact_basis(self) -> None:
+        event = DownloadProgress(status="finished", downloaded_bytes=10885760)
+
+        assert event.progress_basis == "exact-bytes"
+
+    def test_error_status_has_no_basis(self) -> None:
+        event = DownloadProgress(status="error", downloaded_bytes=10, total_bytes=100)
+
+        assert event.progress_basis == "unknown"
+
+    def test_fragment_fraction_is_ignored_outside_downloading(self) -> None:
+        for status in ("finished", "error"):
+            event = DownloadProgress(status=status, fragment_index=1, fragment_count=4)
+            assert event.fragment_fraction is None
+
+    @pytest.mark.parametrize("count", [0, -1, None])
+    def test_fragment_fraction_requires_a_usable_count(self, count: int | None) -> None:
+        event = DownloadProgress(
+            status="downloading",
+            fragment_index=1,
+            fragment_count=count,
+        )
+
+        assert event.fragment_fraction is None
+
+    def test_fragment_eta_uses_fragment_progress_and_elapsed_time(self) -> None:
+        event = DownloadProgress(
+            status="downloading",
+            downloaded_bytes=1000,
+            total_bytes_estimate=9000,
+            fragment_index=5,
+            fragment_count=10,
+            elapsed=50.0,
+        )
+
+        # 50s for 5 fragments -> 10s per fragment -> 5 remaining -> 50s.
+        assert event.fragment_eta == 50.0
+
+    def test_fragment_eta_requires_elapsed_time_and_counters(self) -> None:
+        assert (
+            DownloadProgress(status="downloading", fragment_index=5, fragment_count=10).fragment_eta
+            is None
+        )
+        assert (
+            DownloadProgress(
+                status="downloading", elapsed=5.0, fragment_index=0, fragment_count=10
+            ).fragment_eta
+            is None
+        )
+
+    def test_fragment_eta_is_zero_when_all_fragments_are_done(self) -> None:
+        event = DownloadProgress(
+            status="downloading",
+            elapsed=10.0,
+            fragment_index=10,
+            fragment_count=10,
+        )
+
+        assert event.fragment_eta == 0.0
+
+
+class TestEstimateRevisionDoesNotInvertProgress:
+    """A revised byte estimate must not move authoritative progress backwards.
+
+    These fixtures replay the numbers yt-dlp actually produces for an uneven
+    segment list: the estimate changes after every fragment while the fragment
+    counter advances. The invariant is that the authoritative fraction never
+    decreases, while the byte-based ratio is free to move because its
+    denominator is only an estimate.
+    """
+
+    # (downloaded_bytes, total_bytes_estimate, fragment_index) observed from a
+    # real yt-dlp run against 8 segments sized 200k, 200k, 3M, 3M, 1M x4.
+    # The estimate moves in both directions because yt-dlp recomputes it as a
+    # running mean of fragment sizes.
+    OBSERVED = (
+        (1024, 1600000, 0),
+        (130048, 2116096, 0),
+        (200000, 3200000, 1),
+        (201024, 1600000, 1),
+        (400000, 2400000, 2),
+        (401024, 9455274, 2),
+        (8788608, 13114880, 5),
+        (8789632, 11242496, 6),
+        (10885760, 11934336, 8),
+    )
+
+    def test_authoritative_fraction_never_decreases(self) -> None:
+        fractions = []
+        for downloaded, estimate, index in self.OBSERVED:
+            event = DownloadProgress(
+                status="downloading",
+                downloaded_bytes=downloaded,
+                total_bytes_estimate=estimate,
+                fragment_index=index,
+                fragment_count=8,
+            )
+            assert event.progress_basis == "fragments"
+            fractions.append(event.fragment_fraction)
+
+        assert fractions == sorted(fractions)
+
+    def test_byte_ratio_really_does_invert_with_a_revised_estimate(self) -> None:
+        # Documents why the byte estimate cannot be the denominator: the same
+        # real data moves the ratio backwards (66.7% -> 4.2% here) purely
+        # because the estimate tripled between consecutive fragments.
+        ratios = [
+            DownloadProgress(
+                status="downloading",
+                downloaded_bytes=downloaded,
+                total_bytes_estimate=estimate,
+            ).fraction
+            for downloaded, estimate, _ in self.OBSERVED
+        ]
+        decreases = sum(
+            1
+            for earlier, later in zip(ratios, ratios[1:])
+            if earlier is not None and later is not None and later < earlier
+        )
+
+        assert decreases >= 1
+
+    def test_final_event_carries_an_exact_total(self) -> None:
+        event = DownloadProgress(
+            status="finished",
+            downloaded_bytes=10885760,
+            total_bytes=10885760,
+        )
+
+        assert event.progress_basis == "exact-bytes"
+        assert event.fraction == 1.0
+        assert event.percentage == 100.0

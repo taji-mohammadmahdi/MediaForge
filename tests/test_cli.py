@@ -1614,3 +1614,90 @@ class TestProcessCommand:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert "Interrupted." in captured.err
+
+
+class TestInfoDownloadQualityAgreement:
+    """`info` and `download --quality` must agree about what is selectable.
+
+    The reported defect: `info` listed 240p formats while
+    `download --quality 240p` rejected the value. These tests drive both
+    commands over the same extractor payload and assert that every resolution
+    advertised by `info` is accepted by `download`.
+    """
+
+    @staticmethod
+    def _reported_extraction() -> ExtractionResult:
+        raw_formats = (
+            {"format_id": "240p", "height": 240, "ext": "mp4", "url": "https://e.test/1"},
+            {
+                "format_id": "hls-412",
+                "height": 240,
+                "width": 426,
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "protocol": "m3u8_native",
+                "url": "https://e.test/2",
+            },
+            {"format_id": "480p", "height": 480, "ext": "mp4", "url": "https://e.test/3"},
+            {
+                "format_id": "hls-943",
+                "height": 480,
+                "width": 854,
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "protocol": "m3u8_native",
+                "url": "https://e.test/4",
+            },
+        )
+        return ExtractionResult(
+            metadata=MediaMetadata(source_url=VALID_URL, title="Example"),
+            formats=tuple(MediaFormat.from_ytdlp(item) for item in raw_formats),
+        )
+
+    @staticmethod
+    def _advertised_heights(result: ExtractionResult) -> set[str]:
+        return {f"{fmt.height}p" for fmt in result.formats if fmt.height is not None}
+
+    def test_every_advertised_height_is_accepted_by_quality(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result = self._reported_extraction()
+        parser = build_parser()
+
+        advertised = self._advertised_heights(result)
+        assert advertised == {"240p", "480p"}
+
+        for height in sorted(advertised):
+            parsed = parser.parse_args(["download", VALID_URL, "--quality", height])
+            assert parsed.quality == height
+
+    def test_download_quality_240p_selects_the_240p_stream(self) -> None:
+        result = self._reported_extraction()
+
+        selection = download_command.select_format(result.formats, "240p")
+
+        assert selection.format_ids == ("hls-412",)
+        assert selection.selected_height == 240
+
+    def test_quality_rejects_values_that_are_not_resolutions(self) -> None:
+        parser = build_parser()
+
+        with pytest.raises(SystemExit):
+            parser.parse_args(["download", VALID_URL, "--quality", "hd"])
+
+    def test_info_lists_the_same_resolutions_the_cli_accepts(
+        self, info_extract: Mock, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result = self._reported_extraction()
+        info_extract.return_value = result
+
+        assert main(["info", VALID_URL]) == 0
+
+        output = capsys.readouterr().out
+        parser = build_parser()
+        for height in self._advertised_heights(result):
+            assert f"{height} " in output or f"{height}\n" in output or height in output
+            parsed = parser.parse_args(["download", VALID_URL, "--quality", height])
+            assert parsed.quality == height

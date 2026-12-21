@@ -367,7 +367,7 @@ class TestInteractiveDownloadCommand:
         progress_output = plain(progress_stream)
         assert "Downloading video f137" in progress_output
         assert "Downloaded audio f140" in progress_output
-        assert "Completed (4.0 MiB)" in progress_output
+        assert "4.0 MiB transferred" in progress_output
         summary = plain(out_stream)
         assert "Note:" in summary
         assert "not merged" in summary

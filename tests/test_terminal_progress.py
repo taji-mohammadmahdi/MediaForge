@@ -193,7 +193,7 @@ class TestStageRendering:
 
         output = plain(stream)
         assert "Downloaded f137" in output
-        assert "Completed (1.0 KiB)" in output
+        assert "1.0 KiB transferred" in output
         assert "\x1b[?25h" in stream.getvalue()
         assert reporter.enabled is False
 
@@ -280,9 +280,13 @@ class TestDownloadRendering:
 
         output = plain(stream)
         assert "Downloading audio f140" in output
-        assert "500 B / ~2.0 KiB (~25.0%)" in output
+        assert "500 B / ~2.0 KiB" in output
         assert "100 B/s" in output
         assert "ETA 0:15" in output
+        # An estimate can be revised by the downloader, so no percentage is
+        # derived from it and no bar is drawn from it.
+        assert "%" not in output
+        assert "\u2501" not in output
 
     def test_unknown_total_omits_percentage_and_bar(self) -> None:
         console, stream = make_terminal()
@@ -345,8 +349,9 @@ class TestDownloadRendering:
             )
 
         output = plain(stream)
-        assert "fragment 3/10" in output
-        assert "%" not in output
+        assert "fragment 3/10 (30.0%)" in output
+        # The exact fragment count drives the bar, not a byte estimate.
+        assert "\u2501" in output
 
     def test_unknown_format_id_uses_generic_label(self) -> None:
         console, stream = make_terminal()
@@ -425,7 +430,7 @@ class TestDownloadRendering:
 
         output = plain(stream)
         assert "Downloaded video f137" in output
-        assert "Completed (4.0 MiB)" in output
+        assert "4.0 MiB transferred" in output
 
     def test_finished_download_without_sizes_renders_completion(self) -> None:
         console, stream = make_terminal()
@@ -434,7 +439,7 @@ class TestDownloadRendering:
 
         output = plain(stream)
         assert "Downloaded f137" in output
-        assert "Completed" in output
+        assert "Transfer complete" in output
         assert "\u2501" not in output
 
     def test_error_download_renders_failure_message(self) -> None:
@@ -552,7 +557,7 @@ class TestDownloadRendering:
             )
 
         output = plain(stream)
-        assert "500 B / ~2.0 KiB (~25.0%)" in output
+        assert "500 B / ~2.0 KiB" in output
         assert "1.0 KiB / 4.0 KiB (25.0%)" in output
 
     def test_download_rows_hide_stage(self) -> None:
@@ -830,3 +835,147 @@ class TestFailureAndInterruption:
         output = plain(stream)
         assert "Completed (0:05)" in output
         assert "Failed" not in output
+
+
+class TestProgressTrustworthiness:
+    """The rendered progress must be derivable from the numbers it shows.
+
+    A revised byte estimate previously moved the drawn bar backwards and the
+    percentage with it. For segmented downloads the exact fragment counters now
+    drive the bar and the percentage, and an estimate on its own never produces
+    a percentage or a bar.
+    """
+
+    # Real numbers from an 8-segment yt-dlp run (fragment sizes uneven).
+    SEQUENCE = (
+        (200000, 3200000, 1, 8),
+        (201024, 1600000, 1, 8),
+        (400000, 2400000, 2, 8),
+        (401024, 9455274, 2, 8),
+    )
+
+    def _render(self, events: list[DownloadProgress]) -> tuple[str, list[float]]:
+        console, stream = make_terminal()
+        bars: list[float] = []
+        with TerminalProgress(console, transient=False) as reporter:
+            for event in events:
+                reporter.download_progress(event)
+                progress = reporter._progress  # type: ignore[attr-defined]
+                task = progress.tasks[0]
+                assert task.total is not None
+                bars.append(task.completed / task.total)
+        return plain(stream), bars
+
+    def test_bar_never_moves_backwards_in_fragment_mode(self) -> None:
+        events = [
+            DownloadProgress(
+                status="downloading",
+                format_id="hls-412",
+                downloaded_bytes=downloaded,
+                total_bytes_estimate=estimate,
+                fragment_index=index,
+                fragment_count=count,
+                elapsed=float(index) * 5.0,
+            )
+            for downloaded, estimate, index, count in self.SEQUENCE
+        ]
+
+        output, bars = self._render(events)
+
+        assert bars == sorted(bars)
+        # 2/8 fragments is the last event's authoritative position.
+        assert bars[-1] == 0.25
+        assert "fragment 2/8 (25.0%)" in output
+
+    def test_byte_ratio_is_not_rendered_as_a_percentage_when_it_would_invert(self) -> None:
+        events = [
+            DownloadProgress(
+                status="downloading",
+                format_id="hls-412",
+                downloaded_bytes=downloaded,
+                total_bytes_estimate=estimate,
+                fragment_index=index,
+                fragment_count=count,
+            )
+            for downloaded, estimate, index, count in self.SEQUENCE
+        ]
+
+        output, _ = self._render(events)
+
+        # The final event's byte ratio is 4.2%, but the fragment position is
+        # 25.0%; only the authoritative number is shown as a percentage.
+        assert "4.2%" not in output
+        assert "25.0%" in output
+
+    def test_estimate_only_download_renders_no_percentage_and_no_bar(self) -> None:
+        console, stream = make_terminal()
+        with TerminalProgress(console, transient=False) as reporter:
+            reporter.download_progress(
+                DownloadProgress(
+                    status="downloading",
+                    format_id="137",
+                    downloaded_bytes=500,
+                    total_bytes_estimate=2000,
+                )
+            )
+
+        output = plain(stream)
+        assert "500 B / ~2.0 KiB" in output
+        assert "%" not in output
+        assert "\u2501" not in output
+
+    def test_exact_total_still_renders_a_percentage_and_bar(self) -> None:
+        console, stream = make_terminal()
+        with TerminalProgress(console, transient=False) as reporter:
+            reporter.download_progress(
+                DownloadProgress(
+                    status="downloading",
+                    format_id="137",
+                    downloaded_bytes=1024,
+                    total_bytes=4096,
+                )
+            )
+
+        output = plain(stream)
+        assert "1.0 KiB / 4.0 KiB (25.0%)" in output
+        assert "\u2501" in output
+
+    def test_fragment_mode_shows_fragment_based_eta(self) -> None:
+        console, stream = make_terminal()
+        with TerminalProgress(console, transient=False) as reporter:
+            reporter.download_progress(
+                DownloadProgress(
+                    status="downloading",
+                    format_id="hls-412",
+                    downloaded_bytes=1000,
+                    total_bytes_estimate=9000,
+                    fragment_index=5,
+                    fragment_count=10,
+                    elapsed=50.0,
+                    eta=3.0,
+                )
+            )
+
+        output = plain(stream)
+        # 50s for 5 of 10 fragments -> 50s remaining, not the byte-estimate ETA.
+        assert "ETA 0:50" in output
+        assert "ETA 0:03" not in output
+
+    def test_finished_download_does_not_claim_the_operation_is_complete(self) -> None:
+        console, stream = make_terminal()
+        with TerminalProgress(console, transient=False) as reporter:
+            reporter.set_formats([video_format(), audio_format()])
+            reporter.download_progress(
+                DownloadProgress(
+                    status="finished",
+                    format_id="137",
+                    downloaded_bytes=4 * 1024 * 1024,
+                    total_bytes=4 * 1024 * 1024,
+                )
+            )
+
+        output = plain(stream)
+        assert "Downloaded video f137" in output
+        assert "4.0 MiB transferred" in output
+        # "Completed" is reserved for the operation's post-processing stage.
+        assert "Completed" not in output

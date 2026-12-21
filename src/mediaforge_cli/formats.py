@@ -9,6 +9,7 @@ maximum video height.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -29,10 +30,13 @@ __all__ = [
     "FormatSelection",
     "MediaFormat",
     "Quality",
+    "QualityLimit",
+    "QualityRequest",
     "parse_formats",
     "parse_quality",
     "select_format",
     "select_formats_by_id",
+    "supported_qualities_text",
 ]
 
 
@@ -229,7 +233,13 @@ def _has_unknown_streams(fmt: MediaFormat) -> bool:
 
 
 class Quality(StrEnum):
-    """Supported quality presets for automatic format selection."""
+    """Convenience quality presets for automatic format selection.
+
+    Membership is intentionally limited to the documented presets. Use
+    :func:`parse_quality` to interpret user input, which also accepts any
+    ``<height>p`` value such as ``"240p"`` and returns a :class:`QualityLimit`
+    for heights that are not presets.
+    """
 
     BEST = "best"
     P1080 = "1080p"
@@ -245,36 +255,92 @@ class Quality(StrEnum):
         return int(self.value.removesuffix("p"))
 
 
+@dataclass(frozen=True, slots=True)
+class QualityLimit:
+    """A quality request expressed as an explicit maximum video height.
+
+    Produced by :func:`parse_quality` for ``<height>p`` input that is not one of
+    the :class:`Quality` presets, so that any resolution an extractor reports can
+    also be requested. Behaves like a preset for selection purposes: it exposes
+    ``value`` and ``max_height``.
+
+    Attributes:
+        value: The normalized quality string, for example ``"240p"``.
+        max_height: The maximum allowed video height in pixels.
+    """
+
+    value: str
+    max_height: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.value, str) or not self.value:
+            raise InvalidQualityError("Quality value must be a non-empty string")
+        if isinstance(self.max_height, bool) or not isinstance(self.max_height, int):
+            raise InvalidQualityError("Quality max_height must be an integer")
+        if self.max_height <= 0:
+            raise InvalidQualityError("Quality max_height must be positive")
+
+
+QualityRequest = Quality | QualityLimit
+"""A parsed quality request: a documented preset or an explicit height limit."""
+
+_HEIGHT_QUALITY_RE = re.compile(r"^(?P<height>[0-9]+)p$")
+
+
+def supported_qualities_text() -> str:
+    """Return the documented user-facing quality vocabulary.
+
+    Presets are listed first because they are the supported, documented
+    shortcuts; the trailing clause makes the general height form discoverable so
+    that a resolution shown by ``info`` can always be requested.
+    """
+    return f"{_supported_qualities_text()}, or any resolution such as 240p"
+
+
 def _supported_qualities_text() -> str:
     return ", ".join(quality.value for quality in Quality)
 
 
-def parse_quality(value: Quality | str) -> Quality:
-    """Parse a quality preset from a case-insensitive string or enum value.
+def parse_quality(value: QualityRequest | str) -> QualityRequest:
+    """Parse a quality request from user input.
+
+    Accepts the documented presets (``"best"``, ``"1080p"``, ``"720p"``,
+    ``"480p"``, ``"360p"``) and any ``<height>p`` value such as ``"240p"`` or
+    ``"1440p"``. A height is interpreted exactly like a preset: as a maximum
+    video height. Heights outside the preset list are returned as a
+    :class:`QualityLimit`, so every resolution reported by an extractor and
+    displayed by ``info`` can also be selected.
 
     Args:
-        value: A :class:`Quality` member or a string such as ``"best"``,
-            ``"1080p"``, ``"720p"``, ``"480p"``, or ``"360p"``.
+        value: A :class:`Quality` member, a :class:`QualityLimit`, or a string
+            such as ``"best"`` or ``"240p"``.
 
     Returns:
-        The corresponding :class:`Quality` member.
+        The corresponding :class:`Quality` preset, or a :class:`QualityLimit`
+        for an explicit height.
 
     Raises:
-        InvalidQualityError: If ``value`` is not a supported quality.
+        InvalidQualityError: If ``value`` is not a supported quality request.
     """
-    if isinstance(value, Quality):
+    if isinstance(value, (Quality, QualityLimit)):
         return value
     if not isinstance(value, str):
         raise InvalidQualityError(
-            f"Unsupported quality {value!r}. Supported qualities: {_supported_qualities_text()}."
+            f"Unsupported quality {value!r}. Supported qualities: {supported_qualities_text()}."
         )
     normalized = value.strip().lower()
     try:
         return Quality(normalized)
-    except ValueError as exc:
-        raise InvalidQualityError(
-            f"Unsupported quality {value!r}. Supported qualities: {_supported_qualities_text()}."
-        ) from exc
+    except ValueError:
+        pass
+    match = _HEIGHT_QUALITY_RE.match(normalized)
+    if match is not None:
+        height = int(match.group("height"))
+        if height > 0:
+            return QualityLimit(value=normalized, max_height=height)
+    raise InvalidQualityError(
+        f"Unsupported quality {value!r}. Supported qualities: {supported_qualities_text()}."
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,7 +472,7 @@ def _available_heights_text(video_formats: Sequence[MediaFormat]) -> str:
 
 def select_format(
     formats: Sequence[MediaFormat],
-    quality: Quality | str = Quality.BEST,
+    quality: QualityRequest | str = Quality.BEST,
 ) -> FormatSelection:
     """Select the best format or video/audio pair for a quality constraint.
 

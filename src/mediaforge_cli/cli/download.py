@@ -62,7 +62,10 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         type=_quality,
         default=Quality.BEST.value,
         metavar="QUALITY",
-        help=("Quality preset: best, 1080p, 720p, 480p, or 360p (default: %(default)s)."),
+        help=(
+            "Maximum video height: a preset (best, 1080p, 720p, 480p, 360p) or "
+            "any resolution shown by info, such as 240p (default: %(default)s)."
+        ),
     )
     selection.add_argument(
         "-f",

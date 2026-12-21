@@ -78,6 +78,13 @@ def _progress_fraction_total(
     return total, min(max(downloaded_value, 0.0), total)
 
 
+def _unit_fraction_task(fraction: float | None) -> tuple[float, float]:
+    """Return a ``(total, completed)`` pair in unit space for a fraction."""
+    if fraction is None:
+        return 1.0, 0.0
+    return 1.0, min(max(fraction, 0.0), 1.0)
+
+
 class _OptionalBarColumn(BarColumn):
     """A bar column that renders an empty cell for hidden-bar tasks."""
 
@@ -330,49 +337,72 @@ class TerminalProgress:
         downloaded = event.downloaded_bytes
         if event.status == "finished":
             size = downloaded if downloaded is not None else expected
-            if size is not None:
-                info = f"Completed ({format_bytes(size)})"
-            else:
-                info = "Completed"
+            transferred = format_bytes(size) if size is not None else None
+            info = f"{transferred} transferred" if transferred else "Transfer complete"
             if expected is not None:
                 total = _progress_float(expected, 1.0)
                 return f"Downloaded {label}", info, total, total, True
             return f"Downloaded {label}", info, 1.0, 1.0, False
 
+        basis = event.progress_basis
         parts: list[str] = []
-        if expected is not None:
-            total_text = format_bytes(expected)
-            if event.is_estimated_total:
-                total_text = f"~{total_text}"
-            if downloaded is not None:
-                size_text = f"{format_bytes(downloaded)} / {total_text}"
-                percent = format_percentage(event.fraction)
-                if percent is not None:
-                    if event.is_estimated_total:
-                        percent = f"~{percent}"
-                    size_text = f"{size_text} ({percent})"
-                parts.append(size_text)
-            else:
-                parts.append(f"total {total_text}")
+        if basis == "fragments":
+            fraction = event.fragment_fraction
+            total_value, completed = _unit_fraction_task(fraction)
+            show_bar = True
+        elif basis == "exact-bytes" and expected is not None:
             total_value, completed = _progress_fraction_total(event, expected, downloaded)
             show_bar = True
         else:
             total_value = 1.0
             completed = 0.0
             show_bar = False
-            if downloaded is not None:
-                parts.append(f"{format_bytes(downloaded)} downloaded")
 
-        if event.speed is not None:
+        if expected is not None:
+            total_text = format_bytes(expected)
+            if event.is_estimated_total:
+                total_text = f"~{total_text}"
+            if downloaded is not None:
+                size_text = f"{format_bytes(downloaded)} / {total_text}"
+                if basis == "exact-bytes":
+                    percent = format_percentage(event.fraction)
+                    if percent is not None:
+                        size_text = f"{size_text} ({percent})"
+                parts.append(size_text)
+            else:
+                parts.append(f"total {total_text}")
+        elif downloaded is not None and not show_bar:
+            parts.append(f"{format_bytes(downloaded)} downloaded")
+
+        if event.speed is not None and basis != "fragments":
             rate = format_rate(event.speed)
             if rate is not None:
                 parts.append(rate)
-        if event.eta is not None:
+
+        if basis == "fragments":
+            index = event.fragment_index
+            count = event.fragment_count
+            percent = format_percentage(event.fragment_fraction)
+            fragment_text = f"fragment {index}/{count}"
+            if percent is not None:
+                fragment_text = f"{fragment_text} ({percent})"
+            parts.append(fragment_text)
+            eta = event.fragment_eta
+            if eta is not None:
+                eta_text = format_eta(eta)
+                if eta_text is not None:
+                    parts.append(f"ETA {eta_text}")
+            if event.speed is not None:
+                rate = format_rate(event.speed)
+                if rate is not None:
+                    parts.append(rate)
+        elif event.eta is not None:
             eta = format_eta(event.eta)
             if eta is not None:
                 parts.append(f"ETA {eta}")
-        if event.fragment_index is not None and event.fragment_count is not None:
+        elif event.fragment_index is not None and event.fragment_count is not None:
             parts.append(f"fragment {event.fragment_index}/{event.fragment_count}")
+
         if not parts and event.elapsed is not None:
             elapsed = format_duration(event.elapsed)
             if elapsed is not None:

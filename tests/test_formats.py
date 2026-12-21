@@ -16,6 +16,7 @@ from mediaforge_cli.formats import (
     FormatSelection,
     MediaFormat,
     Quality,
+    QualityLimit,
     parse_formats,
     parse_quality,
     select_format,
@@ -103,7 +104,7 @@ class TestQuality:
     def test_max_height(self, quality: Quality, expected: int | None) -> None:
         assert quality.max_height == expected
 
-    @pytest.mark.parametrize("raw", ["", "  ", "4k", "2160p", "720", "720i", "high", None, 720])
+    @pytest.mark.parametrize("raw", ["", "  ", "4k", "720", "720i", "high", "0p", "p", None, 720])
     def test_parse_quality_rejects_unsupported_values(self, raw: object) -> None:
         with pytest.raises(InvalidQualityError) as excinfo:
             parse_quality(raw)  # type: ignore[arg-type]
@@ -111,6 +112,31 @@ class TestQuality:
         message = str(excinfo.value)
         assert "Supported qualities" in message
         assert "best" in message
+
+    @pytest.mark.parametrize(
+        ("raw", "expected_value", "expected_height"),
+        [
+            ("2160p", "2160p", 2160),
+            ("1440p", "1440p", 1440),
+            ("240p", "240p", 240),
+            (" 144P ", "144p", 144),
+            ("360p", "360p", 360),
+        ],
+    )
+    def test_parse_quality_accepts_explicit_heights(
+        self, raw: str, expected_value: str, expected_height: int
+    ) -> None:
+        parsed = parse_quality(raw)
+
+        assert parsed.value == expected_value
+        assert parsed.max_height == expected_height
+
+    def test_preset_members_keep_their_identity(self) -> None:
+        # Presets continue to parse to the enum members themselves so existing
+        # identity comparisons and ``Quality`` membership stay valid.
+        assert parse_quality("best") is Quality.BEST
+        assert parse_quality("360p") is Quality.P360
+        assert isinstance(parse_quality("240p"), QualityLimit)
 
 
 class TestMediaFormat:
@@ -729,3 +755,176 @@ class TestFormatIntegration:
 def test_public_api_is_exposed() -> None:
     for name in formats_module.__all__:
         assert hasattr(formats_module, name)
+
+
+class TestDiscoverySelectionAgreement:
+    """Every resolution that ``info`` displays must be requestable and selectable.
+
+    The reported defect: ``info`` listed 240p rows while ``download --quality
+    240p`` rejected the value, because the quality vocabulary was a closed set of
+    presets. These fixtures mirror the extractor output that produced it (generic
+    quality-labelled rows with no codec metadata alongside HLS variants).
+    """
+
+    @staticmethod
+    def _reported_formats() -> list[MediaFormat]:
+        raw = [
+            {"format_id": "240p", "height": 240, "ext": "mp4", "url": "https://example.test/1"},
+            {
+                "format_id": "hls-412",
+                "height": 240,
+                "width": 426,
+                "ext": "mp4",
+                "vcodec": "avc1.64001e",
+                "acodec": "mp4a.40.2",
+                "protocol": "m3u8_native",
+                "url": "https://example.test/2",
+            },
+            {"format_id": "480p", "height": 480, "ext": "mp4", "url": "https://example.test/3"},
+            {
+                "format_id": "hls-943",
+                "height": 480,
+                "width": 854,
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": "mp4a.40.2",
+                "protocol": "m3u8_native",
+                "url": "https://example.test/4",
+            },
+            {"format_id": "720p", "height": 720, "ext": "mp4", "url": "https://example.test/5"},
+            {
+                "format_id": "hls-1662",
+                "height": 720,
+                "width": 1280,
+                "ext": "mp4",
+                "vcodec": "avc1.640020",
+                "acodec": "mp4a.40.2",
+                "protocol": "m3u8_native",
+                "url": "https://example.test/6",
+            },
+            {"format_id": "1080p", "height": 1080, "ext": "mp4", "url": "https://example.test/7"},
+            {
+                "format_id": "hls-3373",
+                "height": 1080,
+                "width": 1920,
+                "ext": "mp4",
+                "vcodec": "avc1.640028",
+                "acodec": "mp4a.40.2",
+                "protocol": "m3u8_native",
+                "url": "https://example.test/8",
+            },
+        ]
+        return parse_formats(raw)
+
+    def test_downloadable_240p_is_selectable_by_height(self) -> None:
+        formats = self._reported_formats()
+
+        selection = select_format(formats, "240p")
+
+        # The real 240p stream is the HLS variant; the generic row is not a
+        # classified video stream, so it must not shadow it.
+        assert selection.format_ids == ("hls-412",)
+        assert selection.selected_height == 240
+
+    @pytest.mark.parametrize(
+        ("quality", "expected_id", "expected_height"),
+        [
+            ("240p", "hls-412", 240),
+            ("360p", "hls-412", 240),
+            ("480p", "hls-943", 480),
+            ("720p", "hls-1662", 720),
+            ("1080p", "hls-3373", 1080),
+            ("best", "hls-3373", 1080),
+        ],
+    )
+    def test_every_advertised_height_is_selectable(
+        self, quality: str, expected_id: str, expected_height: int
+    ) -> None:
+        formats = self._reported_formats()
+
+        selection = select_format(formats, quality)
+
+        assert selection.format_ids == (expected_id,)
+        assert selection.selected_height == expected_height
+        max_height = parse_quality(quality).max_height
+        if max_height is not None:
+            assert selection.selected_height is not None
+            assert selection.selected_height <= max_height
+
+    def test_generic_height_row_is_selected_when_it_is_the_only_option(self) -> None:
+        # A source that reports only generic quality rows (no codec metadata and
+        # no classified video stream) must still be selectable by that height.
+        formats = parse_formats(
+            [{"format_id": "240p", "height": 240, "ext": "mp4", "url": "https://example.test/a"}]
+        )
+
+        selection = select_format(formats, "240p")
+
+        assert selection.format_ids == ("240p",)
+        assert selection.selected_height == 240
+
+    def test_generic_height_row_above_the_requested_cap_is_rejected(self) -> None:
+        formats = parse_formats(
+            [{"format_id": "480p", "height": 480, "ext": "mp4", "url": "https://example.test/a"}]
+        )
+
+        with pytest.raises(FormatUnavailableError) as excinfo:
+            select_format(formats, "240p")
+
+        assert "240p" in str(excinfo.value)
+        assert "480p" in str(excinfo.value)
+
+    def test_heights_are_matched_by_resolution_not_format_id(self) -> None:
+        # Format IDs are extractor-specific labels; the cap must use metadata.
+        formats = parse_formats(
+            [
+                {
+                    "format_id": "hd",
+                    "height": 720,
+                    "width": 1280,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "url": "https://example.test/hd",
+                },
+                {
+                    "format_id": "sd",
+                    "height": 240,
+                    "width": 426,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "url": "https://example.test/sd",
+                },
+            ]
+        )
+
+        assert select_format(formats, "240p").format_ids == ("sd",)
+        assert select_format(formats, "720p").format_ids == ("hd",)
+        with pytest.raises(FormatUnavailableError):
+            select_format(formats, "144p")
+
+    def test_explicit_format_ids_still_work(self) -> None:
+        formats = self._reported_formats()
+
+        assert select_formats_by_id(formats, "240p").format_ids == ("240p",)
+        assert select_formats_by_id(formats, "hls-412").format_ids == ("hls-412",)
+
+    def test_unavailable_height_reports_available_heights(self) -> None:
+        formats = parse_formats(
+            [
+                {
+                    "format_id": "720",
+                    "height": 720,
+                    "width": 1280,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "url": "https://example.test/a",
+                }
+            ]
+        )
+
+        with pytest.raises(FormatUnavailableError) as excinfo:
+            select_format(formats, "240p")
+
+        message = str(excinfo.value)
+        assert "No video format at or below 240p" in message
+        assert "720p" in message

@@ -98,7 +98,7 @@ assert meta["Name"] == "mediaforge-cli", meta["Name"]
 assert mediaforge_cli.__version__ == meta["Version"], (
     mediaforge_cli.__version__, meta["Version"]
 )
-assert mediaforge_cli.__version__ == "1.0.3", mediaforge_cli.__version__
+assert mediaforge_cli.__version__ == "1.0.4", mediaforge_cli.__version__
 assert importlib.util.find_spec("mediaforge_cli") is not None
 assert importlib.util.find_spec("mediaforge") is None
 requirements = md.requires("mediaforge-cli") or []
@@ -169,7 +169,7 @@ class TestPackagingConfiguration:
         assert "version" not in project
         assert project["scripts"] == {"mediaforge-cli": "mediaforge_cli.cli:main"}
         assert project["dependencies"] == [
-            "yt-dlp>=2024.1.1",
+            "yt-dlp>=2026.1.31",
             "rich>=13.7.0",
         ]
         optional = project["optional-dependencies"]
@@ -230,7 +230,7 @@ class TestPackagingConfiguration:
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        assert mediaforge_cli.__version__ == "1.0.3"
+        assert mediaforge_cli.__version__ == "1.0.4"
         assert (
             importlib.metadata.version("mediaforge-cli")
             == mediaforge_cli.__version__
@@ -497,7 +497,7 @@ class TestPackagingConfiguration:
             "import mediaforge_cli",
             "python -m pip install mediaforge-cli",
             "python -m pip uninstall mediaforge-cli",
-            "mediaforge-cli==1.0.3",
+            "mediaforge-cli==1.0.4",
             "| Repository name | `mediaforge-cli` |",
             "https://github.com/taji-mohammadmahdi/mediaforge-cli",
             "https://pypi.org/project/mediaforge-cli/",
@@ -1063,7 +1063,7 @@ class TestDistributionBuildAndInstall:
                 "/blob/main/README.md"
             ) in metadata
             assert "Requires-Python: >=3.11" in metadata
-            assert "Requires-Dist: yt-dlp>=2024.1.1" in metadata
+            assert "Requires-Dist: yt-dlp>=2026.1.31" in metadata
             assert "Requires-Dist: rich>=13.7.0" in metadata
             assert 'Provides-Extra: dev' in metadata
             assert 'Provides-Extra: release' in metadata

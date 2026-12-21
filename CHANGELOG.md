@@ -4,6 +4,29 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.4] - 2026-12-21
+
+### Fixed
+
+- Applied the configured download `process_timeout` / CLI `--process-timeout`
+  to native HLS MPEG-TS container correction, including source inspection,
+  temporary-output validation, and the FFmpeg correction subprocess. Timeout
+  expiry terminates the correction process, reports an FFmpeg execution error,
+  and cleans temporary/partial outputs.
+- Raised the minimum supported dependency to `yt-dlp>=2026.1.31` after
+  verifying that lower published releases cannot import the downloader classes
+  MediaForge requires; added packaging assertions to keep the constraint and
+  metadata synchronized.
+
+### Testing
+
+- Added timeout propagation, real process-timeout termination/cleanup,
+  invalid timeout validation, and CLI forwarding coverage.
+- Verified HLS MP4/M4A correction against the exact minimum supported
+  `yt-dlp==2026.1.31` in an isolated Python 3.11 environment.
+- Applied Ruff formatting to `src/` and `tests/` while preserving Ruff lint
+  and regression behavior.
+
 ## [1.0.3] - 2026-12-21
 
 ### Fixed

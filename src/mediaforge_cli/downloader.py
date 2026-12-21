@@ -36,6 +36,8 @@ from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
 from mediaforge_cli._diagnostics import (
     NETWORK_PATTERNS as _NETWORK_PATTERNS,
+    REDIRECT_DETAIL as _REDIRECT_DETAIL,
+    REDIRECT_PATTERNS as _REDIRECT_PATTERNS,
     add_cleanup_notes as _add_cleanup_notes,
     clean_message as _clean_message,
     cleanup_error_text as _cleanup_error_text,
@@ -741,6 +743,12 @@ def _classify_download_error(exc: BaseException, url: str) -> MediaForgeError:
             (TimeoutError, ConnectionError, socket.gaierror, ssl.SSLError),
         ):
             return NetworkError(item_message(item, f"Network error while downloading {safe_url}"))
+
+    if any(pattern in combined_analysis for pattern in _REDIRECT_PATTERNS):
+        reported = _pattern_message(messages, _REDIRECT_PATTERNS, primary) or (
+            f"Media is unavailable at {safe_url}"
+        )
+        return MediaUnavailableError(f"{reported} ({_REDIRECT_DETAIL})")
 
     category_checks: tuple[tuple[tuple[str, ...], type[MediaForgeError], str], ...] = (
         (

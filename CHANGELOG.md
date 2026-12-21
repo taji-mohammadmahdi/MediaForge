@@ -4,6 +4,48 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.5] - 2026-12-21
+
+### Fixed
+
+- Reported a source that redirects a media request to a different page as
+  unavailable media instead of an authentication requirement. Extractors such as
+  yt-dlp's `PornHub` implementation raise
+  `Redirection detected; the video may be deleted or require login` when the
+  served page is not the requested media; MediaForge matched the word "login",
+  surfaced `AuthenticationRequiredError`, and left the condition ambiguous, so a
+  removed video looked like a credentials problem or a tool defect. The
+  condition now maps to `MediaUnavailableError` in both the extraction and
+  download paths, keeps the extractor's wording verbatim, and appends the
+  mechanism: the source redirected the request instead of serving the media,
+  which usually means it was removed, made private, or is only available to
+  signed-in viewers.
+- Messages that name a login requirement without a redirect continue to classify
+  as `AuthenticationRequiredError`; the change narrows one condition and does
+  not suppress or rewrite any extractor error.
+
+### Investigation notes
+
+- The reported v1.0.4 regression was traced to the target video rather than to
+  MediaForge: the source answers that specific ID with `302` to the site root
+  while currently published videos from the same site return `200` and
+  download normally through MediaForge v1.0.4, its SSRF-restricted transport,
+  and the current yt-dlp release. The behavior difference between v1.0.3 and
+  v1.0.4 does not exist on the extraction path; it is unchanged between those
+  releases.
+- yt-dlp added both the browser-impersonation request and the redirect check to
+  this extractor in 2026.06.09, so the message can only be produced by
+  yt-dlp 2026.6.9 or newer, independently of the MediaForge version.
+
+### Testing
+
+- Added deterministic coverage for the redirected-source condition in
+  `tests/test_extraction.py` and `tests/test_downloader.py`: classification,
+  preserved extractor wording, appended mechanism, and that genuine
+  login-required messages still classify as authentication failures.
+- Verified the extraction and download paths, the full suite, Ruff lint and
+  formatting, and a clean-environment install of the built wheel.
+
 ## [1.0.4] - 2026-12-21
 
 ### Fixed

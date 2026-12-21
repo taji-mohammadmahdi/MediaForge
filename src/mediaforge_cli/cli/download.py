@@ -156,7 +156,10 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         type=positive_timeout,
         default=None,
         metavar="SECONDS",
-        help="Timeout in seconds for FFmpeg and FFprobe processing.",
+        help=(
+            "Timeout in seconds for FFmpeg/FFprobe processing and native HLS "
+            "container correction."
+        ),
     )
     parser.set_defaults(handler=run)
 
@@ -238,6 +241,7 @@ def run(
             "socket_timeout": args.socket_timeout,
             "ffprobe_executable": args.ffprobe,
             "ffmpeg_executable": args.ffmpeg,
+            "process_timeout": args.process_timeout,
         }
         if proxy is not None:
             download_kwargs["proxy"] = proxy

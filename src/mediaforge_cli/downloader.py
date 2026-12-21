@@ -43,6 +43,7 @@ from mediaforge_cli._diagnostics import (
     codec_name_expectation as _codec_name_expectation,
     collect_messages as _collect_messages,
     iter_exception_chain as _iter_exception_chain,
+    validate_timeout as _validate_timeout,
 )
 from mediaforge_cli._fsutil import (
     DISK_PATTERNS as _DISK_PATTERNS,
@@ -1316,6 +1317,7 @@ def download_media(
     progress_callback: DownloadProgressCallback | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     ffmpeg_executable: str | os.PathLike[str] | None = None,
+    process_timeout: float | None = None,
     proxy: str | None = None,
 ) -> DownloadResult:
     """Download the selected formats using yt-dlp and validate the outputs.
@@ -1376,6 +1378,9 @@ def download_media(
         ffmpeg_executable: Optional FFmpeg name or path used for the lossless
             local container correction of native HLS MPEG-TS downloads.
             Defaults to searching for ``"ffmpeg"`` on ``PATH``.
+        process_timeout: Optional positive finite timeout in seconds applied
+            to FFprobe inspection and FFmpeg execution for native HLS
+            container correction. ``None`` disables the correction timeout.
         proxy: Optional explicit proxy URL. By default mediaforge-cli connects
             directly and ignores ambient proxy environment variables so DNS
             resolution and destination IP validation stay under its control.
@@ -1388,7 +1393,8 @@ def download_media(
 
     Raises:
         TypeError: If an argument has an invalid type.
-        ValueError: If ``socket_timeout`` or ``proxy`` is invalid.
+        ValueError: If ``socket_timeout``, ``process_timeout``, or ``proxy``
+            is invalid.
         InvalidURLError: If the extraction source URL is invalid.
         FormatUnavailableError: If the selected formats are not part of the
             extraction result or the downloader reports a missing format.
@@ -1436,6 +1442,7 @@ def download_media(
         raise TypeError(
             "ffmpeg_executable must be a string, path-like object, or None"
         )
+    validated_process_timeout = _validate_timeout(process_timeout)
     ffprobe_path = find_ffprobe(ffprobe_executable)
 
     _prepare_output_directory(directory)
@@ -1469,6 +1476,7 @@ def download_media(
                 source_inspection = inspect_media(
                     downloaded_file.path,
                     ffprobe_executable=ffprobe_path,
+                    timeout=validated_process_timeout,
                 )
                 if source_inspection.container == "mpegts":
                     from mediaforge_cli.ffmpeg import _remux_media_impl
@@ -1487,6 +1495,7 @@ def download_media(
                         output_dir=plan.workspace,
                         output_stem=plan.expected_path.stem,
                         ffmpeg_executable=ffmpeg_executable,
+                        timeout=validated_process_timeout,
                         ffprobe_executable=ffprobe_path,
                         extra_input_arguments=extra_input_arguments,
                     )
@@ -1494,16 +1503,18 @@ def download_media(
                         corrected.path, plan
                     )
             downloaded.append(downloaded_file)
-            validate_media(
-                downloaded_file.path,
-                expected_container=expected_container,
-                expect_video=_codec_expectation(plan.format.vcodec),
-                expect_audio=_codec_expectation(plan.format.acodec),
-                ffprobe_executable=ffprobe_path,
+            validation_kwargs: dict[str, Any] = {
+                "expected_container": expected_container,
+                "expect_video": _codec_expectation(plan.format.vcodec),
+                "expect_audio": _codec_expectation(plan.format.acodec),
+                "ffprobe_executable": ffprobe_path,
                 **_format_validation_expectations(
                     extraction.metadata, plan.format
                 ),
-            )
+            }
+            if validated_process_timeout is not None:
+                validation_kwargs["timeout"] = validated_process_timeout
+            validate_media(downloaded_file.path, **validation_kwargs)
         final_files = _publish_downloads(
             downloaded, plans, directory, published
         )

@@ -7,8 +7,12 @@ yt-dlp, FFmpeg, and FFprobe. No external network access is used.
 from __future__ import annotations
 
 import http.server
+import os
 import socket
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -245,6 +249,7 @@ def _fake_ytdl(monkeypatch: pytest.MonkeyPatch, content: bytes) -> type:
 
 def _recording_subprocess(
     monkeypatch: pytest.MonkeyPatch,
+    option_records: list[dict[str, Any]] | None = None,
 ) -> list[list[str]]:
     commands: list[list[str]] = []
     original_ffmpeg = ffmpeg_module.run_bounded_subprocess
@@ -252,10 +257,14 @@ def _recording_subprocess(
 
     def record_ffmpeg(command: list[str], **kwargs: Any) -> Any:
         commands.append(list(command))
+        if option_records is not None:
+            option_records.append(dict(kwargs))
         return original_ffmpeg(command, **kwargs)
 
     def record_validation(command: list[str], **kwargs: Any) -> Any:
         commands.append(list(command))
+        if option_records is not None:
+            option_records.append(dict(kwargs))
         return original_validation(command, **kwargs)
 
     monkeypatch.setattr(
@@ -265,6 +274,25 @@ def _recording_subprocess(
         validation_module, "run_bounded_subprocess", record_validation
     )
     return commands
+
+
+def _make_launcher(directory: Path, name: str, body: str) -> Path:
+    script = directory / f"{name}.py"
+    script.write_text(body, encoding="utf-8")
+    if os.name == "nt":
+        launcher = directory / f"{name}.cmd"
+        launcher.write_text(
+            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n',
+            encoding="ascii",
+        )
+        return launcher
+    launcher = directory / name
+    launcher.write_text(
+        f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+    return launcher
 
 
 def _assert_local_protocol_whitelist(commands: list[list[str]]) -> None:
@@ -784,6 +812,8 @@ class TestHlsDownloadContainerFixup:
                         "best",
                         "--filename",
                         "NoProcess",
+                        "--process-timeout",
+                        "5",
                         "--no-process",
                         "--output",
                         str(output_dir),
@@ -798,6 +828,153 @@ class TestHlsDownloadContainerFixup:
             assert info.container == "mp4"
             assert "Downloaded files:" in capsys.readouterr().out
             assert any(hit == "/seg.ts" for hit in server.hits)
+
+    def test_hls_fixup_propagates_process_timeout_to_media_tools(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        generated_media: SimpleNamespace,
+    ) -> None:
+        routes = _hls_routes(segment=generated_media.video_segment)
+        commands: list[list[str]] = []
+        option_records: list[dict[str, Any]] = []
+        with _running_server(routes) as (_server, port):
+            _allow_loopback(monkeypatch)
+            _install_dns(monkeypatch, {"public.test": "127.0.0.1"})
+            commands = _recording_subprocess(monkeypatch, option_records)
+            extraction = extract_media(
+                f"http://public.test:{port}/master.m3u8",
+                socket_timeout=2.0,
+            )
+            selection = select_format(extraction.formats, "best")
+            output_dir = tmp_path / "downloads"
+
+            result = download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                socket_timeout=2.0,
+                process_timeout=7.5,
+            )
+
+            assert result.primary_path.is_file()
+        assert commands
+        assert option_records
+        assert all(record.get("timeout") == 7.5 for record in option_records)
+
+    def test_hls_fixup_timeout_terminates_ffmpeg_and_cleans_up(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        generated_media: SimpleNamespace,
+    ) -> None:
+        _fake_ytdl(monkeypatch, generated_media.video_segment)
+        pid_file = tmp_path / "ffmpeg.pid"
+        monkeypatch.setenv("MEDIAFORGE_HLS_TIMEOUT_PID", str(pid_file))
+        launcher = _make_launcher(
+            tmp_path,
+            "slow-ffmpeg",
+            """\
+import os
+import sys
+import time
+from pathlib import Path
+
+pid_file = os.environ.get("MEDIAFORGE_HLS_TIMEOUT_PID")
+if pid_file:
+    Path(pid_file).write_text(str(os.getpid()), encoding="ascii")
+Path(sys.argv[-1]).write_bytes(b"partial")
+time.sleep(30)
+""",
+        )
+        monkeypatch.setattr(
+            ffmpeg_module, "find_ffmpeg", lambda executable=None: launcher
+        )
+        fmt = MediaFormat(
+            format_id="hls-1080",
+            ext="mp4",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+            protocol="m3u8_native",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Timeout HLS",
+                id="abc123",
+            ),
+            formats=(fmt,),
+        )
+        output_dir = tmp_path / "downloads"
+        started_at = time.monotonic()
+
+        with pytest.raises(FFmpegExecutionError, match="timed out") as excinfo:
+            download_media(
+                extraction,
+                FormatSelection(video=fmt),
+                output_dir=output_dir,
+                ffmpeg_executable=launcher,
+                process_timeout=2.0,
+            )
+
+        assert time.monotonic() - started_at < 10.0
+        assert excinfo.value.returncode is None
+        assert isinstance(excinfo.value.__cause__, subprocess.TimeoutExpired)
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+        if os.name == "posix":
+            pid = int(pid_file.read_text(encoding="ascii"))
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    @pytest.mark.parametrize(
+        ("process_timeout", "expected_error"),
+        [
+            (0, ValueError),
+            (-1, ValueError),
+            (float("nan"), ValueError),
+            (float("inf"), ValueError),
+            (True, TypeError),
+            ("5", TypeError),
+        ],
+    )
+    def test_hls_fixup_rejects_invalid_process_timeout(
+        self,
+        tmp_path: Path,
+        generated_media: SimpleNamespace,
+        process_timeout: object,
+        expected_error: type[Exception],
+    ) -> None:
+        fmt = MediaFormat(
+            format_id="hls-1080",
+            ext="mp4",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+            protocol="m3u8_native",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Invalid Timeout",
+                id="abc123",
+            ),
+            formats=(fmt,),
+        )
+        output_dir = tmp_path / "downloads"
+
+        with pytest.raises(expected_error):
+            download_media(
+                extraction,
+                FormatSelection(video=fmt),
+                output_dir=output_dir,
+                process_timeout=process_timeout,  # type: ignore[arg-type]
+            )
+
+        assert not output_dir.exists()
 
     def test_hls_fixup_protocol_whitelist_blocks_embedded_http_playlist(
         self,

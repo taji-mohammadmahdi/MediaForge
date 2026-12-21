@@ -1018,6 +1018,7 @@ class TestDownloadCommand:
             "socket_timeout": DEFAULT_SOCKET_TIMEOUT,
             "ffprobe_executable": None,
             "ffmpeg_executable": None,
+            "process_timeout": None,
         }
 
         download_api.process.assert_called_once()
@@ -1178,6 +1179,7 @@ class TestDownloadCommand:
             "socket_timeout": 4.5,
             "ffprobe_executable": VALID_FFPROBE,
             "ffmpeg_executable": VALID_FFMPEG,
+            "process_timeout": 9.0,
         }
         assert download_api.process.call_args.kwargs == {
             "container": "mkv",

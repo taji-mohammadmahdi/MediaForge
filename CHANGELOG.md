@@ -4,6 +4,81 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.6] - 2026-12-21
+
+### Fixed
+
+- **Progress percentages no longer move backwards while a segmented download
+  runs.** yt-dlp recomputes `total_bytes_estimate` after every fragment as a
+  running mean of fragment sizes, so the reported total for an HLS or DASH
+  transfer legitimately swings in both directions until it converges on the
+  real size; on a 10.4 MiB fixture with uneven segments it moved between
+  1.6 MiB and 19.7 MiB. MediaForge used that estimate as the denominator of a
+  precise-looking percentage, so the displayed progress fell repeatedly (down
+  to 4.2% after reaching 16.7% on the fixture, and 95.4% → 91.2% later in the
+  run) even though the transfer never stopped advancing. `DownloadProgress` now
+  reports `progress_basis` and derives progress from an authoritative
+  denominator — an exact total size, or the exact completed/total fragment
+  count — and a fragment-based `fragment_eta`. An estimate on its own no longer
+  produces a percentage or a filled bar; it is still shown as a `~`-marked size.
+- **Download completion is no longer presented as operation completion.** A
+  finished download row reports the transferred amount (`16.1 MiB transferred`)
+  instead of `Completed`, because merging, remuxing and validation may still
+  follow; `Completed` remains the post-processing rows' state.
+- **`info` and `download --quality` now agree about available resolutions.**
+  `parse_quality` accepted only the five documented presets, so a source that
+  reported 240p rows was displayed by `info` while
+  `download --quality 240p` rejected the value as unsupported. `parse_quality`
+  now also accepts any `<height>p` value and returns a `QualityLimit`, applying
+  the same maximum-height constraint as a preset. Every resolution `info`
+  displays can be requested; unknown values such as `hd` are still rejected,
+  and the presets keep their existing identity and behaviour.
+
+### Changed
+
+- `parse_quality` returns `Quality` for the documented presets (unchanged) and
+  `QualityLimit` for an explicit height. Both expose `value` and `max_height`,
+  so existing callers that read those attributes keep working; code that
+  compares the result with `is Quality.<PRESET>` continues to hold for preset
+  input.
+- `Quality` remains the enum of documented presets; `QualityLimit`,
+  `QualityRequest`, and `supported_qualities_text` are added to the module's
+  public API. `ProgressBasis` is added to `mediaforge_cli.progress`.
+- `DownloadProgress.fraction` keeps its byte-based meaning and documented
+  estimate fallback; consumers that must not present an estimate as precise
+  progress should consult `progress_basis` and `fragment_fraction`.
+- The `--quality` help text now documents the general `<height>p` form.
+- The terminal renderer reports a finished download as
+  `<size> transferred` / `Transfer complete` instead of `Completed (size)`, and
+  omits a percentage and bar when only an estimated byte total exists.
+
+### Testing
+
+- Added regression coverage for the progress semantics: basis selection
+  (`exact-bytes`, `fragments`, `estimated-bytes`, `unknown`), fragment
+  fractions and fragment ETAs, and a replay of the real fragment sequence that
+  asserts the authoritative fraction never decreases while the byte ratio does.
+- Added renderer coverage that the drawn bar never moves backwards across a
+  revised estimate, that an estimate-only download renders no percentage or bar,
+  that fragment ETAs are consistent with the fragment percentage, and that a
+  finished download row does not claim operation completion.
+- Added format tests that every resolution advertised by `info` is accepted by
+  `--quality` and selects the expected stream, for generic quality-labelled
+  rows, HLS variants, unknown metadata, explicit format IDs, and unavailable
+  heights.
+- Verified both fixes against a live download (`--quality 240p` selects the
+  240p HLS stream, 16.1 MiB validated output) and against recorded yt-dlp
+  fragment events replayed through the renderer.
+
+### Compatibility notes
+
+- CLI arguments, exit codes, and output fields are unchanged otherwise; the
+  quality vocabulary is widened, not restricted.
+- The visible progress text changed for estimated-only totals and for finished
+  download rows. Scripts that parse human-readable terminal progress output
+  should not rely on the previous `Completed (size)` wording; the library
+  `DownloadProgress` fields are unchanged apart from the added properties.
+
 ## [1.0.5] - 2026-12-21
 
 ### Fixed

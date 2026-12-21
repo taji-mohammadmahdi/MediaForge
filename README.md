@@ -6,7 +6,7 @@ mediaforge-cli is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: current release v1.0.5 — accurate redirected-source diagnosis, on top of the v1.0.4 HLS timeout propagation, v1.0.3 container correction, and v1.0.2 `mediaforge-cli` namespace migration.**
+> **Project status: current release v1.0.6 — trustworthy download progress and `info`/`download` quality agreement, on top of the v1.0.5 redirected-source diagnosis, v1.0.4 HLS timeout propagation, v1.0.3 container correction, and v1.0.2 `mediaforge-cli` namespace migration.**
 > mediaforge-cli is a portfolio-quality cross-platform Python CLI media
 > downloader. The repository contains an installable package and implemented
 > core areas: domain error management, cross-platform filename handling,
@@ -136,8 +136,11 @@ component:
   yt-dlp's generic extractor) is not misclassified as video or audio, but it is
   still selectable as a single generic format when no classified video or
   audio-only format exists.
-- `Quality` / `parse_quality` — supported presets: `best`, `1080p`, `720p`,
-  `480p`, `360p` (case-insensitive).
+- `Quality` / `parse_quality` — documented presets: `best`, `1080p`, `720p`,
+  `480p`, `360p` (case-insensitive). `parse_quality` also accepts any
+  `<height>p` value such as `240p` and returns a `QualityLimit`, so every
+  resolution reported by an extractor and displayed by `info` can also be
+  requested.
 - `select_format` — selects the best format(s) for a quality constraint. A
   requested resolution is treated as a maximum height and is never silently
   exceeded.
@@ -271,7 +274,14 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `fragment_index`, `fragment_count`, and `message`. `fraction` and
   `percentage` are computed only from reported values (clamped for display);
   `expected_total_bytes` prefers an exact total over an estimate, and
-  `is_estimated_total` marks estimate-based progress. Non-mapping inputs,
+  `is_estimated_total` marks estimate-based progress. `progress_basis` reports
+  which denominator is authoritative for completion (`exact-bytes`,
+  `fragments`, `estimated-bytes`, or `unknown`), `fragment_fraction` exposes the
+  exact completed/total fragment ratio for segmented downloads, and
+  `fragment_eta` derives remaining time from those counters and the elapsed
+  time. A byte estimate is never treated as authoritative: yt-dlp recomputes it
+  after every fragment as a running mean of fragment sizes, so a ratio derived
+  from it can move in either direction while the transfer runs. Non-mapping inputs,
   missing/unknown statuses, invalid numeric values, negative values,
   non-finite values, and booleans are ignored rather than fabricated, and
   the input mapping is never mutated. A finished download reports a
@@ -533,9 +543,10 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `Downloading video f137` or `Downloading audio f140`), downloaded and
   exact or estimated total sizes, percentage, transfer speed, ETA, fragment
   counts when reported, elapsed time when no other metric is available, and
-  `Completed`/failure states. Unknown totals omit percentages and bars (an ETA
-  appears only if yt-dlp reports one) instead of inventing values; estimated
-  totals are marked with `~`.
+  transfer-complete/failure states. Percentages and bars are derived only from
+  an exact total or exact fragment counters; an estimated byte total is marked
+  with `~` and is not used as a percentage denominator, and unknown totals omit
+  percentages and bars instead of inventing values.
 - Processing rows show `Merging video and audio` or `Remuxing media`,
   processed media time and total duration when available, percentage,
   FFmpeg speed multiplier, and `Completed` with duration and output size when
@@ -561,7 +572,8 @@ available through the library and the CLI.
   resolutions, and estimated sizes. `mediaforge-cli info` exposes this information
   with metadata fields and a format table.
 - **Quality selection (library and CLI implemented):** best available, 1080p,
-  720p, 480p, 360p, or a specific available format through
+  720p, 480p, 360p, any other resolution the source reports (for example
+  `240p`), or a specific available format through
   `mediaforge-cli download --quality` or `--format`. A requested maximum
   resolution is never silently exceeded.
 - **Filename handling (library and CLI implemented):** safe cross-platform
@@ -671,10 +683,10 @@ ffprobe -version
 mediaforge-cli is distributed through
 [GitHub Releases](https://github.com/taji-mohammadmahdi/mediaforge-cli/releases)
 and [PyPI](https://pypi.org/project/mediaforge-cli/). This repository contains
-the v1.0.5 release, following the v1.0.4 HLS timeout release, the v1.0.3 HLS
-correction release, and the v1.0.2 namespace-migration release; historical
-versions v1.0.0, v1.0.1, v1.0.2, v1.0.3, and v1.0.4 remain available and
-unchanged.
+the v1.0.6 release, following the v1.0.5 redirected-source release, the v1.0.4
+HLS timeout release, the v1.0.3 HLS correction release, and the v1.0.2
+namespace-migration release; historical versions v1.0.0, v1.0.1, v1.0.2,
+v1.0.3, v1.0.4, and v1.0.5 remain available and unchanged.
 
 The canonical identity is consistent everywhere:
 
@@ -700,13 +712,14 @@ python -m pip install --upgrade pip
 python -m pip install mediaforge-cli
 ```
 
-To install the v1.0.5 release explicitly:
+To install the v1.0.6 release explicitly:
 
 ```bash
-python -m pip install "mediaforge-cli==1.0.5"
+python -m pip install "mediaforge-cli==1.0.6"
 ```
 
-The v1.0.4 HLS timeout release remains available as
+The v1.0.5 redirected-source release remains available as
+`mediaforge-cli==1.0.5`; the v1.0.4 HLS timeout release remains available as
 `mediaforge-cli==1.0.4`; the v1.0.3 HLS correction release remains available as
 `mediaforge-cli==1.0.3`; the v1.0.2 namespace-migration release remains
 available as `mediaforge-cli==1.0.2` and uses the same canonical Python/CLI identity.
@@ -724,9 +737,9 @@ then install the wheel or source distribution into a clean virtual environment:
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge_cli-1.0.5-py3-none-any.whl
+python -m pip install ./dist/mediaforge_cli-1.0.6-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge_cli-1.0.5.tar.gz
+# python -m pip install ./dist/mediaforge_cli-1.0.6.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -859,10 +872,10 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge_cli-1.0.5-py3-none-any.whl` — the pure-Python wheel
+- `dist/mediaforge_cli-1.0.6-py3-none-any.whl` — the pure-Python wheel
   containing the `mediaforge_cli` import package and `mediaforge-cli` console
   entry point, excluding tests, caches, virtual environments, and local media.
-- `dist/mediaforge_cli-1.0.5.tar.gz` — the source distribution containing the
+- `dist/mediaforge_cli-1.0.6.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 The distribution metadata name is `mediaforge-cli`; archive filenames use the
@@ -1147,16 +1160,23 @@ remux` display a transient Rich live progress area on standard error:
 - Each selected download format gets its own row with the format role and ID
   (`Downloading video f137`, `Downloading audio f140`, or `Downloading f18`),
   downloaded and total size, percentage, transfer speed, ETA, and fragment
-  counts when yt-dlp reports them. When only an estimated total is known,
-  sizes and percentages are marked with `~`. When no total is known, the row
-  shows the downloaded size without a percentage or bar; an ETA appears only
-  if yt-dlp reports one.
+  counts when yt-dlp reports them. The percentage and bar always rest on an
+  authoritative denominator: an exact total size, or the exact completed/total
+  fragment count for segmented downloads (`fragment 4/24 (16.7%)`), whose ETA
+  is derived from those counters and the elapsed time. When only an estimated
+  byte total is known, the size is marked with `~` and no percentage or bar is
+  drawn from it, because the downloader revises that estimate while the
+  transfer runs. When no total is known, the row shows the downloaded size
+  without a percentage or bar.
 - FFmpeg processing gets a row showing `Merging video and audio` or
   `Remuxing media`, processed media time, total duration when FFprobe can
   report it, percentage, and FFmpeg's speed multiplier. If duration or
   progress information is unavailable, only reported values are shown.
-- Completed rows show `Completed` with the reported size or duration;
-  failures include a concise failure reason. On errors or Ctrl-C, unfinished
+- A finished download row reports the transferred amount (for example
+  `16.1 MiB transferred`) rather than claiming the operation is complete,
+  because merging, remuxing and validation may still follow; `Completed` is
+  used for those post-processing rows. Failures include a concise failure
+  reason. On errors or Ctrl-C, unfinished
   rows are marked `Failed` or `Interrupted` before the live area clears.
 - The live area is transient: when the command finishes it clears, and the
   existing static result summary is printed to standard output (or the
@@ -1340,8 +1360,11 @@ Quality selection is implemented in `mediaforge_cli.formats` as a **maximum
 resolution constraint**:
 
 - `best` — highest quality available for the source.
-- `1080p`, `720p`, `480p`, `360p` — select the best stream whose height does not
-  exceed the requested value.
+- `1080p`, `720p`, `480p`, `360p` — documented presets that select the best
+  stream whose height does not exceed the requested value.
+- Any other `<height>p` value, such as `240p` or `1440p` — the same constraint
+  applied to an arbitrary height, so a resolution that `info` displays can
+  always be requested rather than rejected as an unknown preset.
 - A specific format ID may be selected with `select_formats_by_id`; two IDs can
   be combined as `video_id+audio_id`.
 
@@ -1364,9 +1387,10 @@ Behavior details:
   both streams remain unusable.
 - If video formats exist but none satisfy the requested maximum height,
   `FormatUnavailableError` is raised with the available heights instead of
-  silently exceeding the request. The CLI exposes these presets through
-  `mediaforge-cli download --quality` and explicit format IDs through
-  `mediaforge-cli download --format`.
+  silently exceeding the request. The CLI exposes the presets and any reported
+  resolution through `mediaforge-cli download --quality` and explicit format
+  IDs through `mediaforge-cli download --format`. `info` and `download` use the
+  same vocabulary: a height shown by `info` is accepted by `--quality`.
 
 ## Output format behavior
 
@@ -1697,9 +1721,11 @@ Known verification limits:
 
 The existing PyPI project is
 [mediaforge-cli](https://pypi.org/project/mediaforge-cli/) and remains the
-same project for versions 1.0.1, 1.0.2, 1.0.3, 1.0.4, and 1.0.5. Version 1.0.5
-reports a redirected media source as unavailable media with the extractor's
-wording preserved, instead of surfacing it as an authentication failure;
+same project for versions 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.0.5, and 1.0.6. Version
+1.0.6 derives download progress from an authoritative denominator and widens
+`--quality` to every resolution `info` reports; version 1.0.5 reports a
+redirected media source as unavailable media with the extractor's wording
+preserved, instead of surfacing it as an authentication failure;
 version 1.0.4 propagates the configured process timeout through native HLS
 correction and raises the yt-dlp minimum to 2026.1.31; version 1.0.3 adds native
 HLS MPEG-TS container correction; version 1.0.2 was the complete
@@ -1764,12 +1790,12 @@ tags. Verify or change that environment in the repository's
 1. Confirm the `main` commit is green in the routine CI workflow.
 2. Confirm the PyPI Trusted Publisher uses repository `mediaforge-cli`,
    workflow `publish.yml`, and environment `pypi`.
-3. Create an annotated `v1.0.5` tag on the verified commit and push only that
+3. Create an annotated `v1.0.6` tag on the verified commit and push only that
    tag (do not modify `v1.0.0`, `v1.0.1`, `v1.0.2`, or `v1.0.3`).
 4. The `publish.yml` workflow builds and verifies the distributions; approve
    the `pypi` environment deployment when prompted.
 5. Verify the PyPI project page and run
-   `python -m pip install mediaforge-cli==1.0.5` in a clean virtual
+   `python -m pip install mediaforge-cli==1.0.6` in a clean virtual
    environment, then verify `mediaforge-cli --version`, `mediaforge-cli --help`,
    and `import mediaforge_cli`.
 6. Confirm the existing `v1.0.0`, `v1.0.1`, `v1.0.2`, and `v1.0.3` tags and GitHub
@@ -1777,9 +1803,12 @@ tags. Verify or change that environment in the repository's
 
 ## Release preparation
 
-mediaforge-cli v1.0.5 keeps the extractor's own wording while classifying a
-redirected source as unavailable media, so removals and login walls are no
-longer reported as authentication failures. mediaforge-cli v1.0.4 propagates the
+mediaforge-cli v1.0.6 reports download progress from an authoritative
+denominator (exact totals or exact fragment counters) so a revised byte estimate
+cannot move completion backwards, and accepts any resolution `info` displays as
+a `--quality` value. mediaforge-cli v1.0.5 keeps the extractor's own wording
+while classifying a redirected source as unavailable media, so removals and
+login walls are no longer reported as authentication failures. mediaforge-cli v1.0.4 propagates the
 process timeout through native HLS container correction and raises the minimum
 tested yt-dlp dependency to 2026.1.31, following the v1.0.3 HLS correction
 release and the complete namespace-migration release v1.0.2. Version 1.0.0 was
@@ -1825,7 +1854,7 @@ Release checklist:
    environment deployment, and verify the PyPI project page. Do not reuse the
    historical `v1.0.0` or `v1.0.1` tags for a new publication.
 
-The v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, and v1.0.5 releases use the stable
+The v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, and v1.0.6 releases use the stable
 `Development Status :: 5 - Production/Stable` classifier. Routine CI does not
 publish packages, create tags, or create GitHub Releases.
 

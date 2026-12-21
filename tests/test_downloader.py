@@ -1450,6 +1450,13 @@ class TestDownloadErrorClassification:
                 MediaUnavailableError,
             ),
             (
+                YtDlpDownloadError(
+                    "ERROR: [PornHub] 68d49a91dbd31: Redirection detected; "
+                    "the video may be deleted or require login"
+                ),
+                MediaUnavailableError,
+            ),
+            (
                 UnsupportedError("https://example.com/unsupported"),
                 UnsupportedURLError,
             ),
@@ -1495,6 +1502,30 @@ class TestDownloadErrorClassification:
             download_media(extraction, selection, output_dir=tmp_path)
 
         assert type(exc.value) is DownloadError
+        assert exc.value.__cause__ is error
+
+    def test_redirected_source_explains_unavailable_media(
+        self, fake_ytdlp: Any, tmp_path: Path
+    ) -> None:
+        message = (
+            "[PornHub] 68d49a91dbd31: Redirection detected; "
+            "the video may be deleted or require login"
+        )
+        error = YtDlpDownloadError(f"ERROR: {message}")
+
+        def handler(fake: Any, url: str, download: bool) -> Any:
+            raise error
+
+        fake_ytdlp(handler=handler)
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        with pytest.raises(MediaUnavailableError) as exc:
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert message in str(exc.value)
+        assert "redirected the request" in str(exc.value)
+        assert not isinstance(exc.value, AuthenticationRequiredError)
         assert exc.value.__cause__ is error
 
     def test_classifies_errors_in_exception_chain(self, fake_ytdlp: Any, tmp_path: Path) -> None:

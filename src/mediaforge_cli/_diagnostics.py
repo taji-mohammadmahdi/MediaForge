@@ -16,6 +16,20 @@ from mediaforge_cli._redact import redact_exception_chain_in_place, redact_sensi
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 DEFAULT_MESSAGE_DIAGNOSTIC_LIMIT = 2000
 
+# Shared "the source redirected us elsewhere" classification used by extraction
+# and downloading. Some extractors treat a redirect away from the requested
+# media page as fatal and report both possible causes in one message, which is
+# accurate but ambiguous: the media may be gone, or it may be restricted to
+# signed-in viewers. MediaForge keeps the extractor's wording and adds the
+# mechanism so the failure is not mistaken for a tool defect.
+REDIRECT_PATTERNS = ("redirection detected",)
+
+REDIRECT_DETAIL = (
+    "the source redirected the request to a different page instead of serving the "
+    "requested media, which usually means it was removed, made private, or is only "
+    "available to signed-in viewers"
+)
+
 # Shared network failure classification used by extraction and downloading.
 NETWORK_PATTERNS = (
     "unable to download video data",

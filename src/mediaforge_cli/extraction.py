@@ -26,6 +26,8 @@ from yt_dlp.utils import (
 
 from mediaforge_cli._diagnostics import (
     NETWORK_PATTERNS as _NETWORK_PATTERNS,
+    REDIRECT_DETAIL as _REDIRECT_DETAIL,
+    REDIRECT_PATTERNS as _REDIRECT_PATTERNS,
     clean_message as _clean_message,
     collect_messages as _collect_messages,
     coerce_optional_text as _optional_text,
@@ -540,6 +542,10 @@ def _classify_extraction_error(exc: BaseException, url: str) -> MediaForgeError:
             return NetworkError(
                 item_message(item, f"Network error while extracting media from {safe_url}")
             )
+
+    if any(pattern in analysis for pattern in _REDIRECT_PATTERNS):
+        reported = primary or f"Media is unavailable at {safe_url}"
+        return MediaUnavailableError(f"{reported} ({_REDIRECT_DETAIL})")
 
     if any(pattern in analysis for pattern in _INVALID_URL_PATTERNS):
         return InvalidURLError(primary or f"Invalid media URL: {safe_url}")

@@ -658,6 +658,11 @@ class TestMessageBasedClassification:
                 MediaUnavailableError,
             ),
             (
+                "ERROR: [PornHub] 68d49a91dbd31: Redirection detected; "
+                "the video may be deleted or require login",
+                MediaUnavailableError,
+            ),
+            (
                 "ERROR: Unable to download webpage: connection reset by peer",
                 NetworkError,
             ),
@@ -729,6 +734,62 @@ class TestMessageBasedClassification:
             extract_media(VALID_URL)
 
         assert exc.value.__cause__ is error
+
+
+class TestRedirectedSourceDiagnosis:
+    """A redirect away from the requested media must not read as an auth failure.
+
+    Extractors that treat a redirect as fatal report "the video may be deleted or
+    require login", which is accurate but ambiguous. MediaForge classifies that
+    condition as unavailable media and appends the mechanism, so a removed video
+    is not mistaken for a tool defect or for a credentials problem.
+    """
+
+    REDIRECT_MESSAGE = (
+        "[PornHub] 68d49a91dbd31: Redirection detected; the video may be deleted or require login"
+    )
+
+    def test_redirected_source_is_media_unavailable(self, fake_ytdlp: Any) -> None:
+        error = ExtractorError(self.REDIRECT_MESSAGE, expected=True)
+        fake_ytdlp(error=error)
+
+        with pytest.raises(MediaUnavailableError) as exc:
+            extract_media(VALID_URL)
+
+        assert not isinstance(exc.value, AuthenticationRequiredError)
+        assert exc.value.__cause__ is error
+
+    def test_redirected_source_preserves_extractor_wording(self, fake_ytdlp: Any) -> None:
+        fake_ytdlp(error=DownloadError(f"ERROR: {self.REDIRECT_MESSAGE}"))
+
+        with pytest.raises(MediaUnavailableError) as exc:
+            extract_media(VALID_URL)
+
+        message = str(exc.value)
+        assert self.REDIRECT_MESSAGE in message
+        assert "removed, made private, or is only available to signed-in viewers" in message
+
+    def test_redirected_source_message_explains_the_mechanism(self, fake_ytdlp: Any) -> None:
+        fake_ytdlp(error=DownloadError(f"ERROR: {self.REDIRECT_MESSAGE}"))
+
+        with pytest.raises(MediaUnavailableError, match="redirected the request") as exc:
+            extract_media(VALID_URL)
+
+        assert str(exc.value).startswith(self.REDIRECT_MESSAGE)
+
+    def test_redirect_message_without_extractor_text_still_explains(self, fake_ytdlp: Any) -> None:
+        fake_ytdlp(error=DownloadError("ERROR: Redirection detected"))
+
+        with pytest.raises(MediaUnavailableError, match="redirected the request"):
+            extract_media(VALID_URL)
+
+    def test_login_required_messages_still_classify_as_authentication(
+        self, fake_ytdlp: Any
+    ) -> None:
+        fake_ytdlp(error=ExtractorError("This video is private, please log in"))
+
+        with pytest.raises(AuthenticationRequiredError):
+            extract_media(VALID_URL)
 
 
 class TestExceptionChainsAndPropagation:

@@ -26,16 +26,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Investigation notes
 
-- The reported v1.0.4 regression was traced to the target video rather than to
-  MediaForge: the source answers that specific ID with `302` to the site root
-  while currently published videos from the same site return `200` and
-  download normally through MediaForge v1.0.4, its SSRF-restricted transport,
-  and the current yt-dlp release. The behavior difference between v1.0.3 and
-  v1.0.4 does not exist on the extraction path; it is unchanged between those
-  releases.
+- The reported v1.0.4 regression was not a MediaForge regression: the extraction
+  path is byte-for-byte equivalent between v1.0.3 and v1.0.4, so those two
+  releases behave identically for the same yt-dlp version, and the plain
+  `yt-dlp` extractor raises the same message without MediaForge involved.
+- The failure is a source-side condition. While investigating, the reported
+  video was answered with a redirect to the site root, exactly like a
+  deliberately invalid ID, and could not be retrieved by MediaForge or by plain
+  yt-dlp; a later request to the same URL was answered with the video page and
+  the media downloaded normally. The availability of a given item therefore
+  varies at the source, independently of any mediaforge-cli release.
 - yt-dlp added both the browser-impersonation request and the redirect check to
   this extractor in 2026.06.09, so the message can only be produced by
-  yt-dlp 2026.6.9 or newer, independently of the MediaForge version.
+  yt-dlp 2026.6.9 or newer, independently of the MediaForge version. No browser
+  impersonation support was added to mediaforge-cli, and its SSRF-restricted
+  request transport is unchanged.
 
 ### Testing
 

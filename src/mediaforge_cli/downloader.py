@@ -654,6 +654,16 @@ def _build_download_options(
         # the download instead, so an incomplete output is never reported as a
         # complete one.
         "skip_unavailable_fragments": False,
+        # yt-dlp's API defaults leave both retry counters at 0 (its CLI uses 10),
+        # so a single transient failure fails the whole download. ``retries``
+        # covers HTTP transfer failures, including a body shorter than its
+        # Content-Length, which is resumed with a Range request where the server
+        # supports it; ``fragment_retries`` covers per-fragment errors such as a
+        # temporary HTTP error. Both match yt-dlp's own CLI defaults, and a
+        # fragment that keeps failing still fails the download once the retries
+        # are exhausted.
+        "retries": 10,
+        "fragment_retries": 10,
         # Keep yt-dlp post-download fixups disabled: MediaForge performs the
         # HLS MPEG-TS container correction itself with explicit local protocol
         # restrictions and configured executable paths.

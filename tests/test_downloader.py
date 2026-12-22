@@ -333,6 +333,8 @@ class TestSuccessfulDownloads:
         assert options["nopart"] is False
         assert options["continuedl"] is True
         assert options["skip_unavailable_fragments"] is False
+        assert options["retries"] == 10
+        assert options["fragment_retries"] == 10
         assert options["fixup"] == "never"
         assert options["writesubtitles"] is False
         assert options["writeautomaticsub"] is False

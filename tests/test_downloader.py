@@ -332,6 +332,7 @@ class TestSuccessfulDownloads:
         assert options["ignoreerrors"] is False
         assert options["nopart"] is False
         assert options["continuedl"] is True
+        assert options["skip_unavailable_fragments"] is False
         assert options["fixup"] == "never"
         assert options["writesubtitles"] is False
         assert options["writeautomaticsub"] is False
@@ -1169,6 +1170,26 @@ class TestIntegrityVerificationAndCleanup:
             path.write_bytes(b"partial-data")
             Path(f"{path}.part").write_bytes(b"leftover")
             Path(f"{path}.ytdl").write_text("state")
+            return success_info(fake, path)
+
+        fake_ytdlp(handler=handler)
+        extraction = make_extraction()
+        selection = select_format(extraction.formats, "720p")
+
+        with pytest.raises(InterruptedDownloadError, match="partial"):
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_rejects_output_with_leftover_fragment_temporary_file(
+        self, fake_ytdlp: Any, tmp_path: Path
+    ) -> None:
+        # yt-dlp leaves "<name>.part-Frag<N>.part" behind when a fragment
+        # download fails after writing partial data.
+        def handler(fake: Any, url: str, download: bool) -> dict[str, Any]:
+            path = default_output_path(fake)
+            path.write_bytes(b"truncated-data")
+            Path(f"{path}.part-Frag3.part").write_bytes(b"incomplete fragment")
             return success_info(fake, path)
 
         fake_ytdlp(handler=handler)

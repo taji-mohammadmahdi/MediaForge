@@ -827,7 +827,186 @@ class TestStreamConsistency:
             )
         )
 
-        validate_media(path)
+        result = validate_media(path)
+
+        assert result.container_timeline_check is None
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert result.stream_check.unverifiable is True
+        assert result.stream_check.video_duration is None
+        assert result.stream_check.audio_duration is None
+        assert result.stream_check.difference is None
+
+
+class TestUnverifiableStreamDurations:
+    @pytest.mark.parametrize(
+        ("filename", "format_name"),
+        [
+            ("movie.mkv", "matroska,webm"),
+            ("movie.webm", "matroska,webm"),
+        ],
+    )
+    def test_missing_per_stream_durations_are_unverifiable_by_default(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        filename: str,
+        format_name: str,
+    ) -> None:
+        path = make_file(tmp_path / filename)
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="8.023",
+                format_name=format_name,
+                streams=[
+                    video_stream(duration="N/A"),
+                    audio_stream(duration="N/A"),
+                ],
+            )
+        )
+
+        result = validate_media(path)
+
+        check = result.stream_check
+        assert check is not None
+        assert check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert check.unverifiable is True
+        assert check.differs is False
+        assert check.video_duration is None
+        assert check.audio_duration is None
+        assert check.difference is None
+        assert check.audio_stream_count == 1
+        assert check.audio_durations == ()
+        assert result.container_timeline_check is None
+
+    @pytest.mark.parametrize(
+        ("filename", "format_name"),
+        [
+            ("movie.mkv", "matroska,webm"),
+            ("movie.webm", "matroska,webm"),
+        ],
+    )
+    def test_strict_stream_validation_rejects_unverifiable_evidence(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        filename: str,
+        format_name: str,
+    ) -> None:
+        path = make_file(tmp_path / filename)
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="8.023",
+                format_name=format_name,
+                streams=[
+                    video_stream(duration="N/A"),
+                    audio_stream(duration="N/A"),
+                ],
+            )
+        )
+
+        with pytest.raises(OutputValidationError) as excinfo:
+            validate_media(path, strict_stream_durations=True)
+
+        message = str(excinfo.value)
+        assert "could not be verified" in message
+        assert "per-stream duration evidence" in message
+        assert "disagree" not in message
+
+    def test_missing_video_duration_is_unverifiable_with_reported_audio(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mkv")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="10.0",
+                format_name="matroska,webm",
+                streams=[
+                    video_stream(duration="N/A"),
+                    audio_stream(duration="10.0"),
+                ],
+            )
+        )
+
+        result = validate_media(path)
+
+        check = result.stream_check
+        assert check is not None
+        assert check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert check.video_duration is None
+        assert check.audio_duration == 10.0
+        assert check.audio_durations == (10.0,)
+        assert check.difference is None
+        with pytest.raises(OutputValidationError, match="could not be verified"):
+            validate_media(path, strict_stream_durations=True)
+
+    def test_missing_audio_duration_is_unverifiable_with_reported_video(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mkv")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="10.0",
+                format_name="matroska,webm",
+                streams=[
+                    video_stream(duration="10.0"),
+                    audio_stream(duration="N/A"),
+                ],
+            )
+        )
+
+        result = validate_media(path)
+
+        check = result.stream_check
+        assert check is not None
+        assert check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert check.video_duration == 10.0
+        assert check.audio_duration is None
+        assert check.audio_stream_count == 1
+        assert check.audio_durations == ()
+        assert check.difference is None
+        with pytest.raises(OutputValidationError, match="could not be verified"):
+            validate_media(path, strict_stream_durations=True)
+
+    def test_audio_only_media_has_no_stream_check_and_strict_accepts(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "audio.m4a")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="10.0",
+                streams=[audio_stream(index=0, duration="N/A")],
+            )
+        )
+
+        result = validate_media(
+            path,
+            expect_video=False,
+            expect_audio=True,
+            strict_stream_durations=True,
+        )
+
+        assert result.stream_check is None
+
+    def test_video_only_media_has_no_stream_check_and_strict_accepts(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "video.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="10.0",
+                streams=[video_stream(index=0, duration="N/A")],
+            )
+        )
+
+        result = validate_media(
+            path,
+            expect_video=True,
+            expect_audio=False,
+            strict_stream_durations=True,
+        )
+
+        assert result.stream_check is None
 
 
 class TestValidatedMediaCompatibility:
@@ -1033,6 +1212,9 @@ class TestStreamDurationCheckModel:
             ({"outcome": "unknown"}, ValueError, "StreamDurationOutcome"),
             ({"audio_durations": [10.0]}, TypeError, "audio_durations"),
             ({"audio_durations": (0.0,)}, ValueError, "audio_durations"),
+            ({"video_duration": None}, TypeError, "video_duration"),
+            ({"audio_duration": None}, TypeError, "audio_duration"),
+            ({"difference": None}, TypeError, "difference"),
         ],
     )
     def test_rejects_invalid_fields(
@@ -1045,6 +1227,49 @@ class TestStreamDurationCheckModel:
             "difference": 0.0,
             "tolerance": 1.0,
             "outcome": StreamDurationOutcome.MATCH,
+        }
+        base.update(kwargs)
+
+        with pytest.raises(error, match=match):
+            StreamDurationCheck(**base)
+
+    def test_unverifiable_check_allows_missing_evidence(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=None,
+            audio_duration=None,
+            audio_stream_count=1,
+            difference=None,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.UNVERIFIABLE,
+        )
+
+        assert check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert check.unverifiable is True
+        assert check.differs is False
+        assert check.video_duration is None
+        assert check.audio_duration is None
+        assert check.difference is None
+        assert check.audio_durations == ()
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            ({"video_duration": 0.0}, ValueError, "video_duration"),
+            ({"audio_duration": -1.0}, ValueError, "audio_duration"),
+            ({"difference": -1.0}, ValueError, "difference"),
+            ({"difference": float("nan")}, ValueError, "difference"),
+        ],
+    )
+    def test_unverifiable_check_still_validates_reported_values(
+        self, kwargs: dict[str, Any], error: type[Exception], match: str
+    ) -> None:
+        base: dict[str, Any] = {
+            "video_duration": None,
+            "audio_duration": None,
+            "audio_stream_count": 1,
+            "difference": None,
+            "tolerance": 1.0,
+            "outcome": StreamDurationOutcome.UNVERIFIABLE,
         }
         base.update(kwargs)
 

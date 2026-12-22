@@ -294,6 +294,10 @@ class DownloadResult:
             diagnostics recorded for the downloaded files, in selection
             order. Discrepancies are diagnostic by default and do not
             prevent publication.
+        duration_references: Exact duration references selected for the
+            downloaded files, in selection order. Preserved so no-op
+            processing revalidates against the same reference provenance
+            instead of reconstructing a different metadata reference.
     """
 
     metadata: MediaMetadata
@@ -304,6 +308,7 @@ class DownloadResult:
     duration_checks: tuple[DurationCheck, ...] = ()
     stream_checks: tuple[StreamDurationCheck, ...] = ()
     container_timeline_checks: tuple[ContainerTimelineCheck, ...] = ()
+    duration_references: tuple[DurationReference, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -346,6 +351,13 @@ class DownloadResult:
                 raise DownloadError(
                     "Download result container_timeline_checks must contain "
                     "ContainerTimelineCheck instances"
+                )
+        if not isinstance(self.duration_references, tuple):
+            raise DownloadError("Download result duration_references must be a tuple")
+        for reference in self.duration_references:
+            if not isinstance(reference, DurationReference):
+                raise DownloadError(
+                    "Download result duration_references must contain DurationReference instances"
                 )
 
     @property
@@ -1500,6 +1512,7 @@ def download_media(
         duration_checks: list[DurationCheck] = []
         stream_checks: list[StreamDurationCheck] = []
         container_timeline_checks: list[ContainerTimelineCheck] = []
+        duration_references: list[DurationReference] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1554,6 +1567,9 @@ def download_media(
             validated = validate_media(downloaded_file.path, **validation_kwargs)
             if validated.duration_check is not None:
                 duration_checks.append(validated.duration_check)
+            reference = validation_kwargs.get("duration_reference")
+            if isinstance(reference, DurationReference):
+                duration_references.append(reference)
             if validated.stream_check is not None:
                 stream_checks.append(validated.stream_check)
             if validated.container_timeline_check is not None:
@@ -1589,4 +1605,5 @@ def download_media(
         duration_checks=tuple(duration_checks),
         stream_checks=tuple(stream_checks),
         container_timeline_checks=tuple(container_timeline_checks),
+        duration_references=tuple(duration_references),
     )

@@ -26,8 +26,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `DurationOutcome.SUSPICIOUS_METADATA_DRIFT` warning. Both shorter and
   longer media are classified by absolute magnitude. `strict_duration_drift`
   (CLI `--strict-duration-drift`) opts into symmetric failure for approximate
-  differences beyond tolerance. Exact references keep their documented
+  differences beyond the effective duration tolerance and also rejects a
+  duration that cannot be verified. Exact references keep their documented
   symmetric semantics independently of that flag.
+- **Strict-mode and diagnostic consistency corrected across validation,
+  processing, and the CLI.** A validation-only `process_download` now reuses
+  the duration reference selected during `download_media` (or reconstructs
+  the same reference from the download result for legacy callers) instead of
+  hardcoding webpage metadata, so a format-duration reference is no longer
+  replaced by a divergent item-level duration and a format-duration-only
+  check is no longer lost. `DownloadResult` preserves the selected
+  references in `duration_references`. The `download` and `process` commands
+  now render the diagnostics stored on `ProcessedMedia` (`duration_check`,
+  `stream_check`, and `container_timeline_check`) without repeating checks
+  identical to diagnostics already reported for downloaded files.
+  Unknown-duration notes call a reference “approximate” only when its
+  exactness is actually approximate, and `--strict-duration-drift` help and
+  documentation state that strict mode also rejects a duration that cannot
+  be verified. For Matroska/WebM outputs that contain both video and audio
+  but report no per-stream durations, validation now records an explicit
+  `StreamDurationOutcome.UNVERIFIABLE` diagnostic and publishes by default;
+  `strict_stream_durations=True` rejects that case with an explicit
+  unverifiable-check error instead of silently treating it as a match.
 - **Duration provenance is no longer inferred from the field name.**
   yt-dlp does not define a standard per-format duration and the extractors
   that populate it commonly copy webpage or API metadata, so
@@ -40,7 +60,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keeps its existing exact `caller` contract.
 - **Unknown duration is accepted as an unverifiable diagnostic by default.**
   A valid, readable file whose duration FFprobe cannot report no longer fails
-  by default; `strict_duration_drift=True` may reject it with
+  by default; `strict_duration_drift=True` rejects it with
   `MediaCompletenessError`, which remains distinct from
   `InvalidMediaFormatError`.
 - **Audio/video duration disagreement no longer rejects legitimate media.**
@@ -50,8 +70,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `StreamDurationCheck` diagnostic. A legitimate audio tail, a
   commentary-first multi-track file, and an intentionally merged output no
   longer fail by default; `strict_stream_durations=True` restores failure for
-  validation-only, merged, and remuxed outputs. `ProcessedMedia` exposes
-  stream and timeline diagnostics for inspectable processing results.
+  validation-only, merged, and remuxed outputs. When both streams exist but
+  FFprobe reports no per-stream durations (for example Matroska/WebM
+  outputs), the check is `StreamDurationOutcome.UNVERIFIABLE`: it publishes
+  with a diagnostic by default and fails only in strict stream mode.
+  `ProcessedMedia` exposes stream and timeline diagnostics for inspectable
+  processing results, and the CLI renders them for processed outputs.
 - **Container/stream timeline discrepancies are diagnostic by default.**
   `ContainerTimelineCheck` records container duration, playable stream
   timeline span, signed difference, tolerance, and outcome in
@@ -74,7 +98,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ValidatedMedia.duration_check`, `ValidatedMedia.stream_check`,
   `ValidatedMedia.container_timeline_check`, `DownloadResult.duration_checks`,
   `DownloadResult.stream_checks`,
-  `DownloadResult.container_timeline_checks`, `ProcessedMedia.duration_check`,
+  `DownloadResult.container_timeline_checks`,
+  `DownloadResult.duration_references`, `ProcessedMedia.duration_check`,
   `ProcessedMedia.stream_check`,
   `ProcessedMedia.container_timeline_check`, `StreamDurationCheck.audio_durations`,
   and `MediaFormat.duration`.
@@ -95,7 +120,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rejection, container timeline diagnostics, longest and all audio-track
   durations, audio-tail acceptance, unequal-length merge inputs and opt-in
   strict merge rejection, stream-duration diagnostics, CLI drift warnings,
-  CLI shortfall/unknown/timeline notes, and CLI option help.
+  CLI shortfall/unknown/timeline notes, and CLI option help. Regression
+  coverage also verifies no-op reference preservation for format-duration
+  metadata (including missing webpage duration), processed-output
+  diagnostics in `download` and `process` with duplicate suppression,
+  exact-versus-approximate unknown-duration wording, unverifiable Matroska/
+  WebM stream checks in default and strict modes, strict HLS download
+  non-publication, and strict help text.
 - Hardened `test_hls_fixup_timeout_terminates_ffmpeg_and_cleans_up`: it
   captures the real spawned process id through `Popen` instead of relying on
   the child to write a pid file within the timeout window, verifies the process

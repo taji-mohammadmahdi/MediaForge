@@ -10,23 +10,21 @@ from rich.markup import escape
 from mediaforge_cli._redact import redact_sensitive_text
 from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
-    format_duration,
     format_size,
     non_negative_tolerance,
     operation_label,
     positive_timeout,
     processing_container,
     proxy_url,
+    render_container_timeline_check,
+    render_duration_check,
+    render_processed_diagnostics,
+    render_stream_check,
 )
 from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
 from mediaforge_cli.downloader import DownloadResult, download_media
-from mediaforge_cli.duration import (
-    DEFAULT_METADATA_DRIFT_LIMIT,
-    ContainerTimelineOutcome,
-    DurationOutcome,
-    StreamDurationOutcome,
-)
+from mediaforge_cli.duration import DEFAULT_METADATA_DRIFT_LIMIT
 from mediaforge_cli.errors import InvalidQualityError
 from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
@@ -175,8 +173,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         default=DEFAULT_METADATA_DRIFT_LIMIT,
         metavar="SECONDS",
         help=(
-            "Absolute difference in seconds from approximate webpage duration "
-            "before the drift is flagged as suspicious (default: %(default)s)."
+            "Absolute difference in seconds from an approximate metadata "
+            "duration before the drift is flagged as suspicious (default: "
+            "%(default)s)."
         ),
     )
     parser.add_argument(
@@ -184,7 +183,8 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help=(
             "Fail when an approximate metadata duration differs beyond the "
-            "duration tolerance in either direction (default: accept and report)."
+            "effective duration tolerance in either direction, or when the media "
+            "duration cannot be verified (default: accept and report)."
         ),
     )
     parser.add_argument(
@@ -201,7 +201,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help=(
             "Fail when video and audio durations differ beyond the stream-duration "
-            "tolerance (default: record the difference as a diagnostic)."
+            "tolerance, or cannot be verified because per-stream durations are "
+            "unavailable (for example Matroska/WebM) (default: record the "
+            "difference as a diagnostic)."
         ),
     )
     parser.set_defaults(handler=run)
@@ -217,70 +219,19 @@ def _render_files(console: Console, download: DownloadResult) -> None:
 def _render_duration_notes(console: Console, download: DownloadResult) -> None:
     """Report accepted duration differences without implying a failure."""
     for check in download.duration_checks:
-        expected = format_duration(check.expected) or f"{check.expected:g}s"
-        source = check.source.value
-        if check.outcome is DurationOutcome.UNVERIFIABLE:
-            console.print(
-                f"[yellow]Note:[/yellow] media duration could not be determined; "
-                f"completeness could not be verified against the approximate "
-                f"{escape(source)} duration ({escape(expected)}). The media was kept."
-            )
-            continue
-        if not check.drifted or check.actual is None:
-            continue
-        actual = format_duration(check.actual) or f"{check.actual:g}s"
-        direction = "shorter" if (check.difference or 0.0) < 0 else "longer"
-        if check.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT:
-            limit = (
-                f"{check.drift_limit:g} seconds"
-                if check.drift_limit is not None
-                else "the configured drift limit"
-            )
-            console.print(
-                f"[bold yellow]Warning:[/bold yellow] media duration ({escape(actual)}) "
-                f"is {direction} than the approximate {escape(source)} duration "
-                f"({escape(expected)}) by more than {escape(limit)}; the media was "
-                "kept, but verify this is the intended rendition."
-            )
-            continue
-        console.print(
-            f"[yellow]Note:[/yellow] media duration ({escape(actual)}) is {direction} "
-            f"than the approximate {escape(source)} duration ({escape(expected)}); "
-            "the media was kept."
-        )
+        render_duration_check(console, check)
 
 
 def _render_stream_notes(console: Console, download: DownloadResult) -> None:
     """Report accepted video/audio duration differences as diagnostics."""
     for check in download.stream_checks:
-        if check.outcome is not StreamDurationOutcome.DIFFERENT:
-            continue
-        video = format_duration(check.video_duration) or f"{check.video_duration:g}s"
-        audio = format_duration(check.audio_duration) or f"{check.audio_duration:g}s"
-        if check.audio_stream_count > 1:
-            audio_label = "longest audio track"
-        else:
-            audio_label = "audio track"
-        console.print(
-            f"[yellow]Note:[/yellow] video duration ({escape(video)}) differs from "
-            f"{audio_label} ({escape(audio)}); this difference was accepted because "
-            "stream durations can legitimately differ."
-        )
+        render_stream_check(console, check)
 
 
 def _render_container_timeline_notes(console: Console, download: DownloadResult) -> None:
     """Report accepted container/stream timeline representation differences."""
     for check in download.container_timeline_checks:
-        if check.outcome is not ContainerTimelineOutcome.DIFFERENT:
-            continue
-        container = format_duration(check.container_duration) or (f"{check.container_duration:g}s")
-        span = format_duration(check.timeline_span) or f"{check.timeline_span:g}s"
-        console.print(
-            f"[yellow]Note:[/yellow] container duration ({escape(container)}) differs "
-            f"from the stream timeline span ({escape(span)}); the media was kept "
-            "because this timeline representation difference alone is not proof of "
-            "corruption."
-        )
+        render_container_timeline_check(console, check)
 
 
 def render_download_result(
@@ -310,6 +261,13 @@ def render_download_result(
             f"({processed.operation}, "
             f"{escape(redact_sensitive_text(processed.container or 'unknown'))}, "
             f"{format_size(processed.size_bytes)})"
+        )
+        render_processed_diagnostics(
+            console,
+            processed,
+            exclude_duration=download.duration_checks,
+            exclude_stream=download.stream_checks,
+            exclude_timeline=download.container_timeline_checks,
         )
     elif download.needs_merge and process_skipped:
         console.print(

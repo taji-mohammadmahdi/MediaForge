@@ -10,7 +10,20 @@ from __future__ import annotations
 import argparse
 import math
 
+from rich.console import Console
+from rich.markup import escape
+
 from mediaforge_cli._network import validate_proxy_url
+from mediaforge_cli.duration import (
+    ContainerTimelineCheck,
+    ContainerTimelineOutcome,
+    DurationCheck,
+    DurationExactness,
+    DurationOutcome,
+    StreamDurationCheck,
+    StreamDurationOutcome,
+)
+from mediaforge_cli.ffmpeg import ProcessedMedia
 from mediaforge_cli.progress import format_bytes, format_duration as _format_duration
 
 EXIT_SUCCESS = 0
@@ -93,3 +106,149 @@ def operation_label(operation: str) -> str:
         "remux": "Remuxed",
         "none": "Validated",
     }.get(operation, "Processed")
+
+
+def _duration_reference_label(check: DurationCheck) -> str:
+    """Describe a duration reference by its exactness and provenance."""
+    if check.exactness is DurationExactness.APPROXIMATE:
+        return f"approximate {check.source.value}"
+    return f"expected {check.source.value}"
+
+
+def render_duration_check(
+    console: Console,
+    check: DurationCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render one duration comparison as a non-fatal diagnostic.
+
+    Only approximate references are described as approximate; exact
+    references are described by their expected duration. When ``label`` is
+    given (for example ``"processed output"``), the diagnostic identifies
+    that output so it cannot be mistaken for a downloaded file.
+    """
+    subject = label or "media"
+    expected = format_duration(check.expected) or f"{check.expected:g}s"
+    reference = _duration_reference_label(check)
+    if check.outcome is DurationOutcome.UNVERIFIABLE:
+        console.print(
+            f"[yellow]Note:[/yellow] {subject} duration could not be determined; "
+            f"completeness could not be verified against the {escape(reference)} "
+            f"duration ({escape(expected)}). The {subject} was kept."
+        )
+        return
+    if not check.drifted or check.actual is None:
+        return
+    actual = format_duration(check.actual) or f"{check.actual:g}s"
+    direction = "shorter" if (check.difference or 0.0) < 0 else "longer"
+    if check.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT:
+        limit = (
+            f"{check.drift_limit:g} seconds"
+            if check.drift_limit is not None
+            else "the configured drift limit"
+        )
+        console.print(
+            f"[bold yellow]Warning:[/bold yellow] {subject} duration "
+            f"({escape(actual)}) is {direction} than the {escape(reference)} "
+            f"duration ({escape(expected)}) by more than {escape(limit)}; "
+            f"the {subject} was kept, but verify this is the intended rendition."
+        )
+        return
+    console.print(
+        f"[yellow]Note:[/yellow] {subject} duration ({escape(actual)}) is "
+        f"{direction} than the {escape(reference)} duration "
+        f"({escape(expected)}); the {subject} was kept."
+    )
+
+
+def render_stream_check(
+    console: Console,
+    check: StreamDurationCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render one video/audio stream-duration diagnostic.
+
+    An unverifiable comparison (both streams exist but per-stream durations
+    were unavailable) is reported as a diagnostic by default, explaining
+    that the media was kept rather than implying a match.
+    """
+    subject = label or "media"
+    prefix = f"{label} " if label is not None else ""
+    if check.outcome is StreamDurationOutcome.UNVERIFIABLE:
+        console.print(
+            f"[yellow]Note:[/yellow] video and audio durations for the {subject} "
+            "could not be compared because FFprobe did not report per-stream "
+            "duration evidence (for example Matroska/WebM outputs); "
+            f"the {subject} was kept."
+        )
+        return
+    if check.outcome is not StreamDurationOutcome.DIFFERENT:
+        return
+    if check.video_duration is None or check.audio_duration is None:
+        return
+    video = format_duration(check.video_duration) or f"{check.video_duration:g}s"
+    audio = format_duration(check.audio_duration) or f"{check.audio_duration:g}s"
+    if check.audio_stream_count > 1:
+        audio_label = "longest audio track"
+    else:
+        audio_label = "audio track"
+    console.print(
+        f"[yellow]Note:[/yellow] {prefix}video duration ({escape(video)}) differs "
+        f"from {audio_label} ({escape(audio)}); this difference was accepted "
+        "because stream durations can legitimately differ."
+    )
+
+
+def render_container_timeline_check(
+    console: Console,
+    check: ContainerTimelineCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render one container/stream timeline representation diagnostic."""
+    if check.outcome is not ContainerTimelineOutcome.DIFFERENT:
+        return
+    container = format_duration(check.container_duration) or f"{check.container_duration:g}s"
+    span = format_duration(check.timeline_span) or f"{check.timeline_span:g}s"
+    if label is None:
+        console.print(
+            f"[yellow]Note:[/yellow] container duration ({escape(container)}) differs "
+            f"from the stream timeline span ({escape(span)}); the media was kept "
+            "because this timeline representation difference alone is not proof of "
+            "corruption."
+        )
+        return
+    console.print(
+        f"[yellow]Note:[/yellow] container duration of the {label} "
+        f"({escape(container)}) differs from the stream timeline span "
+        f"({escape(span)}); the {label} was kept because this timeline "
+        "representation difference alone is not proof of corruption."
+    )
+
+
+def render_processed_diagnostics(
+    console: Console,
+    processed: ProcessedMedia,
+    *,
+    exclude_duration: tuple[DurationCheck, ...] = (),
+    exclude_stream: tuple[StreamDurationCheck, ...] = (),
+    exclude_timeline: tuple[ContainerTimelineCheck, ...] = (),
+) -> None:
+    """Render diagnostics recorded while validating a processed output.
+
+    Checks already reported for the downloaded files are skipped when they
+    are exactly equal, so a validation-only no-op does not print the same
+    diagnostic twice. Older or test processed results without check fields
+    render nothing.
+    """
+    duration_check = getattr(processed, "duration_check", None)
+    if duration_check is not None and duration_check not in exclude_duration:
+        render_duration_check(console, duration_check, label="processed output")
+    stream_check = getattr(processed, "stream_check", None)
+    if stream_check is not None and stream_check not in exclude_stream:
+        render_stream_check(console, stream_check, label="processed output")
+    timeline_check = getattr(processed, "container_timeline_check", None)
+    if timeline_check is not None and timeline_check not in exclude_timeline:
+        render_container_timeline_check(console, timeline_check, label="processed output")

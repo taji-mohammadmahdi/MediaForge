@@ -14,7 +14,8 @@ download by default, in either direction. Differences within tolerance are
 ordinary matches, other differences are accepted metadata drift, and extreme
 absolute differences are accepted with a prominent suspicious-drift warning.
 Callers can opt into strict symmetric approximate validation with
-``strict_duration_drift=True``. Exact references retain their documented
+``strict_duration_drift=True``, which also rejects a duration that cannot
+be determined as unverifiable. Exact references retain their documented
 symmetric strict comparison.
 
 The module is dependency-free so it can be imported by validation, downloader,
@@ -247,10 +248,16 @@ class StreamDurationOutcome(str, Enum):
             tolerance. This is a diagnostic, not by itself proof of
             corruption: legitimate audio tails, commentary tracks, and
             intentionally merged sources can differ.
+        UNVERIFIABLE: Both video and audio streams exist, but FFprobe did not
+            report enough per-stream duration evidence to perform the
+            comparison (for example Matroska/WebM outputs). Accepted as a
+            diagnostic by default; strict stream validation rejects it as
+            unverifiable rather than silently treating it as a match.
     """
 
     MATCH = "match"
     DIFFERENT = "different"
+    UNVERIFIABLE = "unverifiable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,10 +270,13 @@ class StreamDurationCheck:
     from any external duration reference.
 
     Attributes:
-        video_duration: Duration of the primary video stream in seconds.
-        audio_duration: Duration of the longest audio stream in seconds.
+        video_duration: Duration of the primary video stream in seconds, or
+            ``None`` when FFprobe did not report it.
+        audio_duration: Duration of the longest audio stream in seconds, or
+            ``None`` when no audio duration was reported.
         audio_stream_count: Total number of audio streams in the file.
-        difference: Absolute difference between the two durations in seconds.
+        difference: Absolute difference between the two durations in seconds,
+            or ``None`` when the comparison could not be performed.
         tolerance: Stream-duration tolerance applied.
         outcome: Classification of the comparison.
         audio_durations: All reported audio stream durations in stream
@@ -275,17 +285,22 @@ class StreamDurationCheck:
             commentary track is not hidden behind the longest track.
     """
 
-    video_duration: float
-    audio_duration: float
+    video_duration: float | None
+    audio_duration: float | None
     audio_stream_count: int
-    difference: float
+    difference: float | None
     tolerance: float
     outcome: StreamDurationOutcome
     audio_durations: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
+        outcome = StreamDurationOutcome(self.outcome)
         for name in ("video_duration", "audio_duration"):
             value = getattr(self, name)
+            if value is None:
+                if outcome is not StreamDurationOutcome.UNVERIFIABLE:
+                    raise TypeError(f"{name} must be a positive number")
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"{name} must be a positive number")
             if not math.isfinite(float(value)) or value <= 0:
@@ -296,12 +311,18 @@ class StreamDurationCheck:
             raise TypeError("audio_stream_count must be a positive integer")
         if self.audio_stream_count <= 0:
             raise ValueError("audio_stream_count must be a positive integer")
-        for name in ("difference", "tolerance"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(f"{name} must be a non-negative number")
-            if not math.isfinite(float(value)) or value < 0:
-                raise ValueError(f"{name} must be a non-negative finite number")
+        if self.difference is None:
+            if outcome is not StreamDurationOutcome.UNVERIFIABLE:
+                raise TypeError("difference must be a non-negative number")
+        else:
+            if isinstance(self.difference, bool) or not isinstance(self.difference, (int, float)):
+                raise TypeError("difference must be a non-negative number")
+            if not math.isfinite(float(self.difference)) or self.difference < 0:
+                raise ValueError("difference must be a non-negative finite number")
+        if isinstance(self.tolerance, bool) or not isinstance(self.tolerance, (int, float)):
+            raise TypeError("tolerance must be a non-negative number")
+        if not math.isfinite(float(self.tolerance)) or self.tolerance < 0:
+            raise ValueError("tolerance must be a non-negative finite number")
         if not isinstance(self.audio_durations, tuple):
             raise TypeError("audio_durations must be a tuple of durations")
         for duration in self.audio_durations:
@@ -309,12 +330,17 @@ class StreamDurationCheck:
                 raise TypeError("audio_durations must contain positive numbers")
             if not math.isfinite(float(duration)) or duration <= 0:
                 raise ValueError("audio_durations must contain positive finite numbers")
-        object.__setattr__(self, "outcome", StreamDurationOutcome(self.outcome))
+        object.__setattr__(self, "outcome", outcome)
 
     @property
     def differs(self) -> bool:
         """Whether the video and audio durations differ beyond tolerance."""
         return self.outcome is StreamDurationOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether stream-duration evidence was unavailable."""
+        return self.outcome is StreamDurationOutcome.UNVERIFIABLE
 
     @property
     def audio_duration_min(self) -> float | None:

@@ -27,7 +27,12 @@ from rich.console import Console
 
 from mediaforge_cli import _network
 from mediaforge_cli.cli import download as download_command
-from mediaforge_cli.downloader import download_media
+from mediaforge_cli.cli import process as process_command
+from mediaforge_cli.downloader import (
+    DownloadedFile,
+    DownloadResult,
+    download_media,
+)
 from mediaforge_cli.duration import (
     ContainerTimelineCheck,
     ContainerTimelineOutcome,
@@ -40,9 +45,14 @@ from mediaforge_cli.duration import (
     StreamDurationOutcome,
 )
 from mediaforge_cli.errors import MediaCompletenessError, MediaForgeError
-from mediaforge_cli.extraction import ExtractionResult, extract_media
-from mediaforge_cli.ffmpeg import merge_video_audio
-from mediaforge_cli.formats import select_formats_by_id
+from mediaforge_cli.extraction import ExtractionResult, MediaMetadata, extract_media
+from mediaforge_cli.ffmpeg import (
+    ProcessedMedia,
+    merge_video_audio,
+    process_download,
+    remux_media,
+)
+from mediaforge_cli.formats import FormatSelection, MediaFormat, select_formats_by_id
 from mediaforge_cli.validation import inspect_media, validate_media
 
 FFMPEG_PATH = shutil.which("ffmpeg")
@@ -365,6 +375,44 @@ class TestIncidentRegression:
 
 
 @requires_real_ffmpeg
+class TestStrictDurationDriftDownload:
+    @pytest.mark.parametrize(
+        ("claimed", "expected_detail"),
+        [
+            (_MANIFEST_SECONDS - 3.0, "longer than the reference"),
+            (_MANIFEST_SECONDS + 5.0, "shorter than the reference"),
+        ],
+        ids=["claimed-shorter", "claimed-longer"],
+    )
+    def test_strict_duration_drift_fails_hls_download_without_publishing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        hls_files: dict[str, bytes],
+        claimed: float,
+        expected_detail: str,
+    ) -> None:
+        output_dir = tmp_path / "downloads"
+        with _serving(hls_files) as port:
+            extraction, selection = _extraction_with_claimed_duration(monkeypatch, port, claimed)
+            with pytest.raises(MediaForgeError) as excinfo:
+                download_media(
+                    extraction,
+                    selection,
+                    output_dir=output_dir,
+                    socket_timeout=2.0,
+                    strict_duration_drift=True,
+                )
+
+        message = str(excinfo.value)
+        assert "duration mismatch" in message
+        assert expected_detail in message
+        assert "webpage reference" in message
+        assert "tolerance" in message
+        _assert_no_artifacts(output_dir)
+
+
+@requires_real_ffmpeg
 class TestTruncationStillRejected:
     def test_missing_final_segment_is_rejected(
         self,
@@ -476,6 +524,70 @@ def _make_unequal_merge_inputs(root: Path) -> tuple[Path, Path]:
         ]
     )
     return video, audio
+
+
+def _make_muxed_mp4(path: Path, *, seconds: float = 4.0) -> Path:
+    _run_ffmpeg(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size=64x48:rate=10:duration={seconds:g}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=44100:duration={seconds:g}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-movflags",
+            "+faststart",
+            str(path),
+        ]
+    )
+    return path
+
+
+def _make_noop_download(
+    root: Path,
+    *,
+    claimed_duration: float | None,
+    format_duration: float | None,
+    duration_references: tuple[DurationReference, ...] = (),
+    media: Path | None = None,
+) -> tuple[DownloadResult, Path, float]:
+    if media is None:
+        media = _make_muxed_mp4(root / "movie.mp4")
+    info = inspect_media(media)
+    assert info.duration is not None
+    fmt = MediaFormat(format_id="18", ext="mp4", duration=format_duration)
+    metadata = MediaMetadata(
+        source_url="https://example.com/watch?v=abc123",
+        title="Example Video",
+        id="abc123",
+        duration=claimed_duration,
+    )
+    result = DownloadResult(
+        metadata=metadata,
+        selection=FormatSelection(video=fmt),
+        output_dir=root.resolve(),
+        files=(
+            DownloadedFile(
+                format=fmt,
+                path=media,
+                size_bytes=media.stat().st_size,
+            ),
+        ),
+        duration_references=duration_references,
+    )
+    return result, media, info.duration
 
 
 @requires_real_ffmpeg
@@ -775,6 +887,180 @@ class TestRealMediaConsistency:
         assert result.duration_check.outcome is DurationOutcome.MATCH
 
 
+@requires_real_ffmpeg
+class TestNoopProcessReferencePreservation:
+    def test_noop_process_preserves_selected_format_reference(self, tmp_path: Path) -> None:
+        media = _make_muxed_mp4(tmp_path / "movie.mp4")
+        info = inspect_media(media)
+        assert info.duration is not None
+        reference = DurationReference(
+            info.duration,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+        result, _, actual = _make_noop_download(
+            tmp_path,
+            claimed_duration=100.0,
+            format_duration=None,
+            duration_references=(reference,),
+            media=media,
+        )
+
+        processed = process_download(result, strict_duration_drift=True)
+
+        assert processed.operation == "none"
+        assert processed.path == media
+        check = processed.duration_check
+        assert check is not None
+        assert check.source is DurationSource.FORMAT
+        assert check.exactness is DurationExactness.APPROXIMATE
+        assert check.expected == pytest.approx(actual)
+        assert check.outcome is DurationOutcome.MATCH
+
+    def test_noop_process_uses_selected_reference_not_format_fallback(self, tmp_path: Path) -> None:
+        media = _make_muxed_mp4(tmp_path / "movie.mp4")
+        info = inspect_media(media)
+        assert info.duration is not None
+        reference = DurationReference(
+            100.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+        result, _, _ = _make_noop_download(
+            tmp_path,
+            claimed_duration=None,
+            format_duration=info.duration,
+            duration_references=(reference,),
+            media=media,
+        )
+
+        with pytest.raises(MediaForgeError, match="shorter than the reference"):
+            process_download(result, strict_duration_drift=True)
+
+    def test_noop_process_reconstructs_format_reference_for_legacy_result(
+        self, tmp_path: Path
+    ) -> None:
+        media = _make_muxed_mp4(tmp_path / "movie.mp4")
+        info = inspect_media(media)
+        assert info.duration is not None
+        result, _, actual = _make_noop_download(
+            tmp_path,
+            claimed_duration=100.0,
+            format_duration=info.duration,
+            media=media,
+        )
+
+        processed = process_download(result, strict_duration_drift=True)
+
+        check = processed.duration_check
+        assert check is not None
+        assert check.source is DurationSource.FORMAT
+        assert check.exactness is DurationExactness.APPROXIMATE
+        assert check.expected == pytest.approx(actual)
+        assert check.outcome is DurationOutcome.MATCH
+
+    def test_noop_process_keeps_format_reference_without_webpage_duration(
+        self, tmp_path: Path
+    ) -> None:
+        media = _make_muxed_mp4(tmp_path / "movie.mp4")
+        info = inspect_media(media)
+        assert info.duration is not None
+        result, _, actual = _make_noop_download(
+            tmp_path,
+            claimed_duration=None,
+            format_duration=info.duration,
+            media=media,
+        )
+
+        processed = process_download(result, strict_duration_drift=True)
+
+        check = processed.duration_check
+        assert check is not None
+        assert check.source is DurationSource.FORMAT
+        assert check.expected == pytest.approx(actual)
+        assert check.outcome is DurationOutcome.MATCH
+
+
+@requires_real_ffmpeg
+class TestUnverifiableStreamOutputs:
+    def test_mkv_merge_publishes_unverifiable_stream_check_by_default(self, tmp_path: Path) -> None:
+        video, audio = _make_unequal_merge_inputs(tmp_path)
+        output_dir = tmp_path / "output"
+
+        processed = merge_video_audio(video, audio, container="mkv", output_dir=output_dir)
+
+        assert processed.operation == "merge"
+        assert processed.container == "mkv"
+        assert processed.path.is_file()
+        check = processed.stream_check
+        assert check is not None
+        assert check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert check.unverifiable is True
+        assert check.differs is False
+        assert check.video_duration is None
+        assert check.audio_duration is None
+        assert check.audio_stream_count == 1
+        assert check.difference is None
+        info = inspect_media(processed.path)
+        assert info.has_video is True
+        assert info.has_audio is True
+        assert {entry.name for entry in output_dir.iterdir()} == {processed.path.name}
+
+    def test_mkv_merge_rejected_in_strict_stream_mode(self, tmp_path: Path) -> None:
+        video, audio = _make_unequal_merge_inputs(tmp_path)
+        output_dir = tmp_path / "output"
+
+        with pytest.raises(MediaForgeError, match="could not be verified") as excinfo:
+            merge_video_audio(
+                video,
+                audio,
+                container="mkv",
+                output_dir=output_dir,
+                strict_stream_durations=True,
+            )
+
+        assert "per-stream duration evidence" in str(excinfo.value)
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+        assert video.is_file()
+        assert audio.is_file()
+
+    def test_mkv_remux_publishes_unverifiable_stream_check_by_default(self, tmp_path: Path) -> None:
+        source = _make_muxed_mp4(tmp_path / "source.mp4")
+        output_dir = tmp_path / "output"
+
+        processed = remux_media(source, container="mkv", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.path.is_file()
+        check = processed.stream_check
+        assert check is not None
+        assert check.outcome is StreamDurationOutcome.UNVERIFIABLE
+        assert check.unverifiable is True
+        assert check.video_duration is None
+        assert check.audio_duration is None
+        assert check.difference is None
+        info = inspect_media(processed.path)
+        assert info.has_video is True
+        assert info.has_audio is True
+        assert source.is_file()
+
+    def test_mkv_remux_rejected_in_strict_stream_mode(self, tmp_path: Path) -> None:
+        source = _make_muxed_mp4(tmp_path / "source.mp4")
+        output_dir = tmp_path / "output"
+
+        with pytest.raises(MediaForgeError, match="could not be verified") as excinfo:
+            remux_media(
+                source,
+                container="mkv",
+                output_dir=output_dir,
+                strict_stream_durations=True,
+            )
+
+        assert "per-stream duration evidence" in str(excinfo.value)
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+        assert source.is_file()
+
+
 class TestCliDurationNote:
     def _download_with_check(
         self,
@@ -951,9 +1237,349 @@ class TestCliDurationNote:
         assert "Note:" in output
         assert "could not be determined" in output
         assert "could not be verified" in output
+        assert "approximate webpage duration" in output
         assert "media was kept" in output
         assert "Error:" not in output
         assert "failed" not in output.lower()
+
+    def test_unknown_exact_caller_duration_does_not_claim_approximate(self) -> None:
+        check = DurationCheck(
+            expected=10.0,
+            actual=None,
+            source=DurationSource.CALLER,
+            exactness=DurationExactness.EXACT,
+            difference=None,
+            tolerance=1.0,
+            outcome=DurationOutcome.UNVERIFIABLE,
+        )
+
+        output = self._render(self._download_with_check(check))
+
+        assert "Note:" in output
+        assert "could not be determined" in output
+        assert "could not be verified" in output
+        assert "expected caller duration" in output
+        assert "approximate" not in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_unknown_exact_format_duration_does_not_claim_approximate(self) -> None:
+        check = DurationCheck(
+            expected=10.0,
+            actual=None,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.EXACT,
+            difference=None,
+            tolerance=1.0,
+            outcome=DurationOutcome.UNVERIFIABLE,
+        )
+
+        output = self._render(self._download_with_check(check))
+
+        assert "expected format duration" in output
+        assert "approximate" not in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+
+    def _render_with_processed(
+        self,
+        *,
+        processed: ProcessedMedia | None,
+        duration_checks: tuple[DurationCheck, ...] = (),
+        stream_checks: tuple[StreamDurationCheck, ...] = (),
+        container_timeline_checks: tuple[ContainerTimelineCheck, ...] = (),
+    ) -> str:
+        download = SimpleNamespace(
+            selection=SimpleNamespace(format_spec="hls-2856"),
+            files=(SimpleNamespace(path=Path("/tmp/example.mp4"), size_bytes=1024),),
+            needs_merge=False,
+            duration_checks=duration_checks,
+            stream_checks=stream_checks,
+            container_timeline_checks=container_timeline_checks,
+        )
+        lines: list[str] = []
+        console = Console(
+            file=SimpleNamespace(write=lines.append, flush=lambda: None),
+            width=400,
+            color_system=None,
+        )
+        download_command.render_download_result(
+            console,
+            SimpleNamespace(metadata=SimpleNamespace(title="Example", id="abc")),
+            download,
+            processed,
+            process_skipped=False,
+        )
+        return "".join(lines)
+
+    def _render_processed(self, processed: ProcessedMedia) -> str:
+        lines: list[str] = []
+        console = Console(
+            file=SimpleNamespace(write=lines.append, flush=lambda: None),
+            width=400,
+            color_system=None,
+        )
+        process_command.render_processed_media(console, processed)
+        return "".join(lines)
+
+    def test_stream_unverifiable_prints_diagnostic_note(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=None,
+            audio_duration=None,
+            audio_stream_count=1,
+            difference=None,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.UNVERIFIABLE,
+        )
+
+        output = self._render(self._download_with_check(stream_checks=(check,)))
+
+        assert "Note:" in output
+        assert "could not be compared" in output
+        assert "per-stream duration evidence" in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_processed_stream_unverifiable_prints_diagnostic_note(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=None,
+            audio_duration=None,
+            audio_stream_count=1,
+            difference=None,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.UNVERIFIABLE,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mkv"),
+            container="mkv",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            stream_check=check,
+        )
+
+        output = self._render_with_processed(processed=processed)
+
+        assert "Note:" in output
+        assert "processed output" in output
+        assert "per-stream duration evidence" in output
+        assert "was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_processed_duration_drift_warning_is_rendered(self) -> None:
+        download_check = DurationCheck(
+            expected=10.0,
+            actual=10.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=0.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.MATCH,
+        )
+        processed_check = DurationCheck(
+            expected=60.0,
+            actual=10.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=-50.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.SUSPICIOUS_METADATA_DRIFT,
+            drift_limit=30.0,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mp4"),
+            container="mp4",
+            size_bytes=1024,
+            operation="merge",
+            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            duration_check=processed_check,
+        )
+
+        output = self._render_with_processed(
+            processed=processed,
+            duration_checks=(download_check,),
+        )
+
+        assert "Warning:" in output
+        assert "processed output duration" in output
+        assert "shorter than" in output
+        assert "rendition" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_processed_container_timeline_difference_is_rendered(self) -> None:
+        timeline_check = ContainerTimelineCheck(
+            container_duration=10.0,
+            timeline_span=6.0,
+            difference=4.0,
+            tolerance=0.5,
+            outcome=ContainerTimelineOutcome.DIFFERENT,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mkv"),
+            container="mkv",
+            size_bytes=2048,
+            operation="remux",
+            source_paths=(Path("/tmp/source.mp4"),),
+            container_timeline_check=timeline_check,
+        )
+
+        output = self._render_with_processed(processed=processed)
+
+        assert "Note:" in output
+        assert "container duration of the processed output" in output
+        assert "stream timeline span" in output
+        assert "was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_processed_noop_checks_do_not_repeat_download_diagnostics(self) -> None:
+        duration_check = DurationCheck(
+            expected=10.0,
+            actual=5.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=-5.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.ACCEPTED_METADATA_DRIFT,
+        )
+        stream_check = StreamDurationCheck(
+            video_duration=5.0,
+            audio_duration=9.0,
+            audio_stream_count=1,
+            difference=4.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.DIFFERENT,
+        )
+        timeline_check = ContainerTimelineCheck(
+            container_duration=10.0,
+            timeline_span=6.0,
+            difference=4.0,
+            tolerance=0.5,
+            outcome=ContainerTimelineOutcome.DIFFERENT,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mp4"),
+            container="mp4",
+            size_bytes=1024,
+            operation="none",
+            source_paths=(Path("/tmp/example.mp4"),),
+            duration_check=duration_check,
+            stream_check=stream_check,
+            container_timeline_check=timeline_check,
+        )
+
+        output = self._render_with_processed(
+            processed=processed,
+            duration_checks=(duration_check,),
+            stream_checks=(stream_check,),
+            container_timeline_checks=(timeline_check,),
+        )
+
+        assert output.count("media duration (") == 1
+        assert output.count("video duration (") == 1
+        assert output.count("container duration (") == 1
+        assert "processed output duration" not in output
+        assert "processed output video duration" not in output
+        assert "container duration of the processed output" not in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_distinct_processed_duration_drift_is_rendered_after_download_note(
+        self,
+    ) -> None:
+        download_check = DurationCheck(
+            expected=10.0,
+            actual=5.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=-5.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.ACCEPTED_METADATA_DRIFT,
+        )
+        processed_check = DurationCheck(
+            expected=10.0,
+            actual=6.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=-4.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.ACCEPTED_METADATA_DRIFT,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mp4"),
+            container="mp4",
+            size_bytes=1024,
+            operation="remux",
+            source_paths=(Path("/tmp/source.mp4"),),
+            duration_check=processed_check,
+        )
+
+        output = self._render_with_processed(
+            processed=processed,
+            duration_checks=(download_check,),
+        )
+
+        assert output.count("processed output duration (") == 1
+        assert "media duration (0:05)" in output
+        assert "processed output duration (0:06)" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_process_render_prints_processed_stream_diagnostic(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=5.0,
+            audio_duration=9.0,
+            audio_stream_count=1,
+            difference=4.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.DIFFERENT,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mp4"),
+            container="mp4",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            stream_check=check,
+        )
+
+        output = self._render_processed(processed)
+
+        assert "Merged:" in output
+        assert "Note:" in output
+        assert "processed output video duration" in output
+        assert "audio track" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_process_render_omits_notes_for_matching_processed_output(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=5.0,
+            audio_duration=5.0,
+            audio_stream_count=1,
+            difference=0.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.MATCH,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mp4"),
+            container="mp4",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            stream_check=check,
+        )
+
+        output = self._render_processed(processed)
+
+        assert "Merged:" in output
+        assert "Note:" not in output
+        assert "Warning:" not in output
+        assert "Error:" not in output
 
     def test_container_timeline_difference_prints_informational_note(self) -> None:
         check = ContainerTimelineCheck(

@@ -6,7 +6,7 @@ import errno
 import json
 import subprocess
 import tempfile
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -24,6 +24,7 @@ from mediaforge_cli.downloader import (
 from mediaforge_cli.duration import DurationExactness, DurationReference, DurationSource
 from mediaforge_cli.errors import (
     DiskSpaceError,
+    DownloadError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     OutputValidationError,
@@ -1423,6 +1424,38 @@ class TestDownloaderValidationIntegration:
         assert kwargs["strict_duration_drift"] is True
         assert kwargs["stream_duration_tolerance"] == 2.5
         assert kwargs["strict_stream_durations"] is True
+        assert kwargs["duration_reference"] == WEBPAGE_REFERENCE
+        assert result.duration_references == (WEBPAGE_REFERENCE,)
+
+    def test_downloader_records_selected_duration_reference(
+        self,
+        downloader_probe: FakeDownloaderProbe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        metadata = replace(make_extraction().metadata, duration=100.0)
+        formats = (
+            MediaFormat(
+                format_id="18",
+                ext="mp4",
+                vcodec="avc1",
+                acodec="mp4a",
+                duration=12.5,
+            ),
+        )
+        extraction = ExtractionResult(metadata=metadata, formats=formats)
+        selection = select_formats_by_id(extraction.formats, "18")
+        expected_reference = DurationReference(
+            12.5,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        assert downloader_probe.calls[0]["kwargs"]["duration_reference"] == expected_reference
+        assert result.duration_references == (expected_reference,)
 
     def test_downloader_uses_unconstrained_expectations_for_unknown_codecs(
         self,
@@ -1996,6 +2029,106 @@ class TestFFmpegValidationIntegration:
         }
         expected_kwargs.update(expected_technical)
         assert workflow.validate_calls == [(source, expected_kwargs)]
+
+    def test_download_result_rejects_invalid_duration_references(self, tmp_path: Path) -> None:
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        downloaded = DownloadedFile(
+            format=selection.formats[0],
+            path=source,
+            size_bytes=source.stat().st_size,
+        )
+
+        with pytest.raises(DownloadError, match="duration_references must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                duration_references=[WEBPAGE_REFERENCE],  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="must contain DurationReference instances"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                duration_references=("not-a-reference",),  # type: ignore[arg-type]
+            )
+
+    def test_process_download_noop_reuses_selected_duration_reference(
+        self, workflow: FakeWorkflow, tmp_path: Path
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Video.mp4", "18")
+        reference = DurationReference(
+            12.5,
+            source=DurationSource.CALLER,
+            exactness=DurationExactness.EXACT,
+        )
+        result = replace(result, duration_references=(reference,))
+
+        processed = process_download(
+            result,
+            strict_duration_drift=True,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
+        )
+
+        kwargs = workflow.validate_calls[0][1]
+        assert kwargs["duration_reference"] is reference
+        assert kwargs["strict_duration_drift"] is True
+        assert kwargs["stream_duration_tolerance"] == 2.5
+        assert kwargs["strict_stream_durations"] is True
+        assert processed.operation == "none"
+        assert processed.path == source
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    @pytest.mark.parametrize("claimed_duration", [100.0, None])
+    def test_process_download_noop_prefers_format_duration_over_webpage_metadata(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+        claimed_duration: float | None,
+    ) -> None:
+        extraction = make_extraction()
+        metadata = replace(extraction.metadata, duration=claimed_duration)
+        formats = (
+            MediaFormat(
+                format_id="18",
+                ext="mp4",
+                vcodec="avc1",
+                acodec="mp4a",
+                duration=12.5,
+            ),
+        )
+        selection = select_formats_by_id(formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        result = DownloadResult(
+            metadata=metadata,
+            selection=selection,
+            output_dir=directory.resolve(),
+            files=(
+                DownloadedFile(
+                    format=formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                ),
+            ),
+        )
+
+        processed = process_download(result, strict_duration_drift=True)
+
+        expected_reference = DurationReference(
+            12.5,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+        assert workflow.validate_calls[0][1]["duration_reference"] == expected_reference
+        assert workflow.validate_calls[0][1]["strict_duration_drift"] is True
+        assert processed.operation == "none"
 
     def test_process_download_noop_validation_failure_preserves_source(
         self, workflow: FakeWorkflow, tmp_path: Path

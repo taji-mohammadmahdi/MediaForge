@@ -51,14 +51,11 @@ from mediaforge_cli._subprocess import (
     run_bounded_subprocess,
     terminate_process_tree,
 )
-from mediaforge_cli.downloader import DownloadResult
+from mediaforge_cli.downloader import DownloadResult, _duration_reference
 from mediaforge_cli.duration import (
     DEFAULT_METADATA_DRIFT_LIMIT,
     ContainerTimelineCheck,
     DurationCheck,
-    DurationExactness,
-    DurationReference,
-    DurationSource,
     StreamDurationCheck,
 )
 from mediaforge_cli.errors import (
@@ -1771,15 +1768,12 @@ def process_download(
             result.selection.audio if result.selection.is_audio_only else result.selection.video
         )
         technical_expectations = _format_technical_expectations(selected)
-        if result.metadata.duration is not None:
-            # The no-op path re-validates the downloaded file against the same
-            # item-level duration the download used, so it keeps the same
-            # approximate provenance and directional policy.
-            technical_expectations["duration_reference"] = DurationReference(
-                result.metadata.duration,
-                source=DurationSource.WEBPAGE,
-                exactness=DurationExactness.APPROXIMATE,
-            )
+        if len(result.duration_references) == 1:
+            technical_expectations["duration_reference"] = result.duration_references[0]
+        elif not result.duration_references:
+            reference = _duration_reference(result.metadata, selected)
+            if reference is not None:
+                technical_expectations["duration_reference"] = reference
         validated = validate_media(
             source,
             expected_container=current_container,

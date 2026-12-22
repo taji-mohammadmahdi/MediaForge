@@ -371,13 +371,14 @@ parsers, and formatting helpers without writing output or depending on Rich.
   warning. Both shorter and longer media are handled symmetrically by that
   absolute limit. `strict_duration_drift=True` (CLI
   `--strict-duration-drift`) opts into failing approximate differences
-  beyond the tolerance symmetrically; exact-reference semantics are
+  beyond the effective duration tolerance symmetrically and also rejects a
+  duration that cannot be verified; exact-reference semantics are
   unaffected by that flag. yt-dlp does not define a standard per-format
   duration and the extractors that populate it commonly copy webpage or API
   metadata, so `MediaFormat.duration` is treated as an approximate `format`
   reference; use `duration_reference` to supply a verified exact duration.
   Valid media whose duration FFprobe cannot report is accepted by default
-  with an `UNVERIFIABLE` diagnostic; `strict_duration_drift=True` may reject
+  with an `UNVERIFIABLE` diagnostic; `strict_duration_drift=True` rejects
   it with `MediaCompletenessError`, which remains distinct from an invalid
   media format.
 - A duration comparison is never the only evidence that an output is complete.
@@ -393,12 +394,20 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `ValidatedMedia.stream_check` and `DownloadResult.stream_checks`. A
   difference beyond `stream_duration_tolerance` is accepted by default;
   `strict_stream_durations=True` rejects it for validation-only, merged, and
-  remuxed outputs. `ProcessedMedia` also exposes `duration_check`,
-  `stream_check`, and `container_timeline_check` for inspectable processing
-  results. `MediaStream` exposes `start_time` and `frame_rate` so an initial
-  DTS offset is reconciled rather than treated as error; containers that
-  report no per-stream durations, such as Matroska and WebM, skip the
-  timeline reconciliation instead of guessing a convention.
+  remuxed outputs. When both video and audio streams exist but FFprobe does
+  not report per-stream durations (for example Matroska/WebM outputs), the
+  result is `StreamDurationOutcome.UNVERIFIABLE`: the default publishes the
+  media with a diagnostic, while `strict_stream_durations=True` rejects it
+  explicitly instead of silently treating it as a match.
+  `ProcessedMedia` also exposes `duration_check`, `stream_check`, and
+  `container_timeline_check` for inspectable processing results, and the
+  CLI renders those diagnostics for processed outputs in `download` and
+  `process` without repeating checks that are identical to already reported
+  download diagnostics. `MediaStream` exposes `start_time` and `frame_rate`
+  so an initial DTS offset is reconciled rather than treated as error;
+  containers that report no per-stream durations, such as Matroska and WebM,
+  skip the container-timeline reconciliation instead of guessing a
+  convention.
 - Resolution validation checks exact width and/or height when
   `expected_width`, `expected_height`, or `expected_resolution` is supplied.
 - Codec validation compares normalized codec names and accepts common FFprobe
@@ -1103,23 +1112,25 @@ Options:
   and FFprobe processing operations, including native HLS container correction
   and its inspection/validation subprocesses.
 - `--duration-drift-limit SECONDS` — non-negative absolute difference in
-  seconds from approximate webpage duration before the drift is flagged as
-  suspicious (default: 30). It affects warning severity only and does not
-  affect default download success; both shorter and longer media are
+  seconds from an approximate metadata duration before the drift is flagged
+  as suspicious (default: 30). It affects warning severity only and does
+  not affect default download success; both shorter and longer media are
   classified by absolute magnitude.
-- `--strict-duration-drift` — fail when approximate metadata duration
-  differs beyond the configured duration tolerance in either direction
-  (default: accept and report). Exact references keep their documented
-  symmetric semantics.
+- `--strict-duration-drift` — fail when an approximate metadata duration
+  differs beyond the effective duration tolerance in either direction, or
+  when the media duration cannot be verified (default: accept and report).
+  Exact references keep their documented symmetric semantics.
 - `--stream-duration-tolerance SECONDS` — non-negative tolerance in seconds
   for the video/audio duration diagnostic (default: 1). A difference beyond it
   is reported as a note rather than failing the download.
 - `--strict-stream-durations` — fail when video and audio durations differ
-  beyond `--stream-duration-tolerance` instead of recording the difference as
-  a diagnostic. Default-filled merged outputs still publish with a diagnostic;
-  the strict flag applies to validation-only, merged, and remuxed outputs.
-  The `process merge` and `process remux` commands accept
-  `--stream-duration-tolerance` and `--strict-stream-durations` as well.
+  beyond `--stream-duration-tolerance`, or cannot be verified because
+  per-stream durations are unavailable (for example Matroska/WebM), instead
+  of recording the difference as a diagnostic. Default-filled merged
+  outputs still publish with a diagnostic; the strict flag applies to
+  validation-only, merged, and remuxed outputs. The `process merge` and
+  `process remux` commands accept `--stream-duration-tolerance` and
+  `--strict-stream-durations` as well.
 
 Examples:
 

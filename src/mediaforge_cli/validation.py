@@ -1388,34 +1388,46 @@ def _stream_duration_check(
 ) -> StreamDurationCheck | None:
     """Compare the primary video duration with the longest audio track.
 
+    The comparison applies only to media that contain both video and audio
+    streams. Audio-only and video-only media have no A/V pair to compare and
+    return ``None``. When both stream kinds exist but FFprobe does not report
+    enough per-stream duration evidence (for example Matroska/WebM outputs),
+    the result is an explicit :attr:`StreamDurationOutcome.UNVERIFIABLE`
+    diagnostic rather than a silently passed match.
+
     The primary video stream is compared with the longest reported audio
     stream rather than the first audio stream. A short leading commentary
     track must not stand in for the main audio, and multi-track files
-    legitimately contain tracks of different lengths. The returned check is a
-    diagnostic: different stream durations are not by themselves proof of
-    corruption, because legitimate audio tails and intentionally merged
-    sources can differ.
-
-    Missing timing metadata returns ``None`` rather than guessing a
-    convention or rejecting a file.
+    legitimately contain tracks of different lengths. All reported audio
+    track durations are recorded. Different stream durations are a
+    diagnostic by default, not proof of corruption.
     """
     video = metadata.primary_video_stream
-    if video is None or video.duration is None:
+    if video is None or not metadata.audio_streams:
         return None
+    video_duration = video.duration
     audio_durations = tuple(
         stream.duration for stream in metadata.audio_streams if stream.duration is not None
     )
-    if not audio_durations:
-        return None
+    if video_duration is None or not audio_durations:
+        return StreamDurationCheck(
+            video_duration=video_duration,
+            audio_duration=max(audio_durations) if audio_durations else None,
+            audio_stream_count=len(metadata.audio_streams),
+            difference=None,
+            tolerance=stream_duration_tolerance,
+            outcome=StreamDurationOutcome.UNVERIFIABLE,
+            audio_durations=audio_durations,
+        )
     audio_duration = max(audio_durations)
-    difference = abs(video.duration - audio_duration)
+    difference = abs(video_duration - audio_duration)
     outcome = (
         StreamDurationOutcome.MATCH
         if difference <= stream_duration_tolerance + _COMPARISON_EPSILON
         else StreamDurationOutcome.DIFFERENT
     )
     return StreamDurationCheck(
-        video_duration=video.duration,
+        video_duration=video_duration,
         audio_duration=audio_duration,
         audio_stream_count=len(metadata.audio_streams),
         difference=difference,
@@ -1474,7 +1486,11 @@ def _validate_stream_consistency(
       ``stream_duration_tolerance`` is recorded as
       :attr:`StreamDurationOutcome.DIFFERENT`; it raises only when
       ``strict_stream_durations`` is requested, because legitimate audio
-      tails, commentary tracks, and merged sources can differ.
+      tails, commentary tracks, and merged sources can differ. When both
+      streams exist but per-stream duration evidence is unavailable (for
+      example Matroska/WebM), the result is
+      :attr:`StreamDurationOutcome.UNVERIFIABLE`; strict stream validation
+      rejects it explicitly instead of silently treating it as a match.
     * Container duration versus stream timeline span is a diagnostic of
       duration representation, recorded as
       :class:`ContainerTimelineCheck`. It does not raise by default, because
@@ -1489,13 +1505,20 @@ def _validate_stream_consistency(
         metadata,
         stream_duration_tolerance=stream_duration_tolerance,
     )
-    if strict_stream_durations and stream_check is not None and stream_check.differs:
-        raise OutputValidationError(
-            f"Output media audio and video durations disagree for {metadata.path}: "
-            f"video stream reports {stream_check.video_duration:g} seconds but "
-            f"the longest audio stream reports {stream_check.audio_duration:g} "
-            f"seconds (tolerance {stream_check.tolerance:g} seconds)"
-        )
+    if strict_stream_durations and stream_check is not None:
+        if stream_check.differs:
+            raise OutputValidationError(
+                f"Output media audio and video durations disagree for {metadata.path}: "
+                f"video stream reports {stream_check.video_duration:g} seconds but "
+                f"the longest audio stream reports {stream_check.audio_duration:g} "
+                f"seconds (tolerance {stream_check.tolerance:g} seconds)"
+            )
+        if stream_check.unverifiable:
+            raise OutputValidationError(
+                f"Output media audio and video stream durations could not be verified "
+                f"for {metadata.path}: FFprobe did not report per-stream duration "
+                f"evidence (strict stream-duration validation requested)"
+            )
     container_timeline_check = _validate_container_timeline(metadata)
     return stream_check, container_timeline_check
 
@@ -1730,7 +1753,9 @@ def validate_media(
     :attr:`DurationOutcome.SUSPICIOUS_METADATA_DRIFT` with a prominent
     warning. When ``strict_duration_drift`` is true, approximate differences
     beyond the tolerance raise a duration mismatch symmetrically for both
-    shorter and longer media. An exact reference is validated symmetrically
+    shorter and longer media, and a duration that cannot be determined
+    raises :class:`MediaCompletenessError` instead of being accepted as
+    unverifiable. An exact reference is validated symmetrically
     regardless of ``strict_duration_drift``.
 
     A duration supplied through ``expected_metadata`` is treated according to
@@ -1746,9 +1771,13 @@ def validate_media(
     agreement is a separate diagnostic: the primary video duration is
     compared with the longest audio track, all reported audio track
     durations are recorded, and an error is raised only when
-    ``strict_stream_durations`` is true. Different stream durations alone
-    are not proof of corruption because legitimate audio tails, commentary
-    tracks, and intentionally merged sources can differ.
+    ``strict_stream_durations`` is true. When both video and audio streams
+    exist but FFprobe does not report per-stream duration evidence (for
+    example Matroska/WebM), the result is ``UNVERIFIABLE``; strict stream
+    validation rejects that case explicitly instead of silently passing.
+    Different stream durations alone are not proof of corruption because
+    legitimate audio tails, commentary tracks, and intentionally merged
+    sources can differ.
 
     Resolution is compared exactly when ``expected_width`` and/or
     ``expected_height`` (or ``expected_resolution``) are supplied. Codec
@@ -1804,13 +1833,16 @@ def validate_media(
             policy.
         strict_duration_drift: When ``True``, approximate duration
             differences beyond ``duration_tolerance`` raise symmetrically
-            for shorter and longer media. Defaults to ``False``; exact
-            references retain their symmetric semantics regardless.
+            for shorter and longer media, and a duration that cannot be
+            determined raises :class:`MediaCompletenessError`. Defaults to
+            ``False``; exact references retain their symmetric semantics
+            regardless.
         stream_duration_tolerance: Non-negative tolerance in seconds for the
             audio/video duration diagnostic. Defaults to one second.
         strict_stream_durations: When ``True``, an audio/video duration
             difference beyond ``stream_duration_tolerance`` raises instead
-            of being recorded as a diagnostic.
+            of being recorded as a diagnostic, and an unverifiable stream
+            comparison (missing per-stream duration evidence) also raises.
         ffprobe_executable: Optional FFprobe name or path.
         timeout: Optional positive FFprobe execution timeout in seconds.
 

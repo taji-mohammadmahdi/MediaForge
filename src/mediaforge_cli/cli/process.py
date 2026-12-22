@@ -15,6 +15,7 @@ from mediaforge_cli.cli._common import (
     operation_label,
     positive_timeout,
     processing_container,
+    render_processed_diagnostics,
 )
 from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
@@ -75,7 +76,9 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Fail when video and audio durations differ beyond the stream-duration "
-            "tolerance (default: record the difference as a diagnostic)."
+            "tolerance, or cannot be verified because per-stream durations are "
+            "unavailable (for example Matroska/WebM) (default: record the "
+            "difference as a diagnostic)."
         ),
     )
 
@@ -150,6 +153,7 @@ def render_processed_media(console: Console, processed: ProcessedMedia) -> None:
     if processed.source_paths:
         sources = ", ".join(redact_sensitive_text(str(path)) for path in processed.source_paths)
         console.print(f"Sources: {escape(sources)}")
+    render_processed_diagnostics(console, processed)
 
 
 def run_merge(

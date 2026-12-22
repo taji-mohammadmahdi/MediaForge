@@ -51,6 +51,12 @@ from mediaforge_cli.extraction import (
 )
 from mediaforge_cli.ffmpeg import ProcessedMedia
 from mediaforge_cli.formats import FormatSelection, MediaFormat, select_formats_by_id
+from mediaforge_cli.validation import (
+    CodecCheck,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
+)
 
 VALID_URL = "https://example.com/watch?v=abc123"
 VALID_FFMPEG = "/custom/tools/ffmpeg"
@@ -1468,6 +1474,64 @@ class TestDownloadCommand:
         assert "failed" not in captured.out.lower()
         assert captured.err == ""
 
+    def test_download_renders_metadata_diagnostics_without_failing(
+        self,
+        download_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        extraction = download_api.extraction
+        selection = select_formats_by_id(extraction.formats, "18")
+        base = make_download_result(extraction, selection, tmp_path)
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        download = DownloadResult(
+            metadata=base.metadata,
+            selection=base.selection,
+            output_dir=base.output_dir,
+            files=base.files,
+            resolution_checks=(resolution_check,),
+            codec_checks=(codec_check,),
+        )
+        download_api.download.side_effect = None
+        download_api.download.return_value = download
+
+        assert (
+            main(
+                [
+                    "download",
+                    VALID_URL,
+                    "--quality",
+                    "720p",
+                    "--output",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+
+        download_api.process.assert_not_called()
+        captured = capsys.readouterr()
+        normalized = " ".join(captured.out.split())
+        assert "media resolution (426x240) differs from format metadata (427x240)" in normalized
+        assert "Note:" in captured.out
+        assert "Error:" not in captured.out
+        assert "failed" not in captured.out.lower()
+        assert captured.err == ""
+
     def test_interrupted_download_returns_130(
         self,
         download_api: SimpleNamespace,
@@ -1701,6 +1765,54 @@ class TestProcessCommand:
         assert "Merged:" in captured.out
         assert "Note:" in captured.out
         assert "processed output video duration" in captured.out
+        assert "Error:" not in captured.out
+        assert captured.err == ""
+
+    def test_merge_renders_resolution_and_codec_diagnostics_without_failing(
+        self,
+        process_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="hevc",
+            actual="h264",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        process_api.merge.return_value = ProcessedMedia(
+            path=(tmp_path / "Merged.mp4").resolve(),
+            container="mp4",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(
+                (tmp_path / "video.mp4").resolve(),
+                (tmp_path / "audio.m4a").resolve(),
+            ),
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+        )
+
+        assert main(["process", "merge", "video.mp4", "audio.m4a"]) == 0
+
+        captured = capsys.readouterr()
+        normalized = " ".join(captured.out.split())
+        assert "processed output resolution (426x240) differs from format metadata (427x240)" in (
+            normalized
+        )
+        assert (
+            "processed output video codec ('h264') differs from format metadata codec 'hevc'"
+            in normalized
+        )
         assert "Error:" not in captured.out
         assert captured.err == ""
 

@@ -25,6 +25,12 @@ from mediaforge_cli.duration import (
 )
 from mediaforge_cli.ffmpeg import ProcessedMedia
 from mediaforge_cli.progress import format_bytes, format_duration as _format_duration
+from mediaforge_cli.validation import (
+    CodecCheck,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
+)
 
 EXIT_SUCCESS = 0
 """Exit code for a successful command."""
@@ -228,6 +234,79 @@ def render_container_timeline_check(
     )
 
 
+def _dimensions_text(width: int | None, height: int | None) -> str:
+    if width is None and height is None:
+        return "unknown resolution"
+    width_text = str(width) if width is not None else "?"
+    height_text = str(height) if height is not None else "?"
+    return f"{width_text}x{height_text}"
+
+
+def _metadata_source_text(source: MetadataSource) -> str:
+    return {
+        MetadataSource.FORMAT: "format metadata",
+        MetadataSource.WEBPAGE: "webpage metadata",
+        MetadataSource.CALLER: "caller metadata",
+        MetadataSource.UNKNOWN: "supplied metadata",
+    }.get(source, "metadata")
+
+
+def render_resolution_check(
+    console: Console,
+    check: ResolutionCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render an extractor-derived resolution comparison as a diagnostic."""
+    if check.outcome is MetadataOutcome.MATCH:
+        return
+    subject = label or "media"
+    expected = _dimensions_text(check.expected_width, check.expected_height)
+    actual = _dimensions_text(check.actual_width, check.actual_height)
+    source = _metadata_source_text(check.source)
+    if check.outcome is MetadataOutcome.UNVERIFIABLE:
+        console.print(
+            f"[yellow]Note:[/yellow] {subject} resolution could not be verified "
+            f"against {source} ({escape(expected)}) because FFprobe did not "
+            f"report the required video dimensions; the {subject} was kept."
+        )
+        return
+    console.print(
+        f"[yellow]Note:[/yellow] {subject} resolution ({escape(actual)}) differs "
+        f"from {source} ({escape(expected)}); the {subject} was kept because "
+        "this is a metadata expectation, not proof of media corruption."
+    )
+
+
+def render_codec_check(
+    console: Console,
+    check: CodecCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render an extractor-derived codec comparison as a diagnostic."""
+    if check.outcome is MetadataOutcome.MATCH:
+        return
+    subject = label or "media"
+    prefix = f"{label} " if label is not None else ""
+    source = _metadata_source_text(check.source)
+    expected = escape(f"'{check.expected}'")
+    if check.outcome is MetadataOutcome.UNVERIFIABLE:
+        actual = escape(f"'{check.actual}'") if check.actual is not None else "no codec name"
+        console.print(
+            f"[yellow]Note:[/yellow] {prefix}{check.stream} codec could not be "
+            f"verified against {source} codec {expected} (FFprobe reported "
+            f"{actual}); the {subject} was kept."
+        )
+        return
+    actual = escape(f"'{check.actual or 'unknown'}'")
+    console.print(
+        f"[yellow]Note:[/yellow] {prefix}{check.stream} codec ({actual}) differs "
+        f"from {source} codec {expected}; the {subject} was kept because this "
+        "is a metadata expectation, not proof of media corruption."
+    )
+
+
 def render_processed_diagnostics(
     console: Console,
     processed: ProcessedMedia,
@@ -235,6 +314,8 @@ def render_processed_diagnostics(
     exclude_duration: tuple[DurationCheck, ...] = (),
     exclude_stream: tuple[StreamDurationCheck, ...] = (),
     exclude_timeline: tuple[ContainerTimelineCheck, ...] = (),
+    exclude_resolution: tuple[ResolutionCheck, ...] = (),
+    exclude_codecs: tuple[CodecCheck, ...] = (),
 ) -> None:
     """Render diagnostics recorded while validating a processed output.
 
@@ -252,3 +333,9 @@ def render_processed_diagnostics(
     timeline_check = getattr(processed, "container_timeline_check", None)
     if timeline_check is not None and timeline_check not in exclude_timeline:
         render_container_timeline_check(console, timeline_check, label="processed output")
+    resolution_check = getattr(processed, "resolution_check", None)
+    if resolution_check is not None and resolution_check not in exclude_resolution:
+        render_resolution_check(console, resolution_check, label="processed output")
+    for codec_check in getattr(processed, "codec_checks", ()):
+        if codec_check not in exclude_codecs:
+            render_codec_check(console, codec_check, label="processed output")

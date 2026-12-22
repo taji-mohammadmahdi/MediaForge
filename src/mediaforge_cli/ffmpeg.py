@@ -29,7 +29,6 @@ from mediaforge_cli._diagnostics import (
     clean_diagnostic as _clean_diagnostic,
     cleanup_error_text as _cleanup_error_text_impl,
     codec_expectation as _codec_expectation,
-    codec_name_expectation as _codec_name_expectation,
     coerce_text as _coerce_text,
     strip_ansi,
     validate_timeout as _validate_timeout,
@@ -81,7 +80,11 @@ from mediaforge_cli.progress import (
 )
 from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
+    CodecCheck,
+    ResolutionCheck,
     ValidatedMedia,
+    _format_metadata_expectations,
+    _merge_metadata_expectations,
     _validate_duration_tolerance,
     inspect_media,
     validate_media,
@@ -142,6 +145,13 @@ class ProcessedMedia:
         container_timeline_check: Container-duration versus stream-timeline
             diagnostic recorded for the validated output, or ``None`` when
             timing metadata was unavailable.
+        resolution_check: Diagnostic comparison of extractor-derived expected
+            dimensions with actual dimensions of the processed output, or
+            ``None`` when no extractor dimension expectation applied.
+        codec_checks: Diagnostic comparisons of extractor-derived codec
+            names with actual codec names of the processed output. Equivalent
+            aliases are normalized; differences or unverifiable extractor
+            codec evidence never fail a default processing step.
     """
 
     path: Path
@@ -152,6 +162,8 @@ class ProcessedMedia:
     duration_check: DurationCheck | None = None
     stream_check: StreamDurationCheck | None = None
     container_timeline_check: ContainerTimelineCheck | None = None
+    resolution_check: ResolutionCheck | None = None
+    codec_checks: tuple[CodecCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, Path) or not self.path.is_absolute():
@@ -184,6 +196,15 @@ class ProcessedMedia:
             raise FFmpegError(
                 "Processed media container_timeline_check must be a ContainerTimelineCheck or None"
             )
+        if self.resolution_check is not None and not isinstance(
+            self.resolution_check, ResolutionCheck
+        ):
+            raise FFmpegError("Processed media resolution_check must be a ResolutionCheck or None")
+        if not isinstance(self.codec_checks, tuple):
+            raise FFmpegError("Processed media codec_checks must be a tuple")
+        for check in self.codec_checks:
+            if not isinstance(check, CodecCheck):
+                raise FFmpegError("Processed media codec_checks must contain CodecCheck instances")
 
 
 def find_ffmpeg(
@@ -1221,6 +1242,8 @@ def _process_to_output(
         duration_check=validated.duration_check,
         stream_check=validated.stream_check,
         container_timeline_check=validated.container_timeline_check,
+        resolution_check=getattr(validated, "resolution_check", None),
+        codec_checks=getattr(validated, "codec_checks", ()),
     )
 
 
@@ -1267,11 +1290,12 @@ def merge_video_audio(
     The output is written inside an operation-private temporary workspace
     under a trusted private temporary directory outside the destination
     directory, verified as a non-empty regular file, and validated with
-    FFprobe as media in the target container containing both video and audio,
-    plus the selected resolution and stream codec expectations when available,
-    before it is published under a new, collision-free name. Pre-existing
-    files are never overwritten, and temporary, unvalidated, or failed output
-    artifacts are removed.
+    FFprobe as media in the target container containing both video and audio
+    before it is published under a new, collision-free name. Extractor-derived
+    resolution and codec values from the selection are compared diagnostically
+    and never fail a default merge; explicit and source-measured checks remain
+    exact. Pre-existing files are never overwritten, and temporary,
+    unvalidated, or failed output artifacts are removed.
 
     Merging intentionally combines separate video-only and audio-only inputs,
     which can legitimately have different durations. By default a resulting
@@ -1552,20 +1576,10 @@ def _file_size(path: Path) -> int:
 def _format_technical_expectations(
     fmt: MediaFormat | None,
 ) -> dict[str, Any]:
-    if fmt is None:
+    metadata_expectations = _format_metadata_expectations(fmt)
+    if metadata_expectations is None:
         return {}
-    expectations: dict[str, Any] = {}
-    if fmt.width is not None:
-        expectations["expected_width"] = fmt.width
-    if fmt.height is not None:
-        expectations["expected_height"] = fmt.height
-    video_codec = _codec_name_expectation(fmt.vcodec)
-    if video_codec is not None:
-        expectations["expected_video_codec"] = video_codec
-    audio_codec = _codec_name_expectation(fmt.acodec)
-    if audio_codec is not None:
-        expectations["expected_audio_codec"] = audio_codec
-    return expectations
+    return {"metadata_expectations": metadata_expectations}
 
 
 def _merge_technical_expectations(
@@ -1573,22 +1587,10 @@ def _merge_technical_expectations(
 ) -> dict[str, Any]:
     if selection is None:
         return {}
-    expectations: dict[str, Any] = {}
-    video = selection.video
-    if video is not None:
-        if video.width is not None:
-            expectations["expected_width"] = video.width
-        if video.height is not None:
-            expectations["expected_height"] = video.height
-        video_codec = _codec_name_expectation(video.vcodec)
-        if video_codec is not None:
-            expectations["expected_video_codec"] = video_codec
-    audio = selection.audio
-    if audio is not None:
-        audio_codec = _codec_name_expectation(audio.acodec)
-        if audio_codec is not None:
-            expectations["expected_audio_codec"] = audio_codec
-    return expectations
+    metadata_expectations = _merge_metadata_expectations(selection.video, selection.audio)
+    if metadata_expectations is None:
+        return {}
+    return {"metadata_expectations": metadata_expectations}
 
 
 def _source_technical_expectations(
@@ -1692,7 +1694,9 @@ def process_download(
             diagnostic and still publish.
 
     Returns:
-        A :class:`ProcessedMedia` result describing the validated final output.
+        A :class:`ProcessedMedia` result describing the validated final output,
+        including duration, stream/timeline, and extractor-derived
+        resolution/codec diagnostics.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1796,6 +1800,8 @@ def process_download(
             duration_check=validated.duration_check,
             stream_check=validated.stream_check,
             container_timeline_check=validated.container_timeline_check,
+            resolution_check=getattr(validated, "resolution_check", None),
+            codec_checks=getattr(validated, "codec_checks", ()),
         )
 
     processed = remux_media(

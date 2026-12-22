@@ -37,8 +37,13 @@ from mediaforge_cli.formats import (
     select_formats_by_id,
 )
 from mediaforge_cli.validation import (
+    CodecCheck,
     MediaInspection,
     MediaStream,
+    MetadataExpectations,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
     ValidatedMedia,
     find_ffprobe,
     inspect_media,
@@ -201,7 +206,11 @@ class FakeDownloaderProbe:
         if self.error is not None:
             raise self.error
         return SimpleNamespace(
-            duration_check=None, stream_check=None, container_timeline_check=None
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=None,
+            codec_checks=(),
         )
 
 
@@ -377,6 +386,8 @@ class FakeWorkflow:
             duration_check=None,
             stream_check=None,
             container_timeline_check=None,
+            resolution_check=None,
+            codec_checks=(),
         )
         monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", self._find)
         monkeypatch.setattr(ffmpeg_module.subprocess, "run", self._run)
@@ -1291,10 +1302,13 @@ class TestDownloaderValidationIntegration:
                         True,
                         {
                             "duration_reference": WEBPAGE_REFERENCE,
-                            "expected_width": 64,
-                            "expected_height": 48,
-                            "expected_video_codec": "avc1",
-                            "expected_audio_codec": "mp4a",
+                            "metadata_expectations": MetadataExpectations(
+                                width=64,
+                                height=48,
+                                video_codec="avc1",
+                                audio_codec="mp4a",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     )
                 ],
@@ -1309,8 +1323,10 @@ class TestDownloaderValidationIntegration:
                         True,
                         {
                             "duration_reference": WEBPAGE_REFERENCE,
-                            "expected_video_codec": "none",
-                            "expected_audio_codec": "mp4a",
+                            "metadata_expectations": MetadataExpectations(
+                                audio_codec="mp4a",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     )
                 ],
@@ -1328,10 +1344,12 @@ class TestDownloaderValidationIntegration:
                         False,
                         {
                             "duration_reference": WEBPAGE_REFERENCE,
-                            "expected_width": 64,
-                            "expected_height": 48,
-                            "expected_video_codec": "avc1",
-                            "expected_audio_codec": "none",
+                            "metadata_expectations": MetadataExpectations(
+                                width=64,
+                                height=48,
+                                video_codec="avc1",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     ),
                     (
@@ -1340,8 +1358,10 @@ class TestDownloaderValidationIntegration:
                         True,
                         {
                             "duration_reference": WEBPAGE_REFERENCE,
-                            "expected_video_codec": "none",
-                            "expected_audio_codec": "mp4a",
+                            "metadata_expectations": MetadataExpectations(
+                                audio_codec="mp4a",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     ),
                 ],
@@ -1503,7 +1523,10 @@ class TestDownloaderValidationIntegration:
                 "stream_duration_tolerance": 1.0,
                 "strict_stream_durations": False,
                 "duration_reference": WEBPAGE_REFERENCE,
-                "expected_video_codec": "avc1",
+                "metadata_expectations": MetadataExpectations(
+                    video_codec="avc1",
+                    source=MetadataSource.FORMAT,
+                ),
             },
             {
                 "expected_container": None,
@@ -1515,7 +1538,10 @@ class TestDownloaderValidationIntegration:
                 "stream_duration_tolerance": 1.0,
                 "strict_stream_durations": False,
                 "duration_reference": WEBPAGE_REFERENCE,
-                "expected_audio_codec": "mp4a",
+                "metadata_expectations": MetadataExpectations(
+                    audio_codec="mp4a",
+                    source=MetadataSource.FORMAT,
+                ),
             },
         ]
 
@@ -1698,10 +1724,13 @@ class TestFFmpegValidationIntegration:
             "timeout": 7.5,
             "stream_duration_tolerance": 1.0,
             "strict_stream_durations": False,
-            "expected_width": 64,
-            "expected_height": 48,
-            "expected_video_codec": "avc1",
-            "expected_audio_codec": "mp4a",
+            "metadata_expectations": MetadataExpectations(
+                width=64,
+                height=48,
+                video_codec="avc1",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
         }
         assert workflow.inspect_calls == []
         assert processed.path == output_dir.resolve() / f"Talk.{expected_container}"
@@ -1867,10 +1896,13 @@ class TestFFmpegValidationIntegration:
                 True,
                 {
                     "duration_reference": WEBPAGE_REFERENCE,
-                    "expected_width": 64,
-                    "expected_height": 48,
-                    "expected_video_codec": "avc1",
-                    "expected_audio_codec": "mp4a",
+                    "metadata_expectations": MetadataExpectations(
+                        width=64,
+                        height=48,
+                        video_codec="avc1",
+                        audio_codec="mp4a",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
             (
@@ -1881,8 +1913,10 @@ class TestFFmpegValidationIntegration:
                 True,
                 {
                     "duration_reference": WEBPAGE_REFERENCE,
-                    "expected_video_codec": "none",
-                    "expected_audio_codec": "mp4a",
+                    "metadata_expectations": MetadataExpectations(
+                        audio_codec="mp4a",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
             (
@@ -1893,10 +1927,12 @@ class TestFFmpegValidationIntegration:
                 False,
                 {
                     "duration_reference": WEBPAGE_REFERENCE,
-                    "expected_width": 64,
-                    "expected_height": 48,
-                    "expected_video_codec": "avc1",
-                    "expected_audio_codec": "none",
+                    "metadata_expectations": MetadataExpectations(
+                        width=64,
+                        height=48,
+                        video_codec="avc1",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
         ],
@@ -1966,7 +2002,10 @@ class TestFFmpegValidationIntegration:
                 None,
                 {
                     "duration_reference": WEBPAGE_REFERENCE,
-                    "expected_video_codec": "avc1",
+                    "metadata_expectations": MetadataExpectations(
+                        video_codec="avc1",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
             (
@@ -1981,7 +2020,10 @@ class TestFFmpegValidationIntegration:
                 True,
                 {
                     "duration_reference": WEBPAGE_REFERENCE,
-                    "expected_audio_codec": "mp4a",
+                    "metadata_expectations": MetadataExpectations(
+                        audio_codec="mp4a",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
         ],
@@ -2056,6 +2098,65 @@ class TestFFmpegValidationIntegration:
                 output_dir=directory.resolve(),
                 files=(downloaded,),
                 duration_references=("not-a-reference",),  # type: ignore[arg-type]
+            )
+
+    def test_download_result_rejects_invalid_metadata_diagnostics(self, tmp_path: Path) -> None:
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        downloaded = DownloadedFile(
+            format=selection.formats[0],
+            path=source,
+            size_bytes=source.stat().st_size,
+        )
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+
+        with pytest.raises(DownloadError, match="resolution_checks must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                resolution_checks=[resolution_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="must contain ResolutionCheck instances"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                resolution_checks=("bad",),  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="codec_checks must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                codec_checks=[codec_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="must contain CodecCheck instances"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                codec_checks=("bad",),  # type: ignore[arg-type]
             )
 
     def test_process_download_noop_reuses_selected_duration_reference(
@@ -2208,3 +2309,314 @@ class TestFFmpegValidationIntegration:
         assert source.read_bytes() == b"downloaded source bytes"
         assert output_dir.exists()
         assert list(output_dir.iterdir()) == []
+
+
+class TestExtractorMetadataDiagnosticsIntegration:
+    @staticmethod
+    def _format_extraction(
+        *,
+        width: int | None = 427,
+        height: int | None = 240,
+        vcodec: str | None = "avc1",
+        acodec: str | None = "mp4a",
+        format_id: str = "18",
+    ) -> ExtractionResult:
+        base = make_extraction()
+        fmt = MediaFormat(
+            format_id=format_id,
+            ext="mp4",
+            width=width,
+            height=height,
+            vcodec=vcodec,
+            acodec=acodec,
+        )
+        return ExtractionResult(metadata=base.metadata, formats=(fmt,))
+
+    @staticmethod
+    def _enable_real_validation(
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+    ) -> None:
+        monkeypatch.setattr(downloader_module, "find_ffprobe", mock_ffprobe.find)
+        monkeypatch.setattr(downloader_module, "validate_media", validation_module.validate_media)
+
+    @pytest.mark.parametrize(
+        (
+            "expected_width",
+            "expected_height",
+            "actual_width",
+            "actual_height",
+            "outcome",
+        ),
+        [
+            (427, 240, 426, 240, MetadataOutcome.DIFFERENT),
+            (853, 480, 852, 480, MetadataOutcome.DIFFERENT),
+            (426, 240, 426, 240, MetadataOutcome.MATCH),
+        ],
+    )
+    def test_downloader_publishes_with_resolution_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+        expected_width: int,
+        expected_height: int,
+        actual_width: int,
+        actual_height: int,
+        outcome: MetadataOutcome,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=expected_width,
+            height=expected_height,
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=actual_width, height=actual_height),
+                    audio_stream(1),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert [entry.name for entry in output_dir.iterdir()] == [result.primary_path.name]
+        assert len(result.resolution_checks) == 1
+        check = result.resolution_checks[0]
+        assert check.outcome is outcome
+        assert check.source is MetadataSource.FORMAT
+        assert check.expected_width == expected_width
+        assert check.expected_height == expected_height
+        assert check.actual_width == actual_width
+        assert check.actual_height == actual_height
+
+    @pytest.mark.parametrize(
+        ("expected_video", "actual_video", "outcome"),
+        [
+            ("vp09.00.31.08", "vp9", MetadataOutcome.MATCH),
+            ("vp08.00.41.08", "vp8", MetadataOutcome.MATCH),
+            ("vc-1", "vc1", MetadataOutcome.MATCH),
+            ("hevc", "h264", MetadataOutcome.DIFFERENT),
+            ("custom", "h264", MetadataOutcome.UNVERIFIABLE),
+            ("avc1", None, MetadataOutcome.UNVERIFIABLE),
+        ],
+    )
+    def test_downloader_publishes_with_codec_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+        expected_video: str,
+        actual_video: str | None,
+        outcome: MetadataOutcome,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=426,
+            height=240,
+            vcodec=expected_video,
+            acodec="mp4a",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name=actual_video, width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.outcome is outcome
+        assert video_check.source is MetadataSource.FORMAT
+        assert video_check.expected == expected_video
+        assert video_check.actual == actual_video
+        audio_check = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
+
+    def test_downloader_missing_required_stream_still_fails_with_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(width=427, height=240)
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0, width=426, height=240)]))
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        with pytest.raises(OutputValidationError, match="missing an expected audio stream"):
+            download_media(extraction, selection, output_dir=output_dir)
+
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+
+    def test_process_download_noop_records_extractor_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+    ) -> None:
+        extraction = self._format_extraction(
+            width=427,
+            height=240,
+            vcodec="vp09.00.31.08",
+            acodec="mp4a.40.2",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        result = DownloadResult(
+            metadata=extraction.metadata,
+            selection=selection,
+            output_dir=directory.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                ),
+            ),
+        )
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="vp9", width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        monkeypatch.setattr(ffmpeg_module, "validate_media", validation_module.validate_media)
+
+        processed = process_download(result)
+
+        assert processed.operation == "none"
+        assert processed.path == source
+        assert processed.resolution_check is not None
+        assert processed.resolution_check.outcome is MetadataOutcome.DIFFERENT
+        assert processed.resolution_check.source is MetadataSource.FORMAT
+        video_check = next(check for check in processed.codec_checks if check.stream == "video")
+        assert video_check.outcome is MetadataOutcome.MATCH
+        audio_check = next(check for check in processed.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
+
+    def test_merge_propagates_extractor_diagnostics_to_processed_media(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        workflow.validated_media = SimpleNamespace(
+            has_video=True,
+            has_audio=True,
+            video_streams=workflow.source_inspection.video_streams,
+            audio_streams=workflow.source_inspection.audio_streams,
+            size_bytes=len(workflow.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+        )
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "137+140")
+        video = make_file(tmp_path / "source" / "Talk.f137.mp4", b"video source bytes")
+        audio = make_file(tmp_path / "source" / "Talk.f140.m4a", b"audio source bytes")
+        output_dir = tmp_path / "output"
+
+        processed = merge_video_audio(
+            video,
+            audio,
+            selection=selection,
+            output_dir=output_dir,
+        )
+
+        assert processed.resolution_check is resolution_check
+        assert processed.codec_checks == (codec_check,)
+        kwargs = workflow.validate_calls[0][1]
+        assert kwargs["metadata_expectations"] == MetadataExpectations(
+            width=64,
+            height=48,
+            video_codec="avc1",
+            audio_codec="mp4a",
+            source=MetadataSource.FORMAT,
+        )
+
+    def test_remux_preserves_source_measured_exact_expectations(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        source = make_file(tmp_path / "source" / "Archive.mp4", b"source bytes")
+        output_dir = tmp_path / "output"
+        workflow.source_inspection = SimpleNamespace(
+            has_video=True,
+            has_audio=True,
+            video_streams=(object(),),
+            audio_streams=(object(),),
+            duration=4.0,
+            width=64,
+            height=48,
+            video_codec="h264",
+            audio_codec="aac",
+        )
+        workflow.validated_media = SimpleNamespace(
+            has_video=True,
+            has_audio=True,
+            video_streams=workflow.source_inspection.video_streams,
+            audio_streams=workflow.source_inspection.audio_streams,
+            size_bytes=len(workflow.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=None,
+            codec_checks=(),
+        )
+
+        processed = remux_media(
+            source,
+            container="mkv",
+            output_dir=output_dir,
+        )
+
+        kwargs = workflow.validate_calls[0][1]
+        assert kwargs["expected_duration"] == 4.0
+        assert kwargs["expected_width"] == 64
+        assert kwargs["expected_height"] == 48
+        assert kwargs["expected_video_codec"] == "h264"
+        assert kwargs["expected_audio_codec"] == "aac"
+        assert "metadata_expectations" not in kwargs
+        assert processed.operation == "remux"
+        assert processed.path.is_file()

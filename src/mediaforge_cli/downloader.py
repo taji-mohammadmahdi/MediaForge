@@ -42,7 +42,6 @@ from mediaforge_cli._diagnostics import (
     clean_message as _clean_message,
     cleanup_error_text as _cleanup_error_text,
     codec_expectation as _codec_expectation,
-    codec_name_expectation as _codec_name_expectation,
     collect_messages as _collect_messages,
     iter_exception_chain as _iter_exception_chain,
     validate_timeout as _validate_timeout,
@@ -102,6 +101,9 @@ from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.progress import DownloadProgressCallback, parse_ytdlp_progress
 from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
+    CodecCheck,
+    ResolutionCheck,
+    _format_metadata_expectations,
     _validate_duration_tolerance,
     find_ffprobe,
     inspect_media,
@@ -283,8 +285,8 @@ class DownloadResult:
         duration_checks: Duration comparisons performed for the downloaded
             files, in selection order. Under the default policy an
             approximate reference difference is accepted and reported as
-            metadata drift; exact references and strict duration mode can
-            still record a mismatch.
+            metadata drift; exact references and strict duration mode
+            mismatches raise before a result is returned.
         stream_checks: Video/audio duration diagnostics recorded for the
             downloaded files, in selection order. A check whose outcome is
             :attr:`StreamDurationOutcome.DIFFERENT` records that the file's
@@ -298,6 +300,15 @@ class DownloadResult:
             downloaded files, in selection order. Preserved so no-op
             processing revalidates against the same reference provenance
             instead of reconstructing a different metadata reference.
+        resolution_checks: Diagnostic comparisons of extractor-derived
+            expected dimensions with actual FFprobe dimensions, in selection
+            order. Differences or unavailable evidence never fail a default
+            download; explicit and source-measured validation remain fatal
+            in their own paths.
+        codec_checks: Diagnostic comparisons of extractor-derived codec
+            names with actual FFprobe codec names, in selection order.
+            Equivalent aliases are normalized; differences or unverifiable
+            extractor codec evidence never fail a default download.
     """
 
     metadata: MediaMetadata
@@ -309,6 +320,8 @@ class DownloadResult:
     stream_checks: tuple[StreamDurationCheck, ...] = ()
     container_timeline_checks: tuple[ContainerTimelineCheck, ...] = ()
     duration_references: tuple[DurationReference, ...] = ()
+    resolution_checks: tuple[ResolutionCheck, ...] = ()
+    codec_checks: tuple[CodecCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -358,6 +371,20 @@ class DownloadResult:
             if not isinstance(reference, DurationReference):
                 raise DownloadError(
                     "Download result duration_references must contain DurationReference instances"
+                )
+        if not isinstance(self.resolution_checks, tuple):
+            raise DownloadError("Download result resolution_checks must be a tuple")
+        for check in self.resolution_checks:
+            if not isinstance(check, ResolutionCheck):
+                raise DownloadError(
+                    "Download result resolution_checks must contain ResolutionCheck instances"
+                )
+        if not isinstance(self.codec_checks, tuple):
+            raise DownloadError("Download result codec_checks must be a tuple")
+        for check in self.codec_checks:
+            if not isinstance(check, CodecCheck):
+                raise DownloadError(
+                    "Download result codec_checks must contain CodecCheck instances"
                 )
 
     @property
@@ -1260,16 +1287,9 @@ def _format_validation_expectations(metadata: MediaMetadata, fmt: MediaFormat) -
     reference = _duration_reference(metadata, fmt)
     if reference is not None:
         expectations["duration_reference"] = reference
-    if fmt.width is not None:
-        expectations["expected_width"] = fmt.width
-    if fmt.height is not None:
-        expectations["expected_height"] = fmt.height
-    video_codec = _codec_name_expectation(fmt.vcodec)
-    if video_codec is not None:
-        expectations["expected_video_codec"] = video_codec
-    audio_codec = _codec_name_expectation(fmt.acodec)
-    if audio_codec is not None:
-        expectations["expected_audio_codec"] = audio_codec
+    metadata_expectations = _format_metadata_expectations(fmt)
+    if metadata_expectations is not None:
+        expectations["metadata_expectations"] = metadata_expectations
     return expectations
 
 
@@ -1431,9 +1451,11 @@ def download_media(
 
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
-        Accepted metadata drift, stream-duration diagnostics, and
-        container-timeline diagnostics are recorded in ``duration_checks``,
-        ``stream_checks``, and ``container_timeline_checks``.
+        Accepted metadata drift, stream-duration diagnostics,
+        container-timeline diagnostics, and extractor-derived resolution/
+        codec comparisons are recorded in ``duration_checks``,
+        ``stream_checks``, ``container_timeline_checks``,
+        ``resolution_checks``, and ``codec_checks``.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1452,8 +1474,10 @@ def download_media(
         FFmpegExecutionError: If FFprobe validation or the HLS container
             correction exits unsuccessfully or times out.
         OutputValidationError: If a downloaded file is not valid media or
-            does not satisfy its expected container, stream layout,
-            duration, resolution, or codec expectations.
+            fails an explicit expected container, stream layout, duration,
+            resolution, or codec expectation, or a source-measured check.
+            Extractor-derived resolution/codec differences are recorded as
+            diagnostics and do not raise by default.
         InterruptedDownloadError: If a download is cancelled, incomplete,
             empty, or leaves partial sidecars.
         AuthenticationRequiredError: If the source requires authentication.
@@ -1513,6 +1537,8 @@ def download_media(
         stream_checks: list[StreamDurationCheck] = []
         container_timeline_checks: list[ContainerTimelineCheck] = []
         duration_references: list[DurationReference] = []
+        resolution_checks: list[ResolutionCheck] = []
+        codec_checks: list[CodecCheck] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1574,6 +1600,12 @@ def download_media(
                 stream_checks.append(validated.stream_check)
             if validated.container_timeline_check is not None:
                 container_timeline_checks.append(validated.container_timeline_check)
+            resolution_check = getattr(validated, "resolution_check", None)
+            if isinstance(resolution_check, ResolutionCheck):
+                resolution_checks.append(resolution_check)
+            for codec_check in getattr(validated, "codec_checks", ()):
+                if isinstance(codec_check, CodecCheck):
+                    codec_checks.append(codec_check)
         final_files = _publish_downloads(downloaded, plans, directory, published)
     except BaseException as exc:
         if os.name == "nt":
@@ -1606,4 +1638,6 @@ def download_media(
         stream_checks=tuple(stream_checks),
         container_timeline_checks=tuple(container_timeline_checks),
         duration_references=tuple(duration_references),
+        resolution_checks=tuple(resolution_checks),
+        codec_checks=tuple(codec_checks),
     )

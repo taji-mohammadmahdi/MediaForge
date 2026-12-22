@@ -26,6 +26,7 @@ import pytest
 from rich.console import Console
 
 from mediaforge_cli import _network
+from mediaforge_cli import ffmpeg as ffmpeg_module
 from mediaforge_cli.cli import download as download_command
 from mediaforge_cli.cli import process as process_command
 from mediaforge_cli.downloader import (
@@ -53,7 +54,14 @@ from mediaforge_cli.ffmpeg import (
     remux_media,
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat, select_formats_by_id
-from mediaforge_cli.validation import inspect_media, validate_media
+from mediaforge_cli.validation import (
+    CodecCheck,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
+    inspect_media,
+    validate_media,
+)
 
 FFMPEG_PATH = shutil.which("ffmpeg")
 FFPROBE_PATH = shutil.which("ffprobe")
@@ -1061,6 +1069,44 @@ class TestUnverifiableStreamOutputs:
         assert source.is_file()
 
 
+@requires_real_ffmpeg
+class TestSourceMeasuredRemuxValidation:
+    def test_remux_rejects_resolution_mismatch_against_measured_source(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        source = _make_muxed_mp4(tmp_path / "source.mp4", seconds=2.0)
+        info = inspect_media(source)
+        assert info.width is not None
+        assert info.height is not None
+        measured_source = SimpleNamespace(
+            has_video=info.has_video,
+            has_audio=info.has_audio,
+            video_streams=info.video_streams,
+            audio_streams=info.audio_streams,
+            duration=info.duration,
+            width=info.width + 100,
+            height=info.height,
+            video_codec=info.video_codec,
+            audio_codec=info.audio_codec,
+        )
+        monkeypatch.setattr(
+            ffmpeg_module,
+            "inspect_media",
+            lambda *args, **kwargs: measured_source,
+        )
+        output_dir = tmp_path / "output"
+
+        with pytest.raises(MediaForgeError, match="resolution mismatch") as excinfo:
+            remux_media(source, container="mkv", output_dir=output_dir)
+
+        assert f"expected {info.width + 100}x{info.height}" in str(excinfo.value)
+        assert f"reported {info.width}x{info.height}" in str(excinfo.value)
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+        assert source.is_file()
+
+
 class TestCliDurationNote:
     def _download_with_check(
         self,
@@ -1068,6 +1114,8 @@ class TestCliDurationNote:
         *,
         stream_checks: tuple[StreamDurationCheck, ...] = (),
         container_timeline_checks: tuple[ContainerTimelineCheck, ...] = (),
+        resolution_checks: tuple[ResolutionCheck, ...] = (),
+        codec_checks: tuple[CodecCheck, ...] = (),
     ) -> Any:
         return SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
@@ -1076,6 +1124,8 @@ class TestCliDurationNote:
             duration_checks=(check,) if check is not None else (),
             stream_checks=stream_checks,
             container_timeline_checks=container_timeline_checks,
+            resolution_checks=resolution_checks,
+            codec_checks=codec_checks,
         )
 
     def _render(self, download: Any) -> str:
@@ -1289,6 +1339,8 @@ class TestCliDurationNote:
         duration_checks: tuple[DurationCheck, ...] = (),
         stream_checks: tuple[StreamDurationCheck, ...] = (),
         container_timeline_checks: tuple[ContainerTimelineCheck, ...] = (),
+        resolution_checks: tuple[ResolutionCheck, ...] = (),
+        codec_checks: tuple[CodecCheck, ...] = (),
     ) -> str:
         download = SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
@@ -1297,6 +1349,8 @@ class TestCliDurationNote:
             duration_checks=duration_checks,
             stream_checks=stream_checks,
             container_timeline_checks=container_timeline_checks,
+            resolution_checks=resolution_checks,
+            codec_checks=codec_checks,
         )
         lines: list[str] = []
         console = Console(
@@ -1596,5 +1650,221 @@ class TestCliDurationNote:
         assert "container duration" in output
         assert "stream timeline span" in output
         assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_resolution_difference_prints_diagnostic_with_source(self) -> None:
+        check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(resolution_checks=(check,)))
+
+        assert "Note:" in output
+        assert "media resolution (426x240) differs from format metadata (427x240)" in output
+        assert "not proof of media corruption" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_resolution_unverifiable_prints_diagnostic(self) -> None:
+        check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=None,
+            actual_height=None,
+            source=MetadataSource.WEBPAGE,
+            outcome=MetadataOutcome.UNVERIFIABLE,
+        )
+
+        output = self._render(self._download_with_check(resolution_checks=(check,)))
+
+        assert "could not be verified against webpage metadata (427x240)" in output
+        assert "FFprobe did not report" in output
+        assert "media was kept" in output
+
+    def test_matching_resolution_prints_no_note(self) -> None:
+        check = ResolutionCheck(
+            expected_width=426,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+
+        output = self._render(self._download_with_check(resolution_checks=(check,)))
+
+        assert "Note:" not in output
+
+    def test_codec_difference_prints_diagnostic_with_source(self) -> None:
+        check = CodecCheck(
+            stream="video",
+            expected="hevc",
+            actual="h264",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(codec_checks=(check,)))
+
+        assert "video codec ('h264') differs from format metadata codec 'hevc'" in output
+        assert "not proof of media corruption" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_codec_unverifiable_prints_diagnostic(self) -> None:
+        check = CodecCheck(
+            stream="audio",
+            expected="custom",
+            actual=None,
+            source=MetadataSource.WEBPAGE,
+            outcome=MetadataOutcome.UNVERIFIABLE,
+        )
+
+        output = self._render(self._download_with_check(codec_checks=(check,)))
+
+        assert "audio codec could not be verified against webpage metadata codec 'custom'" in output
+        assert "FFprobe reported no codec name" in output
+        assert "media was kept" in output
+
+    def test_codec_alias_match_prints_no_note(self) -> None:
+        check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+
+        output = self._render(self._download_with_check(codec_checks=(check,)))
+
+        assert "Note:" not in output
+
+    def test_processed_resolution_and_codec_diagnostics_render_without_duplicates(
+        self,
+    ) -> None:
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mp4"),
+            container="mp4",
+            size_bytes=2048,
+            operation="remux",
+            source_paths=(Path("/tmp/source.mp4"),),
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+        )
+
+        output = self._render_with_processed(
+            processed=processed,
+            resolution_checks=(resolution_check,),
+            codec_checks=(codec_check,),
+        )
+
+        assert output.count("media resolution (") == 1
+        assert "processed output resolution" not in output
+        assert "processed output video codec" not in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_processed_distinct_resolution_and_codec_diagnostics_render(self) -> None:
+        download_resolution = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        processed_resolution = ResolutionCheck(
+            expected_width=853,
+            expected_height=480,
+            actual_width=852,
+            actual_height=480,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        processed_codec = CodecCheck(
+            stream="video",
+            expected="hevc",
+            actual="h264",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mkv"),
+            container="mkv",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            resolution_check=processed_resolution,
+            codec_checks=(processed_codec,),
+        )
+
+        output = self._render_with_processed(
+            processed=processed,
+            resolution_checks=(download_resolution,),
+        )
+
+        assert "media resolution (426x240)" in output
+        assert "processed output resolution (852x480)" in output
+        assert (
+            "processed output video codec ('h264') differs from format metadata codec 'hevc'"
+            in output
+        )
+        assert "Error:" not in output
+
+    def test_process_render_prints_resolution_and_codec_diagnostics(self) -> None:
+        resolution_check = ResolutionCheck(
+            expected_width=853,
+            expected_height=480,
+            actual_width=852,
+            actual_height=480,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="hevc",
+            actual="h264",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        processed = ProcessedMedia(
+            path=Path("/tmp/example.mkv"),
+            container="mkv",
+            size_bytes=2048,
+            operation="remux",
+            source_paths=(Path("/tmp/source.mp4"),),
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+        )
+
+        output = self._render_processed(processed)
+
+        assert "Remuxed:" in output
+        assert "processed output resolution (852x480)" in output
+        assert (
+            "processed output video codec ('h264') differs from format metadata codec 'hevc'"
+            in output
+        )
         assert "Error:" not in output
         assert "failed" not in output.lower()

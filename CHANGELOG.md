@@ -29,6 +29,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   differences beyond the effective duration tolerance and also rejects a
   duration that cannot be verified. Exact references keep their documented
   symmetric semantics independently of that flag.
+- **Extractor-derived resolution and codec metadata no longer causes
+  default-fatal false positives.** A live HLS rendition advertised as
+  427x240 actually decoded at 426x240 (and 480p advertised 853x480 decoded
+  at 852x480); the complete, decodable file was previously rejected by the
+  exact extractor-derived width check. Extractor metadata (selected format
+  width/height/codec names and extracted source metadata dimensions) is now
+  compared diagnostically and recorded in `ValidatedMedia.resolution_check`/
+  `codec_checks`, `DownloadResult.resolution_checks`/`codec_checks`, and
+  `ProcessedMedia.resolution_check`/`codec_checks`; differences or
+  unavailable evidence never fail a usable output by default. Each check
+  records its provenance (`MetadataSource.FORMAT`, `WEBPAGE`, or `UNKNOWN`),
+  and the CLI renders processed/download diagnostics without repeating
+  identical checks. Explicit `validate_media` resolution/codec expectations
+  and source-measured remux checks remain exact and fatal on mismatch.
+  Codec comparison now centralizes aliases including `vp09`/`vp9`,
+  `vp08`/`vp8`, and `vc-1`/`vc1` (including profile-bearing strings such
+  as `vp09.00.31.08`); genuinely different codecs still differ. Unknown or
+  unverifiable extractor codec evidence is reported as
+  `MetadataOutcome.UNVERIFIABLE` rather than an integrity failure.
 - **Strict-mode and diagnostic consistency corrected across validation,
   processing, and the CLI.** A validation-only `process_download` now reuses
   the duration reference selected during `download_media` (or reconstructs
@@ -99,9 +118,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ValidatedMedia.container_timeline_check`, `DownloadResult.duration_checks`,
   `DownloadResult.stream_checks`,
   `DownloadResult.container_timeline_checks`,
-  `DownloadResult.duration_references`, `ProcessedMedia.duration_check`,
-  `ProcessedMedia.stream_check`,
-  `ProcessedMedia.container_timeline_check`, `StreamDurationCheck.audio_durations`,
+  `DownloadResult.duration_references`,
+  `DownloadResult.resolution_checks`, `DownloadResult.codec_checks`,
+  `ProcessedMedia.duration_check`, `ProcessedMedia.stream_check`,
+  `ProcessedMedia.container_timeline_check`,
+  `ProcessedMedia.resolution_check`, `ProcessedMedia.codec_checks`,
+  `StreamDurationCheck.audio_durations`, `MetadataExpectations`,
+  `MetadataSource`, `MetadataOutcome`, `ResolutionCheck`, `CodecCheck`,
   and `MediaFormat.duration`.
 - `download_media` and `process_download` accept `duration_drift_limit` and
   `strict_duration_drift`; `download_media`, `process_download`,
@@ -126,12 +149,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   diagnostics in `download` and `process` with duplicate suppression,
   exact-versus-approximate unknown-duration wording, unverifiable Matroska/
   WebM stream checks in default and strict modes, strict HLS download
-  non-publication, and strict help text.
+  non-publication, and strict help text. Added deterministic coverage for
+  extractor resolution expectations (427x240 vs 426x240, 853x480 vs
+  852x480, matching dimensions, explicit mismatches, and source-measured
+  remux mismatches), codec aliases (vp09/vp9, vp08/vp8, vc-1/vc1, and
+  profile-bearing strings), unverifiable extractor codec evidence, diagnostic
+  provenance and CLI rendering/deduplication, and structural integrity
+  failures remaining fatal.
 - Hardened `test_hls_fixup_timeout_terminates_ffmpeg_and_cleans_up`: it
   captures the real spawned process id through `Popen` instead of relying on
   the child to write a pid file within the timeout window, verifies the process
   is gone after the timeout, and no longer asserts a fragile wall-clock
   ceiling.
+- Hardened the ffmpeg/ffprobe timeout-with-large-stderr tests: the test's
+  `Popen` wrapper waits for the fake child's ready marker before the
+  production timeout begins, captures the real spawned pid, and verifies a
+  lower elapsed bound plus process termination without changing production
+  timeouts or cleanup behavior.
 
 ## [1.0.7] - 2026-12-22
 

@@ -16,9 +16,11 @@ from mediaforge_cli.cli._common import (
     positive_timeout,
     processing_container,
     proxy_url,
+    render_codec_check,
     render_container_timeline_check,
     render_duration_check,
     render_processed_diagnostics,
+    render_resolution_check,
     render_stream_check,
 )
 from mediaforge_cli.cli._output import make_console
@@ -234,6 +236,18 @@ def _render_container_timeline_notes(console: Console, download: DownloadResult)
         render_container_timeline_check(console, check)
 
 
+def _render_resolution_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived resolution comparisons as diagnostics."""
+    for check in getattr(download, "resolution_checks", ()):
+        render_resolution_check(console, check)
+
+
+def _render_codec_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived codec comparisons as diagnostics."""
+    for check in getattr(download, "codec_checks", ()):
+        render_codec_check(console, check)
+
+
 def render_download_result(
     console: Console,
     extraction: ExtractionResult,
@@ -253,6 +267,8 @@ def render_download_result(
     _render_duration_notes(console, download)
     _render_stream_notes(console, download)
     _render_container_timeline_notes(console, download)
+    _render_resolution_notes(console, download)
+    _render_codec_notes(console, download)
     if processed is not None:
         label = operation_label(processed.operation)
         console.print(
@@ -268,6 +284,8 @@ def render_download_result(
             exclude_duration=download.duration_checks,
             exclude_stream=download.stream_checks,
             exclude_timeline=download.container_timeline_checks,
+            exclude_resolution=getattr(download, "resolution_checks", ()),
+            exclude_codecs=getattr(download, "codec_checks", ()),
         )
     elif download.needs_merge and process_skipped:
         console.print(

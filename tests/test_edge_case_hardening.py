@@ -53,8 +53,12 @@ from mediaforge_cli.progress import (
     parse_ytdlp_progress,
 )
 from mediaforge_cli.validation import (
+    CodecCheck,
     MediaMetadata as ValidationMediaMetadata,
     MediaStream,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
     ValidatedMedia,
     validate_media,
 )
@@ -837,6 +841,59 @@ class TestDataclassValidation:
                 operation="none",
                 source_paths=(Path("relative.mp4"),),
             )
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        with pytest.raises(FFmpegError, match="resolution_check"):
+            ProcessedMedia(
+                path=output,
+                container="mp4",
+                size_bytes=1,
+                operation="none",
+                source_paths=(source,),
+                resolution_check="bad",  # type: ignore[arg-type]
+            )
+        with pytest.raises(FFmpegError, match="codec_checks must be a tuple"):
+            ProcessedMedia(
+                path=output,
+                container="mp4",
+                size_bytes=1,
+                operation="none",
+                source_paths=(source,),
+                codec_checks=[codec_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(FFmpegError, match="must contain CodecCheck instances"):
+            ProcessedMedia(
+                path=output,
+                container="mp4",
+                size_bytes=1,
+                operation="none",
+                source_paths=(source,),
+                codec_checks=("bad",),  # type: ignore[arg-type]
+            )
+        valid_with_checks = ProcessedMedia(
+            path=output,
+            container="mp4",
+            size_bytes=6,
+            operation="none",
+            source_paths=(source,),
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+        )
+        assert valid_with_checks.resolution_check is resolution_check
+        assert valid_with_checks.codec_checks == (codec_check,)
 
     def test_validation_dataclasses_validate_invariants(
         self,

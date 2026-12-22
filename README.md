@@ -251,7 +251,10 @@ component:
 - `DownloadedFile` exposes `format`, `path`, and `size_bytes`, plus `is_video`
   and `is_audio`. `DownloadResult` exposes `metadata`, `selection`,
   `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
-  `audio_path`, `needs_merge`, `is_audio_only`, and `total_bytes`.
+  `audio_path`, `needs_merge`, `is_audio_only`, `total_bytes`, and the
+  diagnostic fields `duration_checks`, `stream_checks`,
+  `container_timeline_checks`, `duration_references`,
+  `resolution_checks`, and `codec_checks`.
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
   mediaforge-cli does not render a terminal progress display in this module.
 - `progress_callback` accepts a callback receiving terminal-independent
@@ -318,15 +321,21 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - `validate_media(path, *, expected_container=None, expect_video=None,
   expect_audio=None, expected_duration=None, duration_tolerance=1.0,
   expected_width=None, expected_height=None, expected_resolution=None,
-  expected_video_codec=None, expected_audio_codec=None, min_bitrate=None,
+  expected_video_codec=None, expected_audio_codec=None,
+  metadata_expectations=None, min_bitrate=None,
   max_bitrate=None, expected_metadata=None, duration_reference=None,
   duration_drift_limit=30.0, strict_duration_drift=False,
   stream_duration_tolerance=1.0, strict_stream_durations=False,
   ffprobe_executable=None, timeout=None)`
   performs the inspection and enforces optional container, stream, duration,
-  resolution, codec, and bitrate expectations. On success it returns an
-  immutable `ValidatedMedia` carrying the `DurationCheck` that was applied;
-  validation failures raise `OutputValidationError`.
+  resolution, codec, and bitrate expectations. Explicit technical
+  expectations are exact; extractor-derived `metadata_expectations` are
+  compared diagnostically and never fail validation by themselves. On
+  success it returns an immutable `ValidatedMedia` carrying the applied
+  `DurationCheck` and diagnostic checks.
+- `MetadataExpectations`, `ResolutionCheck`, `CodecCheck`, `MetadataOutcome`,
+  and `MetadataSource` represent extractor-derived metadata expectations,
+  their diagnostic comparison outcome, and their provenance.
 - `MediaMetadata` / `MediaInspection` expose the resolved `path`, raw
   `format_name`, `format_names`, `format_long_name`, canonical `container`,
   duration, actual `size_bytes`, all `streams`, `video_streams`,
@@ -399,20 +408,44 @@ parsers, and formatting helpers without writing output or depending on Rich.
   result is `StreamDurationOutcome.UNVERIFIABLE`: the default publishes the
   media with a diagnostic, while `strict_stream_durations=True` rejects it
   explicitly instead of silently treating it as a match.
-  `ProcessedMedia` also exposes `duration_check`, `stream_check`, and
-  `container_timeline_check` for inspectable processing results, and the
-  CLI renders those diagnostics for processed outputs in `download` and
-  `process` without repeating checks that are identical to already reported
-  download diagnostics. `MediaStream` exposes `start_time` and `frame_rate`
+  `ProcessedMedia` also exposes `duration_check`, `stream_check`,
+  `container_timeline_check`, `resolution_check`, and `codec_checks` for
+  inspectable processing results, and the CLI renders those diagnostics for
+  processed outputs in `download` and `process` without repeating checks
+  that are identical to already reported download diagnostics. `MediaStream`
+  exposes `start_time` and `frame_rate`
   so an initial DTS offset is reconciled rather than treated as error;
   containers that report no per-stream durations, such as Matroska and WebM,
   skip the container-timeline reconciliation instead of guessing a
   convention.
-- Resolution validation checks exact width and/or height when
-  `expected_width`, `expected_height`, or `expected_resolution` is supplied.
-- Codec validation compares normalized codec names and accepts common FFprobe
-  and yt-dlp aliases (for example `avc1.640028` for `h264` and `mp4a.40.2` for
-  `aac`); `"none"` requires the corresponding stream to be absent.
+- Extractor-derived resolution and codec metadata is compared diagnostically.
+  `MediaFormat.width`, `height`, `vcodec`, and `acodec` (and extracted source
+  metadata dimensions) are source metadata expectations, not measured
+  properties of the output. Differences or unavailable evidence are recorded
+  in `ValidatedMedia.resolution_check` / `ValidatedMedia.codec_checks`,
+  `DownloadResult.resolution_checks` / `DownloadResult.codec_checks`, and
+  `ProcessedMedia.resolution_check` / `ProcessedMedia.codec_checks`, and
+  rendered as CLI notes. They never fail a usable output by default: for
+  example, 427×240 extractor metadata with an actual 426×240 output (or
+  853×480 versus 852×480) publishes with a diagnostic. Each check records
+  its provenance (`MetadataSource.FORMAT` for selected format metadata,
+  `WEBPAGE` for extracted source metadata, and `UNKNOWN` for other metadata
+  objects).
+- Explicit resolution validation is exact when `expected_width`,
+  `expected_height`, or `expected_resolution` is supplied, and explicit
+  codec validation is exact when `expected_video_codec` or
+  `expected_audio_codec` is supplied. Explicit mismatches raise
+  `OutputValidationError`; explicit expectations take precedence over
+  diagnostic metadata expectations. Source-measured remux checks remain
+  exact and fatal on mismatch, because they compare measured FFprobe
+  properties of the source with the remuxed output.
+- Codec validation uses one normalized comparison: aliases such as
+  `avc1.640028`/`h264`, `mp4a.40.2`/`aac`, `vp09.00.31.08`/`vp9`,
+  `vp08`/`vp8`, and `vc-1`/`vc1` are equivalent; `"none"` requires the
+  corresponding stream to be absent. Genuinely different codecs still differ
+  (and remain fatal for explicit expectations). Extractor-derived codec
+  expectations that cannot be reliably compared are reported as
+  `MetadataOutcome.UNVERIFIABLE` diagnostics rather than integrity failures.
 - Optional `min_bitrate` and `max_bitrate` bounds are in bits per second.
   Validation uses the reported container bitrate, falling back to a bitrate
   derived from actual file size and duration or to reported stream bitrates.
@@ -420,22 +453,25 @@ parsers, and formatting helpers without writing output or depending on Rich.
   metadata, or a structurally compatible object (the `ExpectedMediaMetadata`
   type alias) as a source of expected duration, dimensions, and codec values
   when those attributes are available and explicit arguments are omitted.
-  Explicit arguments take precedence. Duration provenance is preserved:
-  validation metadata is measured technical metadata and exact, extracted
-  source metadata is webpage-derived and approximate, and other compatible
-  objects with unknown provenance are approximate. Supply
-  `duration_reference` to state provenance explicitly.
+  Explicit arguments take precedence. Validation metadata is measured
+  technical metadata and keeps exact duration, dimension, and codec
+  expectations. Extracted source metadata and other compatible objects have
+  approximate provenance: duration follows the provenance rules above, while
+  dimensions and codecs become diagnostic expectations with `WEBPAGE` or
+  `UNKNOWN` provenance. Supply `duration_reference` to state duration
+  provenance explicitly.
 - Missing/empty/symlink/non-regular files, malformed or inconsistent FFprobe
-  JSON, container mismatches, missing/unexpected streams, duration/resolution/
-  codec/bitrate mismatches, and media without playable streams raise
-  `OutputValidationError` (or its more specific `MediaNotFoundError` /
-  `InvalidMediaFormatError` subclasses). Corrupt-media FFprobe failures raise
-  `InvalidMediaFormatError`, which also subclasses `FFmpegExecutionError` and
-  preserves `command`, `returncode`, and `stderr` context; other process
-  failures raise `FFmpegExecutionError`. Permission failures raise
-  `PermissionDeniedError`, missing executables raise `FFmpegNotFoundError`,
-  FFprobe timeouts raise `FFmpegExecutionError`, and disk-space diagnostics
-  raise `DiskSpaceError`. Validation never modifies or deletes media files.
+  JSON, container mismatches, missing/unexpected streams, explicit
+  resolution/codec/bitrate mismatches, source-measured remux mismatches, and
+  media without playable streams raise `OutputValidationError` (or its more
+  specific `MediaNotFoundError` / `InvalidMediaFormatError` subclasses).
+  Corrupt-media FFprobe failures raise `InvalidMediaFormatError`, which also
+  subclasses `FFmpegExecutionError` and preserves `command`, `returncode`,
+  and `stderr` context; other process failures raise `FFmpegExecutionError`.
+  Permission failures raise `PermissionDeniedError`, missing executables raise
+  `FFmpegNotFoundError`, FFprobe timeouts raise `FFmpegExecutionError`, and
+  disk-space diagnostics raise `DiskSpaceError`. Validation never modifies or
+  deletes media files.
 - FFprobe stdout and stderr are drained concurrently and retained in bounded
   memory. Diagnostics keep a head/tail slice with an explicit truncation
   marker when they exceed 64 KiB, and stdout JSON larger than 8 MiB raises
@@ -495,11 +531,12 @@ parsers, and formatting helpers without writing output or depending on Rich.
   non-symlink output inside that workspace. Before publication, FFprobe must
   confirm the actual target container and expected stream layout:
   merged outputs require both video and audio, and remuxed outputs must
-  preserve the source's playable video and audio stream counts. Merged outputs
-  are additionally checked against the selected video resolution and stream
-  codecs, and remuxed outputs are checked against the source's duration,
-  resolution, and codecs when reported. Publication uses an exclusive
-  placeholder and atomic `os.replace`; when the private workspace and the
+  preserve the source's measured video and audio stream counts. Merged outputs
+  are additionally compared diagnostically against the selected extractor
+  video resolution and codec metadata; remuxed outputs are checked exactly
+  against the source's measured duration, resolution, and codecs when
+  reported. Publication uses an exclusive placeholder and atomic
+  `os.replace`; when the private workspace and the
   destination are on different filesystems, a fully written exclusive staging
   file in the destination directory is identity-checked and atomically
   replace-published. On POSIX, the placeholder is created with mode `0666`
@@ -662,11 +699,12 @@ available through the library and the CLI.
 - **Output validation (library and CLI implemented; integrated into download
   and processing workflows):** FFprobe inspection and verification of file
   existence, nonzero size, readable container, expected container, actual
-  video/audio streams, duration tolerance, exact resolution, codecs, and
-  optional bitrate range before success is reported. Download and processing
-  workflows pass the technical expectations available from source metadata and
-  selected formats, and validation also covers single-file no-op processing
-  results.
+  video/audio streams, duration tolerance, explicit/measured resolution and
+  codecs, and optional bitrate range before success is reported. Extractor
+  metadata resolution and codec differences are recorded diagnostically and
+  do not fail default publication. Download and processing workflows pass
+  extractor expectations as diagnostics and source-measured checks remain
+  exact; validation also covers single-file no-op processing results.
 - **Rich terminal progress UX (library and CLI implemented):** an
   interactive, transient live display on standard error shows extraction
   stages, per-format download progress (downloaded/total size, percentage,
@@ -1126,7 +1164,7 @@ Options:
 - `--strict-stream-durations` — fail when video and audio durations differ
   beyond `--stream-duration-tolerance`, or cannot be verified because
   per-stream durations are unavailable (for example Matroska/WebM), instead
-  of recording the difference as a diagnostic. Default-filled merged
+  of recording the difference as a diagnostic. By default, merged
   outputs still publish with a diagnostic; the strict flag applies to
   validation-only, merged, and remuxed outputs. The `process merge` and
   `process remux` commands accept `--stream-duration-tolerance` and

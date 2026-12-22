@@ -203,7 +203,11 @@ def merge_call(
     monkeypatch.setattr(
         ffmpeg_module,
         "validate_media",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: SimpleNamespace(
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+        ),
     )
     monkeypatch.setattr(
         ffmpeg_module,

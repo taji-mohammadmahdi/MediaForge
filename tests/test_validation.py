@@ -199,7 +199,9 @@ class FakeDownloaderProbe:
             self.on_validate(resolved, kwargs)
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(duration_check=None, stream_check=None)
+        return SimpleNamespace(
+            duration_check=None, stream_check=None, container_timeline_check=None
+        )
 
 
 @pytest.fixture
@@ -373,6 +375,7 @@ class FakeWorkflow:
             size_bytes=len(self.content),
             duration_check=None,
             stream_check=None,
+            container_timeline_check=None,
         )
         monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", self._find)
         monkeypatch.setattr(ffmpeg_module.subprocess, "run", self._run)
@@ -1385,12 +1388,41 @@ class TestDownloaderValidationIntegration:
                 "expect_audio": expect_audio,
                 "ffprobe_executable": FAKE_FFPROBE,
                 "duration_drift_limit": 30.0,
+                "strict_duration_drift": False,
                 "stream_duration_tolerance": 1.0,
                 "strict_stream_durations": False,
             }
             expected_kwargs.update(technical)
             assert call["kwargs"] == expected_kwargs
             assert output_path.is_file()
+
+    def test_downloader_forwards_strict_duration_and_stream_options(
+        self,
+        downloader_probe: FakeDownloaderProbe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "18")
+
+        result = download_media(
+            extraction,
+            selection,
+            output_dir=tmp_path / "downloads",
+            duration_drift_limit=12.5,
+            strict_duration_drift=True,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
+        )
+
+        assert result.completed is True
+        assert len(downloader_probe.calls) == 1
+        kwargs = downloader_probe.calls[0]["kwargs"]
+        assert kwargs["duration_drift_limit"] == 12.5
+        assert kwargs["strict_duration_drift"] is True
+        assert kwargs["stream_duration_tolerance"] == 2.5
+        assert kwargs["strict_stream_durations"] is True
 
     def test_downloader_uses_unconstrained_expectations_for_unknown_codecs(
         self,
@@ -1434,6 +1466,7 @@ class TestDownloaderValidationIntegration:
                 "expect_audio": None,
                 "ffprobe_executable": FAKE_FFPROBE,
                 "duration_drift_limit": 30.0,
+                "strict_duration_drift": False,
                 "stream_duration_tolerance": 1.0,
                 "strict_stream_durations": False,
                 "duration_reference": WEBPAGE_REFERENCE,
@@ -1445,6 +1478,7 @@ class TestDownloaderValidationIntegration:
                 "expect_audio": True,
                 "ffprobe_executable": FAKE_FFPROBE,
                 "duration_drift_limit": 30.0,
+                "strict_duration_drift": False,
                 "stream_duration_tolerance": 1.0,
                 "strict_stream_durations": False,
                 "duration_reference": WEBPAGE_REFERENCE,
@@ -1703,6 +1737,9 @@ class TestFFmpegValidationIntegration:
             video_streams=(),
             audio_streams=(object(),),
             size_bytes=len(workflow.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
         )
 
         processed = remux_media(
@@ -1862,6 +1899,7 @@ class TestFFmpegValidationIntegration:
             "ffprobe_executable": custom_probe,
             "timeout": 4.5,
             "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
             "stream_duration_tolerance": 1.0,
             "strict_stream_durations": False,
         }
@@ -1952,6 +1990,7 @@ class TestFFmpegValidationIntegration:
             "ffprobe_executable": None,
             "timeout": None,
             "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
             "stream_duration_tolerance": 1.0,
             "strict_stream_durations": False,
         }

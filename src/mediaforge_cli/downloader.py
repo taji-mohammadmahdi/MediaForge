@@ -83,6 +83,7 @@ from mediaforge_cli.extraction import (
 )
 from mediaforge_cli.duration import (
     DEFAULT_METADATA_DRIFT_LIMIT,
+    ContainerTimelineCheck,
     DurationCheck,
     DurationExactness,
     DurationReference,
@@ -280,15 +281,19 @@ class DownloadResult:
         files: Verified downloaded files in selection order (video, then audio).
         completed: Whether the download operation completed successfully.
         duration_checks: Duration comparisons performed for the downloaded
-            files, in selection order. A check whose outcome is
-            :attr:`DurationOutcome.ACCEPTED_METADATA_DRIFT` records that the
-            media was published even though its duration differs from an
-            approximate reference such as the website's duration.
+            files, in selection order. Under the default policy an
+            approximate reference difference is accepted and reported as
+            metadata drift; exact references and strict duration mode can
+            still record a mismatch.
         stream_checks: Video/audio duration diagnostics recorded for the
             downloaded files, in selection order. A check whose outcome is
             :attr:`StreamDurationOutcome.DIFFERENT` records that the file's
             streams differ in duration; it is informational unless strict
             stream-duration validation was requested.
+        container_timeline_checks: Container-duration versus stream-timeline
+            diagnostics recorded for the downloaded files, in selection
+            order. Discrepancies are diagnostic by default and do not
+            prevent publication.
     """
 
     metadata: MediaMetadata
@@ -298,6 +303,7 @@ class DownloadResult:
     completed: bool = True
     duration_checks: tuple[DurationCheck, ...] = ()
     stream_checks: tuple[StreamDurationCheck, ...] = ()
+    container_timeline_checks: tuple[ContainerTimelineCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -332,6 +338,14 @@ class DownloadResult:
             if not isinstance(check, StreamDurationCheck):
                 raise DownloadError(
                     "Download result stream_checks must contain StreamDurationCheck instances"
+                )
+        if not isinstance(self.container_timeline_checks, tuple):
+            raise DownloadError("Download result container_timeline_checks must be a tuple")
+        for check in self.container_timeline_checks:
+            if not isinstance(check, ContainerTimelineCheck):
+                raise DownloadError(
+                    "Download result container_timeline_checks must contain "
+                    "ContainerTimelineCheck instances"
                 )
 
     @property
@@ -1311,6 +1325,7 @@ def download_media(
     process_timeout: float | None = None,
     proxy: str | None = None,
     duration_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
+    strict_duration_drift: bool = False,
     stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
     strict_stream_durations: bool = False,
 ) -> DownloadResult:
@@ -1384,12 +1399,17 @@ def download_media(
             An explicit proxy is trusted infrastructure; target hostnames are
             still pre-validated, but proxy-side DNS/connection is outside
             socket pinning.
-        duration_drift_limit: Non-negative absolute surplus limit in seconds
-            for approximate duration references such as webpage metadata.
-            Defaults to
+        duration_drift_limit: Non-negative absolute difference limit in
+            seconds for approximate duration references such as webpage
+            metadata. Defaults to
             :data:`~mediaforge_cli.duration.DEFAULT_METADATA_DRIFT_LIMIT`;
-            larger surpluses are recorded as suspicious drift with a warning
-            instead of ordinary drift.
+            absolute differences above it are recorded as suspicious drift
+            with a warning instead of ordinary drift. It affects diagnostic
+            severity only under default settings.
+        strict_duration_drift: When ``True``, approximate duration
+            differences beyond the configured tolerance raise symmetrically
+            for shorter and longer media. Defaults to ``False`` because
+            duration differences alone are not proof of corruption.
         stream_duration_tolerance: Non-negative tolerance in seconds for the
             video/audio duration diagnostic. Defaults to one second.
         strict_stream_durations: When ``True``, an audio/video duration
@@ -1399,9 +1419,9 @@ def download_media(
 
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
-        When duration validation ran, accepted metadata drift and stream
-        duration diagnostics are recorded in ``duration_checks`` and
-        ``stream_checks``.
+        Accepted metadata drift, stream-duration diagnostics, and
+        container-timeline diagnostics are recorded in ``duration_checks``,
+        ``stream_checks``, and ``container_timeline_checks``.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1455,6 +1475,8 @@ def download_media(
         duration_drift_limit,
         "duration_drift_limit",
     )
+    if not isinstance(strict_duration_drift, bool):
+        raise TypeError("strict_duration_drift must be a boolean")
     validated_stream_tolerance = _validate_duration_tolerance(
         stream_duration_tolerance,
         "stream_duration_tolerance",
@@ -1477,6 +1499,7 @@ def download_media(
         downloaded: list[DownloadedFile] = []
         duration_checks: list[DurationCheck] = []
         stream_checks: list[StreamDurationCheck] = []
+        container_timeline_checks: list[ContainerTimelineCheck] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1521,6 +1544,7 @@ def download_media(
                 "expect_audio": _codec_expectation(plan.format.acodec),
                 "ffprobe_executable": ffprobe_path,
                 "duration_drift_limit": validated_drift_limit,
+                "strict_duration_drift": strict_duration_drift,
                 "stream_duration_tolerance": validated_stream_tolerance,
                 "strict_stream_durations": strict_stream_durations,
                 **_format_validation_expectations(extraction.metadata, plan.format),
@@ -1532,6 +1556,8 @@ def download_media(
                 duration_checks.append(validated.duration_check)
             if validated.stream_check is not None:
                 stream_checks.append(validated.stream_check)
+            if validated.container_timeline_check is not None:
+                container_timeline_checks.append(validated.container_timeline_check)
         final_files = _publish_downloads(downloaded, plans, directory, published)
     except BaseException as exc:
         if os.name == "nt":
@@ -1562,4 +1588,5 @@ def download_media(
         completed=True,
         duration_checks=tuple(duration_checks),
         stream_checks=tuple(stream_checks),
+        container_timeline_checks=tuple(container_timeline_checks),
     )

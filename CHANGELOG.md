@@ -17,15 +17,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   17,149-frame timeline. MediaForge compared that container duration against
   the site's integer `video_duration` field using a symmetric one-second rule,
   so a 0.58% metadata difference failed the download at every quality.
-  Duration references now carry provenance (`DurationReference(seconds,
-  source, exactness)`): an approximate site-level reference fails only when
-  the media is *shorter* than the claim beyond the tolerance, and a longer
-  media duration is recorded as `DurationOutcome.ACCEPTED_METADATA_DRIFT` and
-  reported by the CLI as a note instead of being silently dropped. Exact
-  references keep symmetric validation, so a five-second surplus still fails.
-  A surplus above the configurable absolute `duration_drift_limit` (30 seconds
-  by default) is recorded as `DurationOutcome.SUSPICIOUS_METADATA_DRIFT` and
-  reported as a warning, not treated as ordinary drift.
+  MediaForge now follows a download-first policy: an approximate duration
+  reference never fails a usable download by default in either direction.
+  Differences within tolerance are matches, larger differences are accepted
+  and recorded as `DurationOutcome.ACCEPTED_METADATA_DRIFT`, and an absolute
+  difference above the configurable `duration_drift_limit` (30 seconds by
+  default) is accepted with a prominent
+  `DurationOutcome.SUSPICIOUS_METADATA_DRIFT` warning. Both shorter and
+  longer media are classified by absolute magnitude. `strict_duration_drift`
+  (CLI `--strict-duration-drift`) opts into symmetric failure for approximate
+  differences beyond tolerance. Exact references keep their documented
+  symmetric semantics independently of that flag.
 - **Duration provenance is no longer inferred from the field name.**
   yt-dlp does not define a standard per-format duration and the extractors
   that populate it commonly copy webpage or API metadata, so
@@ -36,49 +38,64 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provenance are approximate. Explicit `duration_reference` remains the
   authoritative way to state exact provenance, and bare `expected_duration`
   keeps its existing exact `caller` contract.
-- **A valid file whose duration FFprobe cannot report is no longer reported as
-  a numerical mismatch.** It raises `MediaCompletenessError`, which says that
-  duration-based completeness could not be verified and remains distinct from
+- **Unknown duration is accepted as an unverifiable diagnostic by default.**
+  A valid, readable file whose duration FFprobe cannot report no longer fails
+  by default; `strict_duration_drift=True` may reject it with
+  `MediaCompletenessError`, which remains distinct from
   `InvalidMediaFormatError`.
 - **Audio/video duration disagreement no longer rejects legitimate media.**
   The primary video duration is compared with the longest audio track (so a
-  short leading commentary track does not stand in for the main audio) and is
-  recorded as a structured `StreamDurationCheck` diagnostic. A legitimate
-  audio tail, a commentary-first multi-track file, and an intentionally merged
-  output no longer fail by default; `strict_stream_durations=True` restores
-  hard failure for validation-only and remuxed outputs. Merge outputs always
-  record the difference and never reject it. The container duration must
-  still match the span implied by the stream timestamps whenever FFprobe
-  reports them. `MediaStream` captures `start_time` and `frame_rate`, so
-  legitimate container offsets are reconciled and a stale container header is
-  still rejected.
+  short leading commentary track does not stand in for the main audio), all
+  reported audio track durations are recorded, and the result is a structured
+  `StreamDurationCheck` diagnostic. A legitimate audio tail, a
+  commentary-first multi-track file, and an intentionally merged output no
+  longer fail by default; `strict_stream_durations=True` restores failure for
+  validation-only, merged, and remuxed outputs. `ProcessedMedia` exposes
+  stream and timeline diagnostics for inspectable processing results.
+- **Container/stream timeline discrepancies are diagnostic by default.**
+  `ContainerTimelineCheck` records container duration, playable stream
+  timeline span, signed difference, tolerance, and outcome in
+  `ValidatedMedia.container_timeline_check` and
+  `DownloadResult.container_timeline_checks`. A duration-representation
+  discrepancy no longer fails usable media without independent evidence.
+  `MediaStream` captures `start_time` and `frame_rate`, so legitimate
+  container offsets are reconciled rather than treated as errors.
 
 ### Added
 
 - `mediaforge_cli.duration` with `DurationReference`, `DurationCheck`,
   `DurationSource`, `DurationExactness`, `DurationOutcome`,
-  `StreamDurationCheck`, `StreamDurationOutcome`, `DEFAULT_METADATA_DRIFT_LIMIT`,
-  and `compare_durations`.
+  `ContainerTimelineCheck`, `ContainerTimelineOutcome`,
+  `StreamDurationCheck`, `StreamDurationOutcome`,
+  `DEFAULT_METADATA_DRIFT_LIMIT`, and `compare_durations`.
 - `MediaCompletenessError`, `validate_media(duration_reference=…,
-  duration_drift_limit=…, stream_duration_tolerance=…,
-  strict_stream_durations=…)`, `ValidatedMedia.duration_check`,
-  `ValidatedMedia.stream_check`, `DownloadResult.duration_checks`,
-  `DownloadResult.stream_checks`, `ProcessedMedia.duration_check`, and
-  `MediaFormat.duration`.
-- `download_media`, `process_download`, `merge_video_audio`, and `remux_media`
-  accept `stream_duration_tolerance` and `strict_stream_durations`;
-  `download_media` and `process_download` accept `duration_drift_limit`. The
-  CLI exposes `download --duration-drift-limit`,
-  `--stream-duration-tolerance`, `--strict-stream-durations`, and the same
-  stream options on `process merge` and `process remux`.
+  duration_drift_limit=…, strict_duration_drift=…,
+  stream_duration_tolerance=…, strict_stream_durations=…)`,
+  `ValidatedMedia.duration_check`, `ValidatedMedia.stream_check`,
+  `ValidatedMedia.container_timeline_check`, `DownloadResult.duration_checks`,
+  `DownloadResult.stream_checks`,
+  `DownloadResult.container_timeline_checks`, `ProcessedMedia.duration_check`,
+  `ProcessedMedia.stream_check`,
+  `ProcessedMedia.container_timeline_check`, `StreamDurationCheck.audio_durations`,
+  and `MediaFormat.duration`.
+- `download_media` and `process_download` accept `duration_drift_limit` and
+  `strict_duration_drift`; `download_media`, `process_download`,
+  `merge_video_audio`, and `remux_media` accept `stream_duration_tolerance`
+  and `strict_stream_durations`. The CLI exposes
+  `download --duration-drift-limit`, `--strict-duration-drift`,
+  `--stream-duration-tolerance`, `--strict-stream-durations`, and the stream
+  options on `process merge` and `process remux`.
 
 ### Testing
 
-- Added disclosure coverage for suspicious metadata drift (including the
-  10-vs-13, 10-vs-20, 10-vs-60, and 569-vs-572.3 cases), configurable drift
-  limits, format-duration provenance, `expected_metadata` provenance, longest
-  audio-track selection, audio-tail acceptance, unequal-length merge inputs,
-  stream-duration diagnostics, CLI drift warnings, and CLI stream notes.
+- Added disclosure coverage for default non-fatal shortfalls and surpluses,
+  strict duration-drift behavior in both directions, extreme shortfall
+  warnings, configurable drift limits, format-duration provenance,
+  `expected_metadata` provenance, unknown-duration acceptance and strict
+  rejection, container timeline diagnostics, longest and all audio-track
+  durations, audio-tail acceptance, unequal-length merge inputs and opt-in
+  strict merge rejection, stream-duration diagnostics, CLI drift warnings,
+  CLI shortfall/unknown/timeline notes, and CLI option help.
 - Hardened `test_hls_fixup_timeout_terminates_ffmpeg_and_cleans_up`: it
   captures the real spawned process id through `Popen` instead of relying on
   the child to write a pid file within the timeout window, verifies the process

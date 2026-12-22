@@ -186,7 +186,9 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         downloader_module,
         "validate_media",
-        lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+        lambda *args, **kwargs: SimpleNamespace(
+            duration_check=None, stream_check=None, container_timeline_check=None
+        ),
     )
     monkeypatch.setattr(
         downloader_module,
@@ -1666,7 +1668,9 @@ def install_concurrent_ytdlp(
     monkeypatch.setattr(
         downloader_module,
         "validate_media",
-        lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+        lambda *args, **kwargs: SimpleNamespace(
+            duration_check=None, stream_check=None, container_timeline_check=None
+        ),
     )
     return FakeYoutubeDL
 
@@ -1762,7 +1766,7 @@ downloader_module.YoutubeDL = FakeYoutubeDL
 downloader_module.find_ffprobe = (
     lambda executable=None: Path("/fake/tools/ffprobe")
 )
-downloader_module.validate_media = lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None)
+downloader_module.validate_media = lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None, container_timeline_check=None)
 
 fmt = MediaFormat(
     format_id="18",

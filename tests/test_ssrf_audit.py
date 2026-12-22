@@ -246,7 +246,9 @@ def _install_ffprobe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         downloader_module,
         "validate_media",
-        lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+        lambda *args, **kwargs: SimpleNamespace(
+            duration_check=None, stream_check=None, container_timeline_check=None
+        ),
     )
     monkeypatch.setattr(
         downloader_module,
@@ -1040,6 +1042,7 @@ class TestCliProxyForwarding:
                 needs_merge=False,
                 duration_checks=(),
                 stream_checks=(),
+                container_timeline_checks=(),
             )
 
         monkeypatch.setattr(download_command, "extract_media", fake_extract)

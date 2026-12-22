@@ -29,6 +29,8 @@ from mediaforge_cli import _network
 from mediaforge_cli.cli import download as download_command
 from mediaforge_cli.downloader import download_media
 from mediaforge_cli.duration import (
+    ContainerTimelineCheck,
+    ContainerTimelineOutcome,
     DurationCheck,
     DurationExactness,
     DurationOutcome,
@@ -317,6 +319,11 @@ class TestIncidentRegression:
         assert check.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
         assert check.drifted is True
         assert check.difference is not None and check.difference > 1.0
+        assert len(result.container_timeline_checks) == 1
+        timeline = result.container_timeline_checks[0]
+        assert timeline.container_duration > 0
+        assert timeline.timeline_span > 0
+        assert timeline.tolerance > 0
 
         output = result.primary_path
         info = inspect_media(output)
@@ -326,7 +333,7 @@ class TestIncidentRegression:
         assert output.read_bytes() == reference.primary_path.read_bytes()
         assert {entry.name for entry in output_dir.iterdir()} == {output.name}
 
-    def test_site_duration_longer_than_media_is_rejected(
+    def test_site_duration_longer_than_media_is_accepted_with_drift(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -337,18 +344,24 @@ class TestIncidentRegression:
             extraction, selection = _extraction_with_claimed_duration(
                 monkeypatch, port, _MANIFEST_SECONDS + 5.0
             )
-            with pytest.raises(MediaForgeError) as excinfo:
-                download_media(
-                    extraction,
-                    selection,
-                    output_dir=output_dir,
-                    socket_timeout=2.0,
-                )
+            result = download_media(
+                extraction,
+                selection,
+                output_dir=output_dir,
+                socket_timeout=2.0,
+            )
 
-        message = str(excinfo.value)
-        assert "duration mismatch" in message
-        assert "shorter than the reference" in message
-        _assert_no_artifacts(output_dir)
+        assert result.completed is True
+        assert len(result.duration_checks) == 1
+        check = result.duration_checks[0]
+        assert check.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        assert check.difference == pytest.approx(-5.0, abs=0.2)
+        output = result.primary_path
+        assert output.is_file()
+        assert {entry.name for entry in output_dir.iterdir()} == {output.name}
+        info = inspect_media(output)
+        assert info.has_video is True
+        assert info.has_audio is True
 
 
 @requires_real_ffmpeg
@@ -362,7 +375,7 @@ class TestTruncationStillRejected:
         output_dir = tmp_path / "downloads"
         with _serving(hls_files, unavailable=frozenset({f"seg{_SEGMENT_COUNT - 1}.m4s"})) as port:
             extraction, selection = _extraction_with_claimed_duration(monkeypatch, port, None)
-            with pytest.raises(MediaForgeError):
+            with pytest.raises(MediaForgeError) as excinfo:
                 download_media(
                     extraction,
                     selection,
@@ -370,6 +383,9 @@ class TestTruncationStillRejected:
                     socket_timeout=2.0,
                 )
 
+        message = str(excinfo.value)
+        assert "Giving up after 10 retries" in message
+        assert "404" in message
         _assert_no_artifacts(output_dir)
 
     def test_missing_middle_segment_is_rejected(
@@ -381,7 +397,7 @@ class TestTruncationStillRejected:
         output_dir = tmp_path / "downloads"
         with _serving(hls_files, unavailable=frozenset({"seg1.m4s"})) as port:
             extraction, selection = _extraction_with_claimed_duration(monkeypatch, port, None)
-            with pytest.raises(MediaForgeError):
+            with pytest.raises(MediaForgeError) as excinfo:
                 download_media(
                     extraction,
                     selection,
@@ -389,35 +405,77 @@ class TestTruncationStillRejected:
                     socket_timeout=2.0,
                 )
 
+        message = str(excinfo.value)
+        assert "Giving up after 10 retries" in message
+        assert "404" in message
         _assert_no_artifacts(output_dir)
 
-    def test_short_media_against_approximate_reference_is_rejected(
+    def test_short_media_against_approximate_reference_is_accepted_by_default(
         self,
-        mock_duration_probe: None,
         tmp_path: Path,
         hls_files: dict[str, bytes],
     ) -> None:
-        # A concatenation that is missing its final segment, described by a
-        # site duration of the full length: shorter media must still fail even
-        # though the reference is approximate.
+        # A shorter file against an approximate webpage reference is accepted
+        # and reported as drift by default; strict mode may reject it.
         init = hls_files["init.mp4"]
         segments = [hls_files[f"seg{index}.m4s"] for index in range(_SEGMENT_COUNT)]
         truncated = tmp_path / "truncated.mp4"
         truncated.write_bytes(init + b"".join(segments[:-1]))
 
+        result = validate_media(
+            truncated,
+            duration_reference=DurationReference(
+                _MANIFEST_SECONDS, DurationSource.WEBPAGE, DurationExactness.APPROXIMATE
+            ),
+        )
+
+        check = result.duration_check
+        assert check is not None
+        assert check.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        assert check.difference == pytest.approx(-2.0, abs=0.2)
         with pytest.raises(MediaForgeError, match="shorter than the reference"):
             validate_media(
                 truncated,
                 duration_reference=DurationReference(
                     _MANIFEST_SECONDS, DurationSource.WEBPAGE, DurationExactness.APPROXIMATE
                 ),
+                strict_duration_drift=True,
             )
 
 
-@pytest.fixture
-def mock_duration_probe() -> None:
-    """Marker fixture kept for symmetry with mocked tests above."""
-    return None
+def _make_unequal_merge_inputs(root: Path) -> tuple[Path, Path]:
+    video = root / "video.mp4"
+    audio = root / "audio.m4a"
+    _run_ffmpeg(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=10:duration=4",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            str(video),
+        ]
+    )
+    _run_ffmpeg(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=6",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            str(audio),
+        ]
+    )
+    return video, audio
 
 
 @requires_real_ffmpeg
@@ -558,51 +616,38 @@ class TestRealMediaConsistency:
         assert result.stream_check.audio_stream_count == 2
         assert result.stream_check.audio_duration == pytest.approx(10.0, abs=0.1)
 
-    def test_unequal_length_merge_inputs_publish(self, tmp_path: Path) -> None:
-        video = tmp_path / "video.mp4"
-        audio = tmp_path / "audio.m4a"
-        _run_ffmpeg(
-            [
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=64x48:rate=10:duration=4",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-pix_fmt",
-                "yuv420p",
-                "-an",
-                str(video),
-            ]
-        )
-        _run_ffmpeg(
-            [
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=44100:duration=6",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "64k",
-                str(audio),
-            ]
-        )
+    def test_unequal_length_merge_inputs_publish_by_default(self, tmp_path: Path) -> None:
+        video, audio = _make_unequal_merge_inputs(tmp_path)
+        output_dir = tmp_path / "output"
 
-        processed = merge_video_audio(
-            video,
-            audio,
-            output_dir=tmp_path / "output",
-            strict_stream_durations=True,
-        )
+        processed = merge_video_audio(video, audio, output_dir=output_dir)
 
         assert processed.operation == "merge"
         assert processed.path.is_file()
+        assert processed.stream_check is not None
+        assert processed.stream_check.outcome is StreamDurationOutcome.DIFFERENT
+        assert processed.container_timeline_check is not None
+        assert processed.stream_check.audio_duration == pytest.approx(6.0, abs=0.1)
         info = inspect_media(processed.path)
         assert info.has_video is True
         assert info.has_audio is True
+        assert {entry.name for entry in output_dir.iterdir()} == {processed.path.name}
+
+    def test_unequal_length_merge_inputs_rejected_only_in_strict_mode(self, tmp_path: Path) -> None:
+        video, audio = _make_unequal_merge_inputs(tmp_path)
+        output_dir = tmp_path / "output"
+
+        with pytest.raises(MediaForgeError, match="audio and video durations disagree"):
+            merge_video_audio(
+                video,
+                audio,
+                output_dir=output_dir,
+                strict_stream_durations=True,
+            )
+
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+        assert video.is_file()
+        assert audio.is_file()
 
     def test_valid_container_offset_is_accepted(self, tmp_path: Path) -> None:
         media = tmp_path / "offset.mp4"
@@ -636,7 +681,7 @@ class TestRealMediaConsistency:
         assert info.duration is not None
         validate_media(media)
 
-    def test_raw_video_without_duration_reports_unverifiable_completeness(
+    def test_raw_video_without_duration_is_accepted_as_unverifiable_by_default(
         self, tmp_path: Path
     ) -> None:
         raw = tmp_path / "video.h264"
@@ -661,12 +706,25 @@ class TestRealMediaConsistency:
         info = inspect_media(raw)
         assert info.duration is None
 
+        result = validate_media(
+            raw,
+            duration_reference=DurationReference(
+                4.0, DurationSource.WEBPAGE, DurationExactness.APPROXIMATE
+            ),
+        )
+
+        check = result.duration_check
+        assert check is not None
+        assert check.outcome is DurationOutcome.UNVERIFIABLE
+        assert check.accepted is True
+        assert result.container_timeline_check is None
         with pytest.raises(MediaCompletenessError) as excinfo:
             validate_media(
                 raw,
                 duration_reference=DurationReference(
                     4.0, DurationSource.WEBPAGE, DurationExactness.APPROXIMATE
                 ),
+                strict_duration_drift=True,
             )
 
         message = str(excinfo.value)
@@ -723,6 +781,7 @@ class TestCliDurationNote:
         check: DurationCheck | None = None,
         *,
         stream_checks: tuple[StreamDurationCheck, ...] = (),
+        container_timeline_checks: tuple[ContainerTimelineCheck, ...] = (),
     ) -> Any:
         return SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
@@ -730,6 +789,7 @@ class TestCliDurationNote:
             needs_merge=False,
             duration_checks=(check,) if check is not None else (),
             stream_checks=stream_checks,
+            container_timeline_checks=container_timeline_checks,
         )
 
     def _render(self, download: Any) -> str:
@@ -834,3 +894,81 @@ class TestCliDurationNote:
 
         assert "longest audio track" in output
         assert "Error:" not in output
+
+    def test_shortfall_drift_prints_informational_note(self) -> None:
+        check = DurationCheck(
+            expected=10.0,
+            actual=5.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=-5.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.ACCEPTED_METADATA_DRIFT,
+        )
+
+        output = self._render(self._download_with_check(check))
+
+        assert "Note:" in output
+        assert "shorter than" in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_extreme_shortfall_prints_warning_without_failing(self) -> None:
+        check = DurationCheck(
+            expected=60.0,
+            actual=10.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=-50.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.SUSPICIOUS_METADATA_DRIFT,
+            drift_limit=30.0,
+        )
+
+        output = self._render(self._download_with_check(check))
+
+        assert "Warning:" in output
+        assert "shorter than" in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_unknown_duration_prints_unverifiable_note(self) -> None:
+        check = DurationCheck(
+            expected=569.0,
+            actual=None,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=None,
+            tolerance=1.0,
+            outcome=DurationOutcome.UNVERIFIABLE,
+            drift_limit=30.0,
+        )
+
+        output = self._render(self._download_with_check(check))
+
+        assert "Note:" in output
+        assert "could not be determined" in output
+        assert "could not be verified" in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_container_timeline_difference_prints_informational_note(self) -> None:
+        check = ContainerTimelineCheck(
+            container_duration=10.0,
+            timeline_span=6.0,
+            difference=4.0,
+            tolerance=0.5,
+            outcome=ContainerTimelineOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(container_timeline_checks=(check,)))
+
+        assert "Note:" in output
+        assert "container duration" in output
+        assert "stream timeline span" in output
+        assert "media was kept" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()

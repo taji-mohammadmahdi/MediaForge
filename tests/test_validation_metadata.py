@@ -483,7 +483,7 @@ class TestDurationValidation:
 
         validate_media(path, expected_duration=12.0)
 
-    def test_missing_actual_duration_fails_when_expected(
+    def test_missing_actual_duration_is_unverifiable_by_default(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "movie.mp4")
@@ -497,8 +497,13 @@ class TestDurationValidation:
             )
         )
 
+        result = validate_media(path, expected_duration=10.0)
+
+        assert result.duration_check is not None
+        assert result.duration_check.outcome.value == "unverifiable"
+        assert result.duration_check.accepted is True
         with pytest.raises(OutputValidationError, match="duration could not be determined"):
-            validate_media(path, expected_duration=10.0)
+            validate_media(path, expected_duration=10.0, strict_duration_drift=True)
 
     @pytest.mark.parametrize("value", [True, "12.5", object()])
     def test_rejects_non_numeric_expected_duration(
@@ -1147,13 +1152,22 @@ class TestExpectedMetadataValidation:
         assert drifted.duration_check.exactness.value == "approximate"
         assert drifted.duration_check.outcome.value == "accepted_metadata_drift"
 
-        # A page claim longer than the media is still a shortfall mismatch.
+        # A page claim longer than the media is accepted drift by default;
+        # strict duration mode may reject it.
         longer_claim = ExtractionMediaMetadata(
             source_url="https://example.com/watch?v=abc123",
             duration=16.0,
         )
+        shorter = validate_media(path, expected_metadata=longer_claim)
+        assert shorter.duration_check is not None
+        assert shorter.duration_check.outcome.value == "accepted_metadata_drift"
+        assert shorter.duration_check.difference == pytest.approx(-3.5)
         with pytest.raises(OutputValidationError, match="shorter than the reference"):
-            validate_media(path, expected_metadata=longer_claim)
+            validate_media(
+                path,
+                expected_metadata=longer_claim,
+                strict_duration_drift=True,
+            )
 
         # Validation metadata is measured technical metadata and remains exact.
         with pytest.raises(OutputValidationError, match="duration mismatch"):

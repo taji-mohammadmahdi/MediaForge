@@ -370,6 +370,10 @@ class TestParserRegistration:
             "--ffmpeg",
             "--ffprobe",
             "--process-timeout",
+            "--duration-drift-limit",
+            "--stream-duration-tolerance",
+            "--strict-stream-durations",
+            "--strict-duration-drift",
         ):
             assert option in output
 
@@ -394,6 +398,8 @@ class TestParserRegistration:
             "--ffmpeg",
             "--ffprobe",
             "--timeout",
+            "--stream-duration-tolerance",
+            "--strict-stream-durations",
         ):
             assert option in output
 
@@ -972,6 +978,7 @@ class TestDownloadCommand:
             "ffmpeg_executable": None,
             "process_timeout": None,
             "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
             "stream_duration_tolerance": 1.0,
             "strict_stream_durations": False,
         }
@@ -988,6 +995,7 @@ class TestDownloadCommand:
             "timeout": None,
             "ffprobe_executable": None,
             "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
             "stream_duration_tolerance": 1.0,
             "strict_stream_durations": False,
         }
@@ -1129,6 +1137,7 @@ class TestDownloadCommand:
                     "--stream-duration-tolerance",
                     "2.5",
                     "--strict-stream-durations",
+                    "--strict-duration-drift",
                 ]
             )
             == 0
@@ -1144,6 +1153,7 @@ class TestDownloadCommand:
             "ffmpeg_executable": VALID_FFMPEG,
             "process_timeout": 9.0,
             "duration_drift_limit": 45.0,
+            "strict_duration_drift": True,
             "stream_duration_tolerance": 2.5,
             "strict_stream_durations": True,
         }
@@ -1156,6 +1166,7 @@ class TestDownloadCommand:
             "timeout": 9.0,
             "ffprobe_executable": VALID_FFPROBE,
             "duration_drift_limit": 45.0,
+            "strict_duration_drift": True,
             "stream_duration_tolerance": 2.5,
             "strict_stream_durations": True,
         }

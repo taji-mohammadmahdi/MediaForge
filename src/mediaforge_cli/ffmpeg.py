@@ -54,10 +54,12 @@ from mediaforge_cli._subprocess import (
 from mediaforge_cli.downloader import DownloadResult
 from mediaforge_cli.duration import (
     DEFAULT_METADATA_DRIFT_LIMIT,
+    ContainerTimelineCheck,
     DurationCheck,
     DurationExactness,
     DurationReference,
     DurationSource,
+    StreamDurationCheck,
 )
 from mediaforge_cli.errors import (
     DiskSpaceError,
@@ -82,6 +84,7 @@ from mediaforge_cli.progress import (
 )
 from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
+    ValidatedMedia,
     _validate_duration_tolerance,
     inspect_media,
     validate_media,
@@ -134,8 +137,14 @@ class ProcessedMedia:
         operation: ``"merge"`` for combined separate streams, ``"remux"`` for
             container conversion, or ``"none"`` when no processing was needed.
         source_paths: Absolute input paths used to produce the result.
-        duration_check: Duration comparison recorded for a validated no-op
+        duration_check: Duration comparison recorded for a validated
             result, or ``None`` when no duration reference was applied.
+        stream_check: Video/audio duration diagnostic recorded for the
+            validated output, or ``None`` when both durations were not
+            reported.
+        container_timeline_check: Container-duration versus stream-timeline
+            diagnostic recorded for the validated output, or ``None`` when
+            timing metadata was unavailable.
     """
 
     path: Path
@@ -144,6 +153,8 @@ class ProcessedMedia:
     operation: ProcessingOperation
     source_paths: tuple[Path, ...]
     duration_check: DurationCheck | None = None
+    stream_check: StreamDurationCheck | None = None
+    container_timeline_check: ContainerTimelineCheck | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, Path) or not self.path.is_absolute():
@@ -168,6 +179,14 @@ class ProcessedMedia:
                 )
         if self.duration_check is not None and not isinstance(self.duration_check, DurationCheck):
             raise FFmpegError("Processed media duration_check must be a DurationCheck or None")
+        if self.stream_check is not None and not isinstance(self.stream_check, StreamDurationCheck):
+            raise FFmpegError("Processed media stream_check must be a StreamDurationCheck or None")
+        if self.container_timeline_check is not None and not isinstance(
+            self.container_timeline_check, ContainerTimelineCheck
+        ):
+            raise FFmpegError(
+                "Processed media container_timeline_check must be a ContainerTimelineCheck or None"
+            )
 
 
 def find_ffmpeg(
@@ -1054,13 +1073,13 @@ def _validate_temp_output(
     stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
     strict_stream_durations: bool = False,
     selection: FormatSelection | None = None,
-) -> None:
+) -> ValidatedMedia:
     if operation == "merge":
         # Merge intentionally combines separate video-only and audio-only inputs,
-        # which can legitimately have different durations. A video/audio
-        # duration difference is recorded as a diagnostic, never an error for
-        # merged outputs.
-        validate_media(
+        # which can legitimately have different durations. By default a
+        # video/audio duration difference is recorded as a diagnostic;
+        # strict_stream_durations=True explicitly opts into rejecting it.
+        return validate_media(
             temp_path,
             expected_container=container,
             expect_video=True,
@@ -1068,10 +1087,9 @@ def _validate_temp_output(
             ffprobe_executable=ffprobe_executable,
             timeout=timeout,
             stream_duration_tolerance=stream_duration_tolerance,
-            strict_stream_durations=False,
+            strict_stream_durations=strict_stream_durations,
             **_merge_technical_expectations(selection),
         )
-        return
 
     source_inspection = inspect_media(
         source_paths[0],
@@ -1100,6 +1118,7 @@ def _validate_temp_output(
             f"{len(validated.video_streams)} video and "
             f"{len(validated.audio_streams)} audio streams in {temp_path}"
         )
+    return validated
 
 
 def _process_to_output(
@@ -1152,7 +1171,7 @@ def _process_to_output(
             operation=operation,
         )
         size = _verify_temp_output(temp_path, workspace.workspace)
-        _validate_temp_output(
+        validated = _validate_temp_output(
             temp_path=temp_path,
             container=container,
             operation=operation,
@@ -1202,6 +1221,9 @@ def _process_to_output(
         size_bytes=size,
         operation=operation,
         source_paths=source_paths,
+        duration_check=validated.duration_check,
+        stream_check=validated.stream_check,
+        container_timeline_check=validated.container_timeline_check,
     )
 
 
@@ -1255,9 +1277,10 @@ def merge_video_audio(
     artifacts are removed.
 
     Merging intentionally combines separate video-only and audio-only inputs,
-    which can legitimately have different durations. A resulting video/audio
-    duration difference is recorded as a stream-duration diagnostic and never
-    rejects the merged output, even when ``strict_stream_durations`` is true.
+    which can legitimately have different durations. By default a resulting
+    video/audio duration difference is recorded as a stream-duration
+    diagnostic and the merged output is still published;
+    ``strict_stream_durations=True`` explicitly opts into rejecting it.
 
     Args:
         video_path: Path to the video input file.
@@ -1285,9 +1308,10 @@ def merge_video_audio(
             reporting cannot interrupt processing.
         stream_duration_tolerance: Non-negative tolerance in seconds for the
             video/audio duration diagnostic. Defaults to one second.
-        strict_stream_durations: Accepted for API symmetry with remux; merged
-            outputs record a stream-duration difference as a diagnostic and
-            do not reject it.
+        strict_stream_durations: When ``True``, an audio/video duration
+            difference beyond ``stream_duration_tolerance`` rejects the
+            merged output. Defaults to ``False`` so unequal-length inputs
+            still publish with a diagnostic.
 
     Returns:
         A :class:`ProcessedMedia` result describing the merged file.
@@ -1614,6 +1638,7 @@ def process_download(
     ffprobe_executable: str | os.PathLike[str] | None = None,
     progress_callback: ProcessingProgressCallback | None = None,
     duration_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
+    strict_duration_drift: bool = False,
     stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
     strict_stream_durations: bool = False,
 ) -> ProcessedMedia:
@@ -1654,16 +1679,20 @@ def process_download(
             FFmpeg merges or remuxes media. Validation-only ``"none"``
             results do not invoke FFmpeg and therefore emit no processing
             progress. Callback exceptions are ignored.
-        duration_drift_limit: Non-negative absolute surplus limit in seconds
-            for approximate duration references on the validation-only path.
-            Defaults to
+        duration_drift_limit: Non-negative absolute difference limit in
+            seconds for approximate duration references on the
+            validation-only path. Defaults to
             :data:`~mediaforge_cli.duration.DEFAULT_METADATA_DRIFT_LIMIT`.
+        strict_duration_drift: When ``True``, approximate duration
+            differences on the validation-only path raise symmetrically for
+            shorter and longer media. Defaults to ``False``.
         stream_duration_tolerance: Non-negative tolerance in seconds for the
             video/audio duration diagnostic. Defaults to one second.
         strict_stream_durations: When ``True``, an audio/video duration
             difference beyond ``stream_duration_tolerance`` raises for
-            validation-only and remuxed outputs. Merged outputs always record
-            a stream-duration difference as a diagnostic and never reject it.
+            validation-only, merged, and remuxed outputs. Defaults to
+            ``False``; merged outputs otherwise record the difference as a
+            diagnostic and still publish.
 
     Returns:
         A :class:`ProcessedMedia` result describing the validated final output.
@@ -1696,6 +1725,8 @@ def process_download(
         duration_drift_limit,
         "duration_drift_limit",
     )
+    if not isinstance(strict_duration_drift, bool):
+        raise TypeError("strict_duration_drift must be a boolean")
     validated_stream_tolerance, validated_strict_streams = _validate_stream_duration_options(
         stream_duration_tolerance,
         strict_stream_durations,
@@ -1757,6 +1788,7 @@ def process_download(
             ffprobe_executable=ffprobe_executable,
             timeout=validated_timeout,
             duration_drift_limit=validated_drift_limit,
+            strict_duration_drift=strict_duration_drift,
             stream_duration_tolerance=validated_stream_tolerance,
             strict_stream_durations=validated_strict_streams,
             **technical_expectations,
@@ -1768,6 +1800,8 @@ def process_download(
             operation="none",
             source_paths=(source,),
             duration_check=validated.duration_check,
+            stream_check=validated.stream_check,
+            container_timeline_check=validated.container_timeline_check,
         )
 
     processed = remux_media(

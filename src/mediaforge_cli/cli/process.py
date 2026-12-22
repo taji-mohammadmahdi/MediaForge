@@ -75,8 +75,7 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Fail when video and audio durations differ beyond the stream-duration "
-            "tolerance (default: record the difference as a diagnostic; merged "
-            "outputs never reject it)."
+            "tolerance (default: record the difference as a diagnostic)."
         ),
     )
 

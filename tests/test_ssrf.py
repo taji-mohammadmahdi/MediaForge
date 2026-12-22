@@ -691,7 +691,9 @@ class TestDownloadBoundary:
         monkeypatch.setattr(
             downloader_module,
             "validate_media",
-            lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+            lambda *args, **kwargs: SimpleNamespace(
+                duration_check=None, stream_check=None, container_timeline_check=None
+            ),
         )
         extraction = _make_download_extraction(f"http://public.test:{port}/video.mp4")
         selection = select_format(extraction.formats, "best")
@@ -725,7 +727,9 @@ class TestDownloadBoundary:
         monkeypatch.setattr(
             downloader_module,
             "validate_media",
-            lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+            lambda *args, **kwargs: SimpleNamespace(
+                duration_check=None, stream_check=None, container_timeline_check=None
+            ),
         )
         extraction = _make_download_extraction(f"http://public.test:{port}/video.mp4")
         selection = select_format(extraction.formats, "best")
@@ -759,7 +763,9 @@ class TestDownloadBoundary:
         monkeypatch.setattr(
             downloader_module,
             "validate_media",
-            lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+            lambda *args, **kwargs: SimpleNamespace(
+                duration_check=None, stream_check=None, container_timeline_check=None
+            ),
         )
         extraction = _make_download_extraction(f"http://public.test:{port}/video-redirect")
         selection = select_format(extraction.formats, "best")
@@ -803,7 +809,9 @@ class TestDownloadBoundary:
         monkeypatch.setattr(
             downloader_module,
             "validate_media",
-            lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
+            lambda *args, **kwargs: SimpleNamespace(
+                duration_check=None, stream_check=None, container_timeline_check=None
+            ),
         )
         extraction = extract_media(
             f"http://public.test:{port}/manifest.m3u8",

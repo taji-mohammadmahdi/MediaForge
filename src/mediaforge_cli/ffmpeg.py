@@ -28,7 +28,6 @@ from mediaforge_cli._diagnostics import (
     add_cleanup_notes as _add_cleanup_notes_impl,
     clean_diagnostic as _clean_diagnostic,
     cleanup_error_text as _cleanup_error_text_impl,
-    codec_expectation as _codec_expectation,
     coerce_text as _coerce_text,
     strip_ansi,
     validate_timeout as _validate_timeout,
@@ -82,6 +81,7 @@ from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
     CodecCheck,
     ResolutionCheck,
+    StreamPresenceCheck,
     ValidatedMedia,
     _format_metadata_expectations,
     _merge_metadata_expectations,
@@ -152,6 +152,10 @@ class ProcessedMedia:
             names with actual codec names of the processed output. Equivalent
             aliases are normalized; differences or unverifiable extractor
             codec evidence never fail a default processing step.
+        stream_presence_checks: Diagnostic comparisons of extractor-derived
+            stream presence with actual FFprobe stream presence in the
+            processed output. Differences or uncertain extractor codec
+            evidence never fail a default processing step.
     """
 
     path: Path
@@ -164,6 +168,7 @@ class ProcessedMedia:
     container_timeline_check: ContainerTimelineCheck | None = None
     resolution_check: ResolutionCheck | None = None
     codec_checks: tuple[CodecCheck, ...] = ()
+    stream_presence_checks: tuple[StreamPresenceCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, Path) or not self.path.is_absolute():
@@ -205,6 +210,14 @@ class ProcessedMedia:
         for check in self.codec_checks:
             if not isinstance(check, CodecCheck):
                 raise FFmpegError("Processed media codec_checks must contain CodecCheck instances")
+        if not isinstance(self.stream_presence_checks, tuple):
+            raise FFmpegError("Processed media stream_presence_checks must be a tuple")
+        for check in self.stream_presence_checks:
+            if not isinstance(check, StreamPresenceCheck):
+                raise FFmpegError(
+                    "Processed media stream_presence_checks must contain "
+                    "StreamPresenceCheck instances"
+                )
 
 
 def find_ffmpeg(
@@ -1244,6 +1257,7 @@ def _process_to_output(
         container_timeline_check=validated.container_timeline_check,
         resolution_check=getattr(validated, "resolution_check", None),
         codec_checks=getattr(validated, "codec_checks", ()),
+        stream_presence_checks=getattr(validated, "stream_presence_checks", ()),
     )
 
 
@@ -1292,10 +1306,11 @@ def merge_video_audio(
     directory, verified as a non-empty regular file, and validated with
     FFprobe as media in the target container containing both video and audio
     before it is published under a new, collision-free name. Extractor-derived
-    resolution and codec values from the selection are compared diagnostically
-    and never fail a default merge; explicit and source-measured checks remain
-    exact. Pre-existing files are never overwritten, and temporary,
-    unvalidated, or failed output artifacts are removed.
+    stream presence, resolution, and codec values from the selection are
+    compared diagnostically and never fail a default merge; explicit and
+    source-measured checks remain exact. Pre-existing files are never
+    overwritten, and temporary, unvalidated, or failed output artifacts are
+    removed.
 
     Merging intentionally combines separate video-only and audio-only inputs,
     which can legitimately have different durations. By default a resulting
@@ -1611,20 +1626,6 @@ def _source_technical_expectations(
     return expectations
 
 
-def _selection_expectations(
-    selection: FormatSelection,
-) -> tuple[bool | None, bool | None]:
-    if selection.needs_merge:
-        return True, True
-    selected = selection.audio if selection.is_audio_only else selection.video
-    if selected is None:
-        raise FFmpegError("Selection does not identify downloadable audio or video media")
-    return (
-        _codec_expectation(selected.vcodec),
-        _codec_expectation(selected.acodec),
-    )
-
-
 def process_download(
     result: DownloadResult,
     *,
@@ -1651,8 +1652,9 @@ def process_download(
     Every returned file is validated with FFprobe. Merged outputs must be
     valid media in the chosen container with both video and audio. Remuxed
     outputs must preserve the source's video/audio stream layout. Unchanged
-    single-file outputs are validated against the selection's expected
-    streams and extension container before being returned.
+    single-file outputs must be valid media in their extension container with
+    at least one playable stream; selection-derived stream presence,
+    resolution, and codecs are recorded as non-fatal diagnostics.
 
     Original downloaded files are preserved by default, including on failure.
     When ``remove_sources`` is true, source files are removed only after a new
@@ -1696,7 +1698,7 @@ def process_download(
     Returns:
         A :class:`ProcessedMedia` result describing the validated final output,
         including duration, stream/timeline, and extractor-derived
-        resolution/codec diagnostics.
+        stream-presence, resolution, and codec diagnostics.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1706,8 +1708,10 @@ def process_download(
         FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
             times out.
         OutputValidationError: If an output is not valid media or fails its
-            expected container, stream layout, or strict stream-duration
-            agreement.
+            required container, stream layout, or strict stream-duration
+            agreement. Extractor-derived stream-presence, resolution, and codec
+            differences are diagnostics and do not fail a default processing
+            step.
         FFmpegError: If inputs, containers, outputs, or FFmpeg results are
             invalid.
         PermissionDeniedError: If a required file or directory is not
@@ -1767,7 +1771,6 @@ def process_download(
     source = _validate_input_file(result.primary_path, "downloaded media")
     current_container = _source_container(source)
     if target_container is None or target_container == current_container:
-        expect_video, expect_audio = _selection_expectations(result.selection)
         selected = (
             result.selection.audio if result.selection.is_audio_only else result.selection.video
         )
@@ -1781,8 +1784,6 @@ def process_download(
         validated = validate_media(
             source,
             expected_container=current_container,
-            expect_video=expect_video,
-            expect_audio=expect_audio,
             ffprobe_executable=ffprobe_executable,
             timeout=validated_timeout,
             duration_drift_limit=validated_drift_limit,
@@ -1802,6 +1803,7 @@ def process_download(
             container_timeline_check=validated.container_timeline_check,
             resolution_check=getattr(validated, "resolution_check", None),
             codec_checks=getattr(validated, "codec_checks", ()),
+            stream_presence_checks=getattr(validated, "stream_presence_checks", ()),
         )
 
     processed = remux_media(

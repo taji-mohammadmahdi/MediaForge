@@ -41,7 +41,6 @@ from mediaforge_cli._diagnostics import (
     add_cleanup_notes as _add_cleanup_notes,
     clean_message as _clean_message,
     cleanup_error_text as _cleanup_error_text,
-    codec_expectation as _codec_expectation,
     collect_messages as _collect_messages,
     iter_exception_chain as _iter_exception_chain,
     validate_timeout as _validate_timeout,
@@ -103,6 +102,7 @@ from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
     CodecCheck,
     ResolutionCheck,
+    StreamPresenceCheck,
     _format_metadata_expectations,
     _validate_duration_tolerance,
     find_ffprobe,
@@ -309,6 +309,10 @@ class DownloadResult:
             names with actual FFprobe codec names, in selection order.
             Equivalent aliases are normalized; differences or unverifiable
             extractor codec evidence never fail a default download.
+        stream_presence_checks: Diagnostic comparisons of extractor-derived
+            video/audio stream presence with actual FFprobe stream presence,
+            in selection order. Differences or uncertain extractor codec
+            evidence never fail a default download.
     """
 
     metadata: MediaMetadata
@@ -322,6 +326,7 @@ class DownloadResult:
     duration_references: tuple[DurationReference, ...] = ()
     resolution_checks: tuple[ResolutionCheck, ...] = ()
     codec_checks: tuple[CodecCheck, ...] = ()
+    stream_presence_checks: tuple[StreamPresenceCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -385,6 +390,14 @@ class DownloadResult:
             if not isinstance(check, CodecCheck):
                 raise DownloadError(
                     "Download result codec_checks must contain CodecCheck instances"
+                )
+        if not isinstance(self.stream_presence_checks, tuple):
+            raise DownloadError("Download result stream_presence_checks must be a tuple")
+        for check in self.stream_presence_checks:
+            if not isinstance(check, StreamPresenceCheck):
+                raise DownloadError(
+                    "Download result stream_presence_checks must contain "
+                    "StreamPresenceCheck instances"
                 )
 
     @property
@@ -628,11 +641,18 @@ def _prepare_output_directory(directory: Path) -> None:
 
 
 def _check_disk_space(directory: Path, selection: FormatSelection) -> None:
+    """Reject only when known exact selected sizes exceed free space.
+
+    ``MediaFormat.filesize`` is a known exact byte count and remains a hard
+    preflight requirement. ``filesize_approx`` is an extractor estimate, so
+    an approximate-only selection is not treated as proof that a download
+    cannot fit; filesystem out-of-space errors during the transfer are still
+    classified as ``DiskSpaceError``.
+    """
     required = 0
     for fmt in selection.formats:
-        estimated = fmt.estimated_size
-        if estimated is not None:
-            required += estimated
+        if fmt.filesize is not None:
+            required += fmt.filesize
     if required <= 0:
         return
 
@@ -1392,11 +1412,14 @@ def download_media(
     :class:`DownloadResult` paths are final published paths.
 
     Every output is verified both as a filesystem artifact and with FFprobe
-    before the result is returned; expected audio/video streams and any known
-    format container are checked against the actual media. If any stream
-    fails, validation fails, or an output is missing, empty, partial, or
-    belongs to an unexpected format, the operation raises a domain error and
-    removes artifacts created by this call.
+    before the result is returned. Container compatibility and at least one
+    playable audio/video stream remain structural requirements. The selected
+    format's extractor-derived codec names are compared with final FFprobe
+    output as non-fatal stream-presence, resolution, and codec diagnostics;
+    a mismatching extractor description does not reject a usable output. If
+    any structural validation fails or an output is missing, empty, partial,
+    or belongs to an unexpected format, the operation raises a domain error
+    and removes artifacts created by this call.
 
     Args:
         extraction: Extraction result containing metadata and formats.
@@ -1452,9 +1475,10 @@ def download_media(
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
         Accepted metadata drift, stream-duration diagnostics,
-        container-timeline diagnostics, and extractor-derived resolution/
-        codec comparisons are recorded in ``duration_checks``,
-        ``stream_checks``, ``container_timeline_checks``,
+        container-timeline diagnostics, and extractor-derived stream-presence,
+        resolution, and codec comparisons are recorded in
+        ``duration_checks``, ``stream_checks``,
+        ``container_timeline_checks``, ``stream_presence_checks``,
         ``resolution_checks``, and ``codec_checks``.
 
     Raises:
@@ -1466,18 +1490,19 @@ def download_media(
             extraction result or the downloader reports a missing format.
         PermissionDeniedError: If the destination, output files, or FFprobe
             cannot be accessed or executed.
-        DiskSpaceError: If the known selected size exceeds free space or the
-            filesystem reports an out-of-space error.
+        DiskSpaceError: If the known exact selected size exceeds free space or
+            the filesystem reports an out-of-space error. Approximate
+            extractor size estimates do not block a download by themselves.
         FFmpegNotFoundError: If FFprobe cannot be located or started, or if
             FFmpeg cannot be located or started for required HLS container
             correction.
         FFmpegExecutionError: If FFprobe validation or the HLS container
             correction exits unsuccessfully or times out.
         OutputValidationError: If a downloaded file is not valid media or
-            fails an explicit expected container, stream layout, duration,
-            resolution, or codec expectation, or a source-measured check.
-            Extractor-derived resolution/codec differences are recorded as
-            diagnostics and do not raise by default.
+            fails an explicit expected container, duration, or resolution
+            expectation, or a source-measured check. Extractor-derived
+            stream-presence, resolution, and codec differences are recorded
+            as diagnostics and do not raise by default.
         InterruptedDownloadError: If a download is cancelled, incomplete,
             empty, or leaves partial sidecars.
         AuthenticationRequiredError: If the source requires authentication.
@@ -1539,6 +1564,7 @@ def download_media(
         duration_references: list[DurationReference] = []
         resolution_checks: list[ResolutionCheck] = []
         codec_checks: list[CodecCheck] = []
+        stream_presence_checks: list[StreamPresenceCheck] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1579,8 +1605,6 @@ def download_media(
             downloaded.append(downloaded_file)
             validation_kwargs: dict[str, Any] = {
                 "expected_container": expected_container,
-                "expect_video": _codec_expectation(plan.format.vcodec),
-                "expect_audio": _codec_expectation(plan.format.acodec),
                 "ffprobe_executable": ffprobe_path,
                 "duration_drift_limit": validated_drift_limit,
                 "strict_duration_drift": strict_duration_drift,
@@ -1606,6 +1630,9 @@ def download_media(
             for codec_check in getattr(validated, "codec_checks", ()):
                 if isinstance(codec_check, CodecCheck):
                     codec_checks.append(codec_check)
+            for presence_check in getattr(validated, "stream_presence_checks", ()):
+                if isinstance(presence_check, StreamPresenceCheck):
+                    stream_presence_checks.append(presence_check)
         final_files = _publish_downloads(downloaded, plans, directory, published)
     except BaseException as exc:
         if os.name == "nt":
@@ -1640,4 +1667,5 @@ def download_media(
         duration_references=tuple(duration_references),
         resolution_checks=tuple(resolution_checks),
         codec_checks=tuple(codec_checks),
+        stream_presence_checks=tuple(stream_presence_checks),
     )

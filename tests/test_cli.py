@@ -56,6 +56,7 @@ from mediaforge_cli.validation import (
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
+    StreamPresenceCheck,
 )
 
 VALID_URL = "https://example.com/watch?v=abc123"
@@ -1498,6 +1499,13 @@ class TestDownloadCommand:
             source=MetadataSource.FORMAT,
             outcome=MetadataOutcome.MATCH,
         )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
         download = DownloadResult(
             metadata=base.metadata,
             selection=base.selection,
@@ -1505,6 +1513,7 @@ class TestDownloadCommand:
             files=base.files,
             resolution_checks=(resolution_check,),
             codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
         )
         download_api.download.side_effect = None
         download_api.download.return_value = download
@@ -1527,6 +1536,9 @@ class TestDownloadCommand:
         captured = capsys.readouterr()
         normalized = " ".join(captured.out.split())
         assert "media resolution (426x240) differs from format metadata (427x240)" in normalized
+        assert "audio stream is absent (FFprobe)" in normalized
+        assert "format metadata indicated it was present" in normalized
+        assert "not proof of media corruption" in normalized
         assert "Note:" in captured.out
         assert "Error:" not in captured.out
         assert "failed" not in captured.out.lower()
@@ -1789,6 +1801,13 @@ class TestProcessCommand:
             source=MetadataSource.FORMAT,
             outcome=MetadataOutcome.DIFFERENT,
         )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
         process_api.merge.return_value = ProcessedMedia(
             path=(tmp_path / "Merged.mp4").resolve(),
             container="mp4",
@@ -1800,6 +1819,7 @@ class TestProcessCommand:
             ),
             resolution_check=resolution_check,
             codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
         )
 
         assert main(["process", "merge", "video.mp4", "audio.m4a"]) == 0
@@ -1812,6 +1832,14 @@ class TestProcessCommand:
         assert (
             "processed output video codec ('h264') differs from format metadata codec 'hevc'"
             in normalized
+        )
+        assert (
+            "processed output audio stream is absent (FFprobe) while format metadata "
+            "indicated it was present" in normalized
+        )
+        assert (
+            "processed output was kept because this is a metadata expectation, "
+            "not proof of media corruption" in normalized
         )
         assert "Error:" not in captured.out
         assert captured.err == ""

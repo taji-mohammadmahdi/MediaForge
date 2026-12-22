@@ -30,6 +30,7 @@ from mediaforge_cli.validation import (
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
+    StreamPresenceCheck,
 )
 
 EXIT_SUCCESS = 0
@@ -251,6 +252,37 @@ def _metadata_source_text(source: MetadataSource) -> str:
     }.get(source, "metadata")
 
 
+def render_stream_presence_check(
+    console: Console,
+    check: StreamPresenceCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render an extractor-derived stream-presence comparison as a diagnostic."""
+    if check.outcome is MetadataOutcome.MATCH:
+        return
+    subject = label or "media"
+    prefix = f"{label} " if label is not None else ""
+    source = _metadata_source_text(check.source)
+    actual = "present" if check.actual_present else "absent"
+    if check.outcome is MetadataOutcome.UNVERIFIABLE:
+        actual_phrase = (
+            f"a {check.stream} stream" if check.actual_present else f"no {check.stream} stream"
+        )
+        console.print(
+            f"[yellow]Note:[/yellow] {prefix}{check.stream} stream presence could not "
+            f"be verified against {source}: the extractor codec metadata was "
+            f"uncertain (FFprobe reported {actual_phrase}); the {subject} was kept."
+        )
+        return
+    expected = "present" if check.expected_present else "absent"
+    console.print(
+        f"[yellow]Note:[/yellow] {prefix}{check.stream} stream is {actual} (FFprobe) "
+        f"while {source} indicated it was {expected}; the {subject} was kept "
+        "because this is a metadata expectation, not proof of media corruption."
+    )
+
+
 def render_resolution_check(
     console: Console,
     check: ResolutionCheck,
@@ -316,6 +348,7 @@ def render_processed_diagnostics(
     exclude_timeline: tuple[ContainerTimelineCheck, ...] = (),
     exclude_resolution: tuple[ResolutionCheck, ...] = (),
     exclude_codecs: tuple[CodecCheck, ...] = (),
+    exclude_presence: tuple[StreamPresenceCheck, ...] = (),
 ) -> None:
     """Render diagnostics recorded while validating a processed output.
 
@@ -339,3 +372,6 @@ def render_processed_diagnostics(
     for codec_check in getattr(processed, "codec_checks", ()):
         if codec_check not in exclude_codecs:
             render_codec_check(console, codec_check, label="processed output")
+    for presence_check in getattr(processed, "stream_presence_checks", ()):
+        if presence_check not in exclude_presence:
+            render_stream_presence_check(console, presence_check, label="processed output")

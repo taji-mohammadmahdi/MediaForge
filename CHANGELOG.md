@@ -44,10 +44,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   identical checks. Explicit `validate_media` resolution/codec expectations
   and source-measured remux checks remain exact and fatal on mismatch.
   Codec comparison now centralizes aliases including `vp09`/`vp9`,
-  `vp08`/`vp8`, and `vc-1`/`vc1` (including profile-bearing strings such
-  as `vp09.00.31.08`); genuinely different codecs still differ. Unknown or
-  unverifiable extractor codec evidence is reported as
+  `vp08`/`vp8`, `vc-1`/`vc1`, and `ac-3`/`ac3` (including profile-bearing
+  strings such as `vp09.00.31.08`); genuinely different codecs still differ.
+  Unknown or unverifiable extractor codec evidence is reported as
   `MetadataOutcome.UNVERIFIABLE` rather than an integrity failure.
+- **Extractor-derived stream-presence metadata no longer rejects usable
+  downloads.** `download_media` and validation-only `process_download`
+  converted selected-format `vcodec`/`acodec` into fatal
+  `expect_video`/`expect_audio` requirements, so a muxed format description
+  with an actual video-only or audio-only output failed despite complete,
+  decodable media. Extractor codec metadata is now a diagnostic observation:
+  recognized codec names indicate expected presence, `"none"` records expected
+  absence, missing codec metadata records no presence requirement, and
+  `"unknown"` or unrecognized values are uncertain rather than proof a stream
+  exists. `StreamPresenceCheck` records `expected_present`, actual presence
+  from FFprobe, provenance, and `MATCH`/`DIFFERENT`/`UNVERIFIABLE` in
+  `ValidatedMedia.stream_presence_checks`,
+  `DownloadResult.stream_presence_checks`, and
+  `ProcessedMedia.stream_presence_checks`; the CLI renders meaningful download
+  and processed/no-op diagnostics while suppressing identical duplicates.
+  Explicit `validate_media(expect_video=…, expect_audio=…)`, merged outputs
+  requiring both video and audio, source-measured remux stream layout/presence,
+  no-playable-stream rejection, and exact duration/resolution/codec checks
+  remain fatal and unchanged.
+- **Error wording and disk-space preflight corrected.** Unexpected-stream
+  errors now say `Output media contains an unexpected video/audio stream`
+  instead of the malformed `Output media is contains …`. Disk-space preflight
+  now enforces only known exact `filesize` totals; extractor
+  `filesize_approx` estimates are advisory instead of hard rejection
+  thresholds, while filesystem out-of-space errors during transfer remain
+  `DiskSpaceError`. `dvh1` and `dvhe` are intentionally not mapped to `hevc`
+  because FFprobe `codec_name` does not expose the Dolby Vision distinction;
+  extractor-derived comparisons remain `UNVERIFIABLE` diagnostics, and an
+  explicit `dvh1`/`dvhe` codec expectation remains exact.
 - **Strict-mode and diagnostic consistency corrected across validation,
   processing, and the CLI.** A validation-only `process_download` now reuses
   the duration reference selected during `download_media` (or reconstructs
@@ -123,6 +152,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ProcessedMedia.duration_check`, `ProcessedMedia.stream_check`,
   `ProcessedMedia.container_timeline_check`,
   `ProcessedMedia.resolution_check`, `ProcessedMedia.codec_checks`,
+  `StreamPresenceCheck`, `ValidatedMedia.stream_presence_checks`,
+  `DownloadResult.stream_presence_checks`,
+  `ProcessedMedia.stream_presence_checks`,
   `StreamDurationCheck.audio_durations`, `MetadataExpectations`,
   `MetadataSource`, `MetadataOutcome`, `ResolutionCheck`, `CodecCheck`,
   and `MediaFormat.duration`.
@@ -152,10 +184,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   non-publication, and strict help text. Added deterministic coverage for
   extractor resolution expectations (427x240 vs 426x240, 853x480 vs
   852x480, matching dimensions, explicit mismatches, and source-measured
-  remux mismatches), codec aliases (vp09/vp9, vp08/vp8, vc-1/vc1, and
-  profile-bearing strings), unverifiable extractor codec evidence, diagnostic
-  provenance and CLI rendering/deduplication, and structural integrity
-  failures remaining fatal.
+  remux mismatches), codec aliases (vp09/vp9, vp08/vp8, vc-1/vc1,
+  profile-bearing strings, and ac-3/ac3), unverifiable extractor codec
+  evidence, diagnostic provenance and CLI rendering/deduplication, and
+  structural integrity failures remaining fatal. Added matrix coverage for
+  muxed/video-only/audio-only extractor stream-presence differences,
+  literal `none` expected absence, unknown/unrecognized codec uncertainty,
+  missing codec metadata, explicit stream failure, merge/remux/no-playable
+  structural failures, corrected error wording, Dolby Vision `dvh1`/`dvhe`
+  non-mapping, and exact-only disk-space preflight with advisory
+  approximate sizes.
 - Hardened `test_hls_fixup_timeout_terminates_ffmpeg_and_cleans_up`: it
   captures the real spawned process id through `Popen` instead of relying on
   the child to write a pid file within the timeout window, verifies the process

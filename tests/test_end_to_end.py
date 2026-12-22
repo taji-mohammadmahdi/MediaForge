@@ -760,7 +760,7 @@ class TestFullCliDownloadLifecycle:
         assert info.video_codec == "h264"
         assert info.audio_codec == "aac"
 
-    def test_real_validation_failure_reports_error_and_cleans_outputs(
+    def test_real_extractor_stream_difference_publishes_with_diagnostic(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -788,15 +788,28 @@ class TestFullCliDownloadLifecycle:
                     str(output_dir),
                 ]
             )
-            == 1
+            == 0
         )
 
         captured = capsys.readouterr()
-        assert captured.out == ""
-        assert "Error:" in captured.err
-        assert "missing an expected video stream" in captured.err
-        assert output_dir.exists()
-        assert list(output_dir.iterdir()) == []
+        normalized = normalized_output(captured.out)
+        assert "Downloaded files:" in normalized
+        assert "Note:" in normalized
+        assert "video stream is absent (FFprobe)" in normalized
+        assert "format metadata indicated it was present" in normalized
+        assert "not proof of media corruption" in normalized
+        assert "Error:" not in captured.out
+        assert "failed" not in captured.out.lower()
+        assert captured.err == ""
+        output_path = output_dir / "Broken.mp4"
+        assert output_path.is_file()
+        assert output_path.read_bytes() == audio_bytes
+        assert [entry.name for entry in output_dir.iterdir()] == [output_path.name]
+        info = inspect_media(output_path)
+        assert info.container == "mp4"
+        assert info.has_video is False
+        assert info.has_audio is True
+        assert info.audio_codec == "aac"
 
     def test_missing_ffprobe_executable_stops_before_download(
         self,

@@ -29,6 +29,7 @@ from mediaforge_cli.validation import (
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
+    StreamPresenceCheck,
     ValidatedMedia,
     inspect_media,
     validate_media,
@@ -1312,6 +1313,29 @@ class TestMetadataExpectationModels:
         assert populated.source is MetadataSource.FORMAT
         assert populated.has_resolution is True
         assert populated.has_codecs is True
+        assert populated.video_presence_observed is True
+        assert populated.audio_presence_observed is True
+        assert populated.video_present is True
+        assert populated.audio_present is True
+
+        absent = MetadataExpectations(video_codec=" none ", audio_codec="mp4a")
+        assert absent.video_codec == "none"
+        assert absent.video_presence_observed is True
+        assert absent.video_present is False
+        assert absent.audio_presence_observed is True
+        assert absent.audio_present is True
+
+        unknown = MetadataExpectations(video_codec="unknown", audio_codec="custom")
+        assert unknown.video_presence_observed is True
+        assert unknown.video_present is None
+        assert unknown.audio_presence_observed is True
+        assert unknown.audio_present is None
+
+        missing = MetadataExpectations(width=426, height=240)
+        assert missing.video_presence_observed is False
+        assert missing.audio_presence_observed is False
+        assert missing.video_present is None
+        assert missing.audio_present is None
 
         with pytest.raises(TypeError, match="width"):
             MetadataExpectations(width=True)  # type: ignore[arg-type]
@@ -1321,6 +1345,10 @@ class TestMetadataExpectationModels:
             MetadataExpectations(video_codec=123)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="audio_codec"):
             MetadataExpectations(audio_codec="   ")
+        with pytest.raises(TypeError, match="video_present"):
+            MetadataExpectations(video_present="yes")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="audio_presence_observed"):
+            MetadataExpectations(audio_presence_observed=1)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="MetadataSource"):
             MetadataExpectations(source="invalid")  # type: ignore[arg-type]
 
@@ -1408,6 +1436,50 @@ class TestMetadataExpectationModels:
                 outcome=MetadataOutcome.MATCH,
             )
 
+    def test_stream_presence_check_validation(self) -> None:
+        check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        assert check.differs is True
+        assert check.unverifiable is False
+
+        with pytest.raises(ValueError, match="stream"):
+            StreamPresenceCheck(
+                stream="subtitle",
+                expected_present=True,
+                actual_present=False,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.DIFFERENT,
+            )
+        with pytest.raises(TypeError, match="expected_present"):
+            StreamPresenceCheck(
+                stream="video",
+                expected_present="yes",  # type: ignore[arg-type]
+                actual_present=True,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(TypeError, match="actual_present"):
+            StreamPresenceCheck(
+                stream="video",
+                expected_present=True,
+                actual_present=1,  # type: ignore[arg-type]
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(ValueError, match="MetadataOutcome"):
+            StreamPresenceCheck(
+                stream="video",
+                expected_present=True,
+                actual_present=True,
+                source=MetadataSource.FORMAT,
+                outcome="bad",  # type: ignore[arg-type]
+            )
+
     def test_validated_media_validates_new_diagnostics(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
@@ -1429,6 +1501,16 @@ class TestMetadataExpectationModels:
             ValidatedMedia(
                 inspection=inspection,
                 codec_checks=[],  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError, match="stream_presence_checks"):
+            ValidatedMedia(
+                inspection=inspection,
+                stream_presence_checks=[],  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError, match="StreamPresenceCheck"):
+            ValidatedMedia(
+                inspection=inspection,
+                stream_presence_checks=("bad",),  # type: ignore[arg-type]
             )
 
 
@@ -1848,3 +1930,213 @@ class TestDiagnosticCodecExpectations:
                     source=MetadataSource.FORMAT,
                 ),
             )
+
+    def test_explicit_audio_codec_ac3_alias_passes_and_incompatible_fails(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="h264"),
+                    audio_stream(1, codec_name="ac3"),
+                ]
+            )
+        )
+
+        result = validate_media(path, expected_audio_codec="ac-3")
+        assert result.audio_codec == "ac3"
+
+        with pytest.raises(OutputValidationError, match="audio codec mismatch"):
+            validate_media(path, expected_audio_codec="opus")
+
+    def test_extractor_ac3_alias_matches_diagnostically(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="h264"),
+                    audio_stream(1, codec_name="ac3"),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="avc1",
+                audio_codec="ac-3",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        audio_codec = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_codec.outcome is MetadataOutcome.MATCH
+        audio_presence = next(
+            check for check in result.stream_presence_checks if check.stream == "audio"
+        )
+        assert audio_presence.outcome is MetadataOutcome.MATCH
+
+    @pytest.mark.parametrize("extractor_codec", ["dvh1", "dvhe"])
+    def test_dolby_vision_codec_tags_remain_unmapped_and_unverifiable(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        extractor_codec: str,
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="hevc"),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec=extractor_codec,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        video_codec = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_codec.outcome is MetadataOutcome.UNVERIFIABLE
+        video_presence = next(
+            check for check in result.stream_presence_checks if check.stream == "video"
+        )
+        assert video_presence.outcome is MetadataOutcome.UNVERIFIABLE
+        assert video_presence.expected_present is None
+        assert video_presence.actual_present is True
+
+
+class TestDiagnosticStreamPresenceExpectations:
+    def test_extractor_presence_mismatches_are_recorded_as_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "video.mp4")
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0)]))
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="avc1",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.MATCH
+        assert checks["video"].expected_present is True
+        assert checks["video"].actual_present is True
+        assert checks["audio"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["audio"].expected_present is True
+        assert checks["audio"].actual_present is False
+        assert checks["audio"].source is MetadataSource.FORMAT
+
+    def test_extractor_none_records_expected_absence_diagnostic(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="none",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["video"].expected_present is False
+        assert checks["video"].actual_present is True
+        assert checks["audio"].outcome is MetadataOutcome.MATCH
+        assert not any(check.stream == "video" for check in result.codec_checks)
+
+    @pytest.mark.parametrize("extractor_codec", ["unknown", "custom"])
+    def test_unknown_or_unrecognized_extractor_codec_is_unverifiable(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        extractor_codec: str,
+    ) -> None:
+        path = make_file(tmp_path / "media.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec=extractor_codec,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        check = next(check for check in result.stream_presence_checks if check.stream == "video")
+        assert check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert check.expected_present is None
+        assert check.actual_present is True
+        assert check.unverifiable is True
+        assert check.differs is False
+
+    def test_missing_extractor_codec_records_no_presence_observation(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                width=426,
+                height=240,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        assert result.stream_presence_checks == ()
+
+    def test_explicit_stream_expectation_remains_fatal_with_uncertain_observation(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.m4a")
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
+
+        with pytest.raises(OutputValidationError, match="missing an expected video stream"):
+            validate_media(
+                path,
+                expect_video=True,
+                metadata_expectations=MetadataExpectations(
+                    video_codec="unknown",
+                    source=MetadataSource.FORMAT,
+                ),
+            )
+
+    def test_explicit_absence_requirement_and_extractor_presence_stay_separate(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.m4a")
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
+
+        result = validate_media(
+            path,
+            expect_video=False,
+            metadata_expectations=MetadataExpectations(
+                video_codec="avc1",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["video"].expected_present is True
+        assert checks["video"].actual_present is False
+        assert checks["audio"].outcome is MetadataOutcome.MATCH

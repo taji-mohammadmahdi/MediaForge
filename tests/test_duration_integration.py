@@ -59,6 +59,7 @@ from mediaforge_cli.validation import (
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
+    StreamPresenceCheck,
     inspect_media,
     validate_media,
 )
@@ -1116,6 +1117,7 @@ class TestCliDurationNote:
         container_timeline_checks: tuple[ContainerTimelineCheck, ...] = (),
         resolution_checks: tuple[ResolutionCheck, ...] = (),
         codec_checks: tuple[CodecCheck, ...] = (),
+        stream_presence_checks: tuple[StreamPresenceCheck, ...] = (),
     ) -> Any:
         return SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
@@ -1126,6 +1128,7 @@ class TestCliDurationNote:
             container_timeline_checks=container_timeline_checks,
             resolution_checks=resolution_checks,
             codec_checks=codec_checks,
+            stream_presence_checks=stream_presence_checks,
         )
 
     def _render(self, download: Any) -> str:
@@ -1341,6 +1344,7 @@ class TestCliDurationNote:
         container_timeline_checks: tuple[ContainerTimelineCheck, ...] = (),
         resolution_checks: tuple[ResolutionCheck, ...] = (),
         codec_checks: tuple[CodecCheck, ...] = (),
+        stream_presence_checks: tuple[StreamPresenceCheck, ...] = (),
     ) -> str:
         download = SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
@@ -1351,6 +1355,7 @@ class TestCliDurationNote:
             container_timeline_checks=container_timeline_checks,
             resolution_checks=resolution_checks,
             codec_checks=codec_checks,
+            stream_presence_checks=stream_presence_checks,
         )
         lines: list[str] = []
         console = Console(
@@ -1515,6 +1520,13 @@ class TestCliDurationNote:
             tolerance=0.5,
             outcome=ContainerTimelineOutcome.DIFFERENT,
         )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
         processed = ProcessedMedia(
             path=Path("/tmp/example.mp4"),
             container="mp4",
@@ -1524,6 +1536,7 @@ class TestCliDurationNote:
             duration_check=duration_check,
             stream_check=stream_check,
             container_timeline_check=timeline_check,
+            stream_presence_checks=(presence_check,),
         )
 
         output = self._render_with_processed(
@@ -1531,14 +1544,17 @@ class TestCliDurationNote:
             duration_checks=(duration_check,),
             stream_checks=(stream_check,),
             container_timeline_checks=(timeline_check,),
+            stream_presence_checks=(presence_check,),
         )
 
         assert output.count("media duration (") == 1
         assert output.count("video duration (") == 1
         assert output.count("container duration (") == 1
+        assert output.count("audio stream is absent (FFprobe)") == 1
         assert "processed output duration" not in output
         assert "processed output video duration" not in output
         assert "container duration of the processed output" not in output
+        assert "processed output audio stream" not in output
         assert "Error:" not in output
         assert "failed" not in output.lower()
 
@@ -1745,6 +1761,69 @@ class TestCliDurationNote:
 
         assert "Note:" not in output
 
+    def test_stream_presence_difference_prints_diagnostic_with_source(self) -> None:
+        check = StreamPresenceCheck(
+            stream="video",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(stream_presence_checks=(check,)))
+
+        assert "Note:" in output
+        assert "video stream is absent (FFprobe)" in output
+        assert "format metadata indicated it was present" in output
+        assert "not proof of media corruption" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_stream_presence_expected_absence_difference_prints_diagnostic(self) -> None:
+        check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=False,
+            actual_present=True,
+            source=MetadataSource.WEBPAGE,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(stream_presence_checks=(check,)))
+
+        assert "audio stream is present (FFprobe)" in output
+        assert "webpage metadata indicated it was absent" in output
+        assert "not proof of media corruption" in output
+
+    def test_stream_presence_unverifiable_prints_diagnostic(self) -> None:
+        check = StreamPresenceCheck(
+            stream="video",
+            expected_present=None,
+            actual_present=True,
+            source=MetadataSource.WEBPAGE,
+            outcome=MetadataOutcome.UNVERIFIABLE,
+        )
+
+        output = self._render(self._download_with_check(stream_presence_checks=(check,)))
+
+        assert "video stream presence could not be verified" in output
+        assert "webpage metadata" in output
+        assert "extractor codec metadata was uncertain" in output
+        assert "FFprobe reported a video stream" in output
+        assert "media was kept" in output
+
+    def test_matching_stream_presence_prints_no_note(self) -> None:
+        check = StreamPresenceCheck(
+            stream="video",
+            expected_present=True,
+            actual_present=True,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+
+        output = self._render(self._download_with_check(stream_presence_checks=(check,)))
+
+        assert "Note:" not in output
+
     def test_processed_resolution_and_codec_diagnostics_render_without_duplicates(
         self,
     ) -> None:
@@ -1809,6 +1888,20 @@ class TestCliDurationNote:
             source=MetadataSource.FORMAT,
             outcome=MetadataOutcome.DIFFERENT,
         )
+        download_presence = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        processed_presence = StreamPresenceCheck(
+            stream="audio",
+            expected_present=False,
+            actual_present=True,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
         processed = ProcessedMedia(
             path=Path("/tmp/example.mkv"),
             container="mkv",
@@ -1817,11 +1910,13 @@ class TestCliDurationNote:
             source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
             resolution_check=processed_resolution,
             codec_checks=(processed_codec,),
+            stream_presence_checks=(processed_presence,),
         )
 
         output = self._render_with_processed(
             processed=processed,
             resolution_checks=(download_resolution,),
+            stream_presence_checks=(download_presence,),
         )
 
         assert "media resolution (426x240)" in output
@@ -1829,6 +1924,11 @@ class TestCliDurationNote:
         assert (
             "processed output video codec ('h264') differs from format metadata codec 'hevc'"
             in output
+        )
+        assert "audio stream is absent (FFprobe)" in output
+        assert (
+            "processed output audio stream is present (FFprobe) while format metadata "
+            "indicated it was absent" in output
         )
         assert "Error:" not in output
 
@@ -1848,6 +1948,13 @@ class TestCliDurationNote:
             source=MetadataSource.FORMAT,
             outcome=MetadataOutcome.DIFFERENT,
         )
+        presence_check = StreamPresenceCheck(
+            stream="video",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
         processed = ProcessedMedia(
             path=Path("/tmp/example.mkv"),
             container="mkv",
@@ -1856,6 +1963,7 @@ class TestCliDurationNote:
             source_paths=(Path("/tmp/source.mp4"),),
             resolution_check=resolution_check,
             codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
         )
 
         output = self._render_processed(processed)
@@ -1866,5 +1974,7 @@ class TestCliDurationNote:
             "processed output video codec ('h264') differs from format metadata codec 'hevc'"
             in output
         )
+        assert "processed output video stream is absent (FFprobe)" in output
+        assert "format metadata indicated it was present" in output
         assert "Error:" not in output
         assert "failed" not in output.lower()

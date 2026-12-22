@@ -30,6 +30,8 @@ from mediaforge_cli.ffmpeg import (
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.validation import (
+    MetadataOutcome,
+    MetadataSource,
     find_ffprobe,
     inspect_media,
     validate_media,
@@ -749,7 +751,7 @@ class TestRealFFmpegIntegration:
         assert validation.has_video is True
         assert validation.has_audio is True
 
-    def test_real_download_validation_rejects_wrong_stream_layout_and_cleans_up(
+    def test_real_download_with_extractor_stream_difference_publishes_with_diagnostic(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -768,7 +770,7 @@ class TestRealFFmpegIntegration:
         extraction = ExtractionResult(
             metadata=MediaMetadata(
                 source_url="https://example.com/watch?v=abc123",
-                title="Missing Video",
+                title="Extractor Stream Difference",
                 id="abc123",
             ),
             formats=(video_format,),
@@ -776,11 +778,22 @@ class TestRealFFmpegIntegration:
         selection = FormatSelection(video=video_format)
         output_dir = tmp_path / "downloads"
 
-        with pytest.raises(OutputValidationError, match="missing an expected video stream"):
-            download_media(extraction, selection, output_dir=output_dir)
+        result = download_media(extraction, selection, output_dir=output_dir)
 
-        assert output_dir.exists()
-        assert list(output_dir.iterdir()) == []
+        expected_path = output_dir.resolve() / "Extractor Stream Difference.mp4"
+        assert result.completed is True
+        assert result.paths == (expected_path,)
+        assert expected_path.read_bytes() == content
+        assert [entry.name for entry in output_dir.iterdir()] == [expected_path.name]
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["video"].expected_present is True
+        assert checks["video"].actual_present is False
+        assert checks["video"].source is MetadataSource.FORMAT
+        assert checks["audio"].outcome is MetadataOutcome.MATCH
+        assert checks["audio"].expected_present is True
+        assert checks["audio"].actual_present is True
+        assert checks["audio"].source is MetadataSource.FORMAT
 
     def test_real_download_validation_rejects_invalid_media_and_cleans_up(
         self,

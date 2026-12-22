@@ -59,6 +59,7 @@ from mediaforge_cli.validation import (
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
+    StreamPresenceCheck,
     ValidatedMedia,
     validate_media,
 )
@@ -856,6 +857,13 @@ class TestDataclassValidation:
             source=MetadataSource.FORMAT,
             outcome=MetadataOutcome.MATCH,
         )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
         with pytest.raises(FFmpegError, match="resolution_check"):
             ProcessedMedia(
                 path=output,
@@ -883,6 +891,27 @@ class TestDataclassValidation:
                 source_paths=(source,),
                 codec_checks=("bad",),  # type: ignore[arg-type]
             )
+        with pytest.raises(FFmpegError, match="stream_presence_checks must be a tuple"):
+            ProcessedMedia(
+                path=output,
+                container="mp4",
+                size_bytes=1,
+                operation="none",
+                source_paths=(source,),
+                stream_presence_checks=[presence_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(
+            FFmpegError,
+            match="must contain StreamPresenceCheck instances",
+        ):
+            ProcessedMedia(
+                path=output,
+                container="mp4",
+                size_bytes=1,
+                operation="none",
+                source_paths=(source,),
+                stream_presence_checks=("bad",),  # type: ignore[arg-type]
+            )
         valid_with_checks = ProcessedMedia(
             path=output,
             container="mp4",
@@ -891,9 +920,11 @@ class TestDataclassValidation:
             source_paths=(source,),
             resolution_check=resolution_check,
             codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
         )
         assert valid_with_checks.resolution_check is resolution_check
         assert valid_with_checks.codec_checks == (codec_check,)
+        assert valid_with_checks.stream_presence_checks == (presence_check,)
 
     def test_validation_dataclasses_validate_invariants(
         self,

@@ -1026,7 +1026,7 @@ class TestFilesystemAndDiskFailures:
             download_media(extraction, selection, output_dir=tmp_path)
         assert fake.instances == []
 
-    def test_uses_approximate_size_and_sums_separate_streams(
+    def test_approximate_size_is_advisory_for_disk_preflight(
         self,
         fake_ytdlp: Any,
         monkeypatch: pytest.MonkeyPatch,
@@ -1059,8 +1059,48 @@ class TestFilesystemAndDiskFailures:
             lambda path: SimpleNamespace(free=1099),
         )
 
-        with pytest.raises(DiskSpaceError, match="1100 bytes"):
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path.is_file()
+        assert len(fake.instances) == 2
+
+    def test_exact_size_remains_enforced_with_approximate_size_present(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake = fake_ytdlp()
+        formats = (
+            MediaFormat(
+                format_id="137",
+                ext="mp4",
+                height=1080,
+                vcodec="avc1",
+                acodec="none",
+                filesize_approx=600,
+            ),
+            MediaFormat(
+                format_id="140",
+                ext="m4a",
+                vcodec="none",
+                acodec="mp4a",
+                abr=128,
+                filesize=500,
+            ),
+        )
+        extraction = make_extraction(formats=formats)
+        selection = select_format(extraction.formats, "best")
+        monkeypatch.setattr(
+            downloader_module.shutil,
+            "disk_usage",
+            lambda path: SimpleNamespace(free=499),
+        )
+
+        with pytest.raises(DiskSpaceError, match="500 bytes") as excinfo:
             download_media(extraction, selection, output_dir=tmp_path)
+
+        assert "1100 bytes" not in str(excinfo.value)
         assert fake.instances == []
 
     def test_allows_download_when_free_space_satisfies_estimate(

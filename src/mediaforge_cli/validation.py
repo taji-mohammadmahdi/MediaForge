@@ -86,6 +86,7 @@ __all__ = [
     "ResolutionCheck",
     "StreamDurationCheck",
     "StreamDurationOutcome",
+    "StreamPresenceCheck",
     "ValidatedMedia",
     "find_ffprobe",
     "inspect_media",
@@ -206,6 +207,7 @@ _CODEC_ALIASES: dict[str, str] = {
     "vorbis": "vorbis",
     "flac": "flac",
     "ac3": "ac3",
+    "ac-3": "ac3",
     "eac3": "eac3",
     "ec-3": "eac3",
     "alac": "alac",
@@ -582,12 +584,28 @@ class MetadataExpectations:
     ``validate_media`` arguments and source-measured remux checks remain
     exact and fatal on mismatch.
 
+    Codec strings and stream-presence observations are tracked separately.
+    A supplied codec string such as ``"avc1"`` or ``"h264"`` implies that
+    the extractor reported a stream as present, while ``"none"`` implies
+    that it reported the stream as absent. Missing codec metadata records no
+    presence observation at all; ``"unknown"`` and unrecognized codec names
+    record an uncertain observation that is reported as unverifiable rather
+    than as proof that a stream exists.
+
     Attributes:
         width: Expected primary video width in pixels, if reported.
         height: Expected primary video height in pixels, if reported.
         video_codec: Expected video codec string, if reported.
         audio_codec: Expected audio codec string, if reported.
         source: Provenance of these expectations.
+        video_present: Extractor-derived expected video-stream presence, or
+            ``None`` when the observation is uncertain or unreported.
+        audio_present: Extractor-derived expected audio-stream presence, or
+            ``None`` when the observation is uncertain or unreported.
+        video_presence_observed: Whether extractor metadata supplied a video
+            presence observation, including an uncertain one.
+        audio_presence_observed: Whether extractor metadata supplied an audio
+            presence observation, including an uncertain one.
     """
 
     width: int | None = None
@@ -595,6 +613,10 @@ class MetadataExpectations:
     video_codec: str | None = None
     audio_codec: str | None = None
     source: MetadataSource = MetadataSource.FORMAT
+    video_present: bool | None = None
+    audio_present: bool | None = None
+    video_presence_observed: bool = False
+    audio_presence_observed: bool = False
 
     def __post_init__(self) -> None:
         for name in ("width", "height"):
@@ -615,7 +637,28 @@ class MetadataExpectations:
             if not cleaned:
                 raise ValueError(f"metadata expectation {name} must be a non-empty string")
             object.__setattr__(self, name, cleaned)
+        for name in ("video_present", "audio_present"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, bool):
+                raise TypeError(f"metadata expectation {name} must be a boolean or None")
+        for name in ("video_presence_observed", "audio_presence_observed"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"metadata expectation {name} must be a boolean")
         object.__setattr__(self, "source", MetadataSource(self.source))
+        for stream in ("video", "audio"):
+            observed_name = f"{stream}_presence_observed"
+            present_name = f"{stream}_present"
+            if getattr(self, observed_name):
+                continue
+            present = getattr(self, present_name)
+            if present is not None:
+                object.__setattr__(self, observed_name, True)
+                continue
+            codec = getattr(self, f"{stream}_codec")
+            if codec is None:
+                continue
+            object.__setattr__(self, observed_name, True)
+            object.__setattr__(self, present_name, _extractor_stream_presence(codec))
 
     @property
     def has_resolution(self) -> bool:
@@ -725,6 +768,48 @@ class CodecCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class StreamPresenceCheck:
+    """Diagnostic comparison of extractor-derived stream presence.
+
+    Attributes:
+        stream: ``"video"`` or ``"audio"``.
+        expected_present: Extractor-derived expected presence: ``True`` for a
+            reported stream, ``False`` for codec metadata ``"none"``, or
+            ``None`` when the extractor codec metadata was uncertain.
+        actual_present: Presence reported by FFprobe for the final output.
+        source: Provenance of the extractor expectation.
+        outcome: Classification of the comparison. ``DIFFERENT`` and
+            ``UNVERIFIABLE`` are diagnostics, not integrity failures.
+    """
+
+    stream: str
+    expected_present: bool | None
+    actual_present: bool
+    source: MetadataSource
+    outcome: MetadataOutcome
+
+    def __post_init__(self) -> None:
+        if self.stream not in ("video", "audio"):
+            raise ValueError("stream presence check stream must be 'video' or 'audio'")
+        if self.expected_present is not None and not isinstance(self.expected_present, bool):
+            raise TypeError("stream presence check expected_present must be a boolean or None")
+        if not isinstance(self.actual_present, bool):
+            raise TypeError("stream presence check actual_present must be a boolean")
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        object.__setattr__(self, "outcome", MetadataOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether reliable presence evidence differed."""
+        return self.outcome is MetadataOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether extractor presence evidence could not be compared."""
+        return self.outcome is MetadataOutcome.UNVERIFIABLE
+
+
+@dataclass(frozen=True, slots=True)
 class ValidatedMedia:
     """Result of successfully validating a media output file.
 
@@ -749,6 +834,10 @@ class ValidatedMedia:
             codec names with actual FFprobe codec names, in video/audio
             order. Equivalent names are normalized; differences or
             unavailable evidence are recorded and accepted by default.
+        stream_presence_checks: Diagnostic comparisons of extractor-derived
+            expected video/audio stream presence with actual FFprobe stream
+            presence, in video/audio order. Differences or uncertain
+            extractor codec evidence are recorded and accepted by default.
     """
 
     inspection: MediaInspection
@@ -757,6 +846,7 @@ class ValidatedMedia:
     container_timeline_check: ContainerTimelineCheck | None = None
     resolution_check: ResolutionCheck | None = None
     codec_checks: tuple[CodecCheck, ...] = ()
+    stream_presence_checks: tuple[StreamPresenceCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.inspection, MediaMetadata):
@@ -784,6 +874,14 @@ class ValidatedMedia:
         for check in self.codec_checks:
             if not isinstance(check, CodecCheck):
                 raise TypeError("ValidatedMedia codec_checks must contain CodecCheck instances")
+        if not isinstance(self.stream_presence_checks, tuple):
+            raise TypeError("ValidatedMedia stream_presence_checks must be a tuple")
+        for check in self.stream_presence_checks:
+            if not isinstance(check, StreamPresenceCheck):
+                raise TypeError(
+                    "ValidatedMedia stream_presence_checks must contain "
+                    "StreamPresenceCheck instances"
+                )
 
     @property
     def metadata(self) -> MediaMetadata:
@@ -1116,8 +1214,10 @@ def _optional_expectation_codec(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
-    if not cleaned or cleaned.lower() == "none":
+    if not cleaned:
         return None
+    # Preserve the literal "none": codec identity checks skip it, while the
+    # MetadataExpectations model uses it as an explicit absence observation.
     return cleaned
 
 
@@ -1128,8 +1228,19 @@ def _build_metadata_expectations(
     video_codec: str | None,
     audio_codec: str | None,
     source: MetadataSource,
+    video_present: bool | None = None,
+    audio_present: bool | None = None,
+    video_presence_observed: bool = False,
+    audio_presence_observed: bool = False,
 ) -> MetadataExpectations | None:
-    if width is None and height is None and video_codec is None and audio_codec is None:
+    if (
+        width is None
+        and height is None
+        and video_codec is None
+        and audio_codec is None
+        and not video_presence_observed
+        and not audio_presence_observed
+    ):
         return None
     return MetadataExpectations(
         width=width,
@@ -1137,16 +1248,21 @@ def _build_metadata_expectations(
         video_codec=video_codec,
         audio_codec=audio_codec,
         source=source,
+        video_present=video_present,
+        audio_present=audio_present,
+        video_presence_observed=video_presence_observed,
+        audio_presence_observed=audio_presence_observed,
     )
 
 
 def _format_metadata_expectations(fmt: object | None) -> MetadataExpectations | None:
     """Build diagnostic expectations from selected format metadata.
 
-    Format width, height, and codec names are extractor/HLS metadata, not
-    measured properties of the output. They are compared diagnostically and
-    never fail validation by themselves. Explicit stream-presence and
-    container checks remain structural and separate.
+    Format width, height, codec names, and codec-derived stream-presence
+    observations are extractor/HLS metadata, not measured properties of the
+    output. They are compared diagnostically and never fail validation by
+    themselves. Explicit stream-presence, dimension, codec, and container
+    checks remain structural and separate.
     """
     if fmt is None:
         return None
@@ -1256,6 +1372,10 @@ def _filter_metadata_expectations(
         video_codec=None if skip_video_codec else expectations.video_codec,
         audio_codec=None if skip_audio_codec else expectations.audio_codec,
         source=expectations.source,
+        video_present=expectations.video_present,
+        audio_present=expectations.audio_present,
+        video_presence_observed=expectations.video_presence_observed,
+        audio_presence_observed=expectations.audio_presence_observed,
     )
 
 
@@ -1684,19 +1804,17 @@ def _validate_expectations(
     video_present = inspection.has_video
     audio_present = inspection.has_audio
     if expect_video is not None and video_present != expect_video:
-        state = (
-            "missing an expected video stream"
-            if expect_video
-            else "contains an unexpected video stream"
-        )
-        raise OutputValidationError(f"Output media is {state}: {path}")
+        if expect_video:
+            message = f"Output media is missing an expected video stream: {path}"
+        else:
+            message = f"Output media contains an unexpected video stream: {path}"
+        raise OutputValidationError(message)
     if expect_audio is not None and audio_present != expect_audio:
-        state = (
-            "missing an expected audio stream"
-            if expect_audio
-            else "contains an unexpected audio stream"
-        )
-        raise OutputValidationError(f"Output media is {state}: {path}")
+        if expect_audio:
+            message = f"Output media is missing an expected audio stream: {path}"
+        else:
+            message = f"Output media contains an unexpected audio stream: {path}"
+        raise OutputValidationError(message)
     if not video_present and not audio_present:
         raise InvalidMediaFormatError(f"Output media contains no audio or video streams: {path}")
 
@@ -1927,6 +2045,33 @@ def _codec_is_absent(expected: str) -> bool:
     return expected.strip().lower() == "none"
 
 
+def _extractor_stream_presence(codec: str) -> bool | None:
+    """Classify extractor codec metadata as stream presence evidence.
+
+    ``"none"`` is an explicit expected absence. A recognized codec name is
+    evidence that the extractor reported a stream as present. The literal
+    ``"unknown"`` and unrecognized codec strings are uncertain evidence:
+    they do not prove that a stream exists.
+    """
+    if _codec_is_absent(codec):
+        return False
+    token = _codec_token(codec)
+    if token not in _CODEC_ALIASES:
+        return None
+    return True
+
+
+def _stream_presence_outcome(
+    expected_present: bool | None,
+    actual_present: bool,
+) -> MetadataOutcome:
+    if expected_present is None:
+        return MetadataOutcome.UNVERIFIABLE
+    if expected_present == actual_present:
+        return MetadataOutcome.MATCH
+    return MetadataOutcome.DIFFERENT
+
+
 def _codec_expectation_outcome(expected: str, actual: str | None) -> MetadataOutcome:
     """Classify an extractor-derived codec expectation diagnostically.
 
@@ -2016,10 +2161,27 @@ def _validate_audio_codec(
 def _validate_diagnostic_metadata(
     metadata: MediaMetadata,
     expectations: MetadataExpectations | None,
-) -> tuple[ResolutionCheck | None, tuple[CodecCheck, ...]]:
+) -> tuple[tuple[StreamPresenceCheck, ...], ResolutionCheck | None, tuple[CodecCheck, ...]]:
     """Build non-fatal diagnostics for extractor-derived expectations."""
     if expectations is None:
-        return None, ()
+        return (), None, ()
+    stream_presence_checks: list[StreamPresenceCheck] = []
+    for stream, observed, expected_present in (
+        ("video", expectations.video_presence_observed, expectations.video_present),
+        ("audio", expectations.audio_presence_observed, expectations.audio_present),
+    ):
+        if not observed:
+            continue
+        actual_present = metadata.has_video if stream == "video" else metadata.has_audio
+        stream_presence_checks.append(
+            StreamPresenceCheck(
+                stream=stream,
+                expected_present=expected_present,
+                actual_present=actual_present,
+                source=expectations.source,
+                outcome=_stream_presence_outcome(expected_present, actual_present),
+            )
+        )
     resolution_check: ResolutionCheck | None = None
     expected_width = expectations.width
     expected_height = expectations.height
@@ -2073,7 +2235,7 @@ def _validate_diagnostic_metadata(
                 ),
             )
         )
-    return resolution_check, tuple(codec_checks)
+    return tuple(stream_presence_checks), resolution_check, tuple(codec_checks)
 
 
 def _validate_technical_expectations(
@@ -2236,17 +2398,23 @@ def validate_media(
     preserving the documented validation contract. Codec expectations accept
     common FFprobe and yt-dlp aliases such as ``"avc1.640028"`` for ``h264``,
     ``"mp4a.40.2"`` for ``aac``, ``"vp09.00.31.08"`` for ``vp9``,
-    ``"vp08"`` for ``vp8``, and ``"vc-1"`` for ``vc1``; ``"none"`` requires
-    the stream to be absent.
+    ``"vp08"`` for ``vp8``, ``"vc-1"`` for ``vc1``, and ``"ac-3"`` for
+    ``ac3``; ``"none"`` requires the stream to be absent. ``expect_video`` and
+    ``expect_audio`` are explicit structural requirements: ``True`` requires
+    the stream, ``False`` forbids it, and ``None`` does not constrain it.
 
-    ``metadata_expectations`` carries extractor-derived dimensions and codec
-    names for diagnostic comparison only. A difference from FFprobe output or
-    unavailable comparison evidence is recorded in
+    ``metadata_expectations`` carries extractor-derived dimensions, codec names,
+    and stream-presence observations for diagnostic comparison only. A
+    difference from FFprobe output or unavailable comparison evidence is
+    recorded in :attr:`ValidatedMedia.stream_presence_checks` /
     :attr:`ValidatedMedia.resolution_check` /
-    :attr:`ValidatedMedia.codec_checks` and never fails validation by
-    itself. Explicit arguments and source-measured remux checks remain
-    exact, so an output is still rejected when an independent structural or
-    integrity requirement fails.
+    :attr:`ValidatedMedia.codec_checks` and never fails validation by itself.
+    Missing extractor codec metadata records no stream-presence requirement;
+    ``"none"`` records an expected absence; ``"unknown"`` and unrecognized
+    codec names record uncertain evidence as ``UNVERIFIABLE`` rather than
+    claiming that a stream exists. Explicit arguments and source-measured remux
+    checks remain exact, so an output is still rejected when an independent
+    structural or integrity requirement fails.
 
     Validation ``MediaMetadata`` supplied through ``expected_metadata`` keeps
     its exact contract for duration, dimensions, and codecs. Extracted source
@@ -2284,11 +2452,13 @@ def validate_media(
         expected_audio_codec: Optional exact expected audio codec name or
             alias. Equivalent aliases are normalized; other mismatches remain
             fatal.
-        metadata_expectations: Optional extractor-derived dimensions and
-            codec names for diagnostic comparison. Differences or
-            unverifiable evidence are recorded and accepted by default; they
-            never raise on their own. Explicit arguments for the same kind
-            of expectation take precedence.
+        metadata_expectations: Optional extractor-derived dimensions,
+            codec names, and stream-presence observations for diagnostic
+            comparison. Differences or unverifiable evidence are recorded and
+            accepted by default; they never raise on their own. Explicit
+            arguments for the same kind of expectation take precedence for
+            their exact checks, while the independent extractor presence
+            observation remains diagnostic.
         min_bitrate: Optional minimum overall bitrate in bits per second.
         max_bitrate: Optional maximum overall bitrate in bits per second.
         expected_metadata: Optional reference metadata object providing
@@ -2333,9 +2503,10 @@ def validate_media(
         and audio durations were reported, the diagnostic
         :class:`ContainerTimelineCheck` when container and stream timing
         were both available, the diagnostic :class:`ResolutionCheck` when
-        extractor dimensions were supplied for diagnostic comparison, and
+        extractor dimensions were supplied for diagnostic comparison,
         any diagnostic :class:`CodecCheck` values for extractor codec
-        names.
+        names, and any diagnostic :class:`StreamPresenceCheck` values for
+        extractor-derived stream presence.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -2350,13 +2521,13 @@ def validate_media(
         DiskSpaceError: If FFprobe reports insufficient disk space.
         FFmpegNotFoundError: If FFprobe cannot be located or started.
         FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
-        OutputValidationError: If the file fails a container, stream, or
-            bitrate expectation, an explicit resolution or codec expectation,
-            a source-measured check, strict duration drift is requested and
-            approximate duration differs beyond tolerance, or strict
-            stream-duration agreement is requested and violated.
-            Extractor-derived resolution/codec differences are diagnostics and
-            do not raise by default.
+        OutputValidationError: If the file fails a container, explicit
+            stream, or bitrate expectation, an explicit resolution or codec
+            expectation, a source-measured check, strict duration drift is
+            requested and approximate duration differs beyond tolerance, or
+            strict stream-duration agreement is requested and violated.
+            Extractor-derived stream-presence, resolution, and codec
+            differences are diagnostics and do not raise by default.
     """
     validated_container = _validate_expected_container(expected_container)
     validated_expect_video = _validate_expectation(expect_video, "expect_video")
@@ -2485,7 +2656,7 @@ def validate_media(
         min_bitrate=validated_min_bitrate,
         max_bitrate=validated_max_bitrate,
     )
-    resolution_check, codec_checks = _validate_diagnostic_metadata(
+    stream_presence_checks, resolution_check, codec_checks = _validate_diagnostic_metadata(
         inspection,
         validated_diagnostic_expectations,
     )
@@ -2496,4 +2667,5 @@ def validate_media(
         container_timeline_check=container_timeline_check,
         resolution_check=resolution_check,
         codec_checks=codec_checks,
+        stream_presence_checks=stream_presence_checks,
     )

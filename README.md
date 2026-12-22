@@ -227,16 +227,24 @@ component:
   unchanged. Downloads can be resumed where yt-dlp supports it.
 - Each output is verified to be a non-empty regular file inside the destination
   directory, with no remaining partial-download sidecars and with metadata
-  identifying the selected format. It is then inspected with FFprobe and must
-  be valid media with the selected format's expected video/audio streams and
-  compatible container before the download is considered complete. When source
-  metadata or the selected format provides them, the downloader also passes
-  expected duration, resolution, and codec expectations to validation. A codec
-  explicitly reported as `"none"` forbids that stream; unknown codec metadata
-  leaves that stream's presence unconstrained, while at least one playable
-  stream is still required. On download or validation failure or interruption,
-  artifacts created by the call are cleaned up; pre-existing files are
-  preserved.
+  identifying the selected format. It is inspected with FFprobe and must be
+  valid media with a compatible container and at least one playable video/audio
+  stream before the download is considered complete. The selected format's
+  extractor-derived `vcodec`/`acodec` values are recorded as non-fatal
+  stream-presence diagnostics (`stream_presence_checks`), not fatal
+  `expect_video`/`expect_audio` requirements: `"none"` records an expected
+  absence, missing codec metadata records no presence observation, and
+  `"unknown"` or unrecognized codec names are uncertain (`UNVERIFIABLE`)
+  rather than proof that a stream exists. Actual stream presence always comes
+  from FFprobe inspection of the final output; extractor differences or
+  uncertain evidence are reported without rejecting a usable download.
+- Disk-space preflight enforces totals from known exact `filesize` values.
+  Extractor `filesize_approx` estimates are advisory rather than hard
+  rejection thresholds, so an approximate-only selection is not rejected
+  before download; filesystem out-of-space errors during transfer remain
+  `DiskSpaceError`.
+- On download or validation failure or interruption, artifacts created by the
+  call are cleaned up; pre-existing files are preserved.
 - Each download operation uses its own temporary workspace inside the output
   directory and publishes verified files with exclusive atomic creation.
   Concurrent downloads in the same directory therefore isolate intermediate
@@ -254,7 +262,7 @@ component:
   `audio_path`, `needs_merge`, `is_audio_only`, `total_bytes`, and the
   diagnostic fields `duration_checks`, `stream_checks`,
   `container_timeline_checks`, `duration_references`,
-  `resolution_checks`, and `codec_checks`.
+  `stream_presence_checks`, `resolution_checks`, and `codec_checks`.
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
   mediaforge-cli does not render a terminal progress display in this module.
 - `progress_callback` accepts a callback receiving terminal-independent
@@ -333,9 +341,12 @@ parsers, and formatting helpers without writing output or depending on Rich.
   compared diagnostically and never fail validation by themselves. On
   success it returns an immutable `ValidatedMedia` carrying the applied
   `DurationCheck` and diagnostic checks.
-- `MetadataExpectations`, `ResolutionCheck`, `CodecCheck`, `MetadataOutcome`,
-  and `MetadataSource` represent extractor-derived metadata expectations,
-  their diagnostic comparison outcome, and their provenance.
+- `MetadataExpectations`, `StreamPresenceCheck`, `ResolutionCheck`,
+  `CodecCheck`, `MetadataOutcome`, and `MetadataSource` represent
+  extractor-derived metadata expectations, their diagnostic comparison
+  outcomes, and their provenance. `StreamPresenceCheck` records `stream`,
+  `expected_present` (`True`, `False`, or `None` when uncertain),
+  `actual_present` from FFprobe, `source`, and `outcome`.
 - `MediaMetadata` / `MediaInspection` expose the resolved `path`, raw
   `format_name`, `format_names`, `format_long_name`, canonical `container`,
   duration, actual `size_bytes`, all `streams`, `video_streams`,
@@ -355,11 +366,14 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `matroska,webm` demuxer name). Other formats use their primary FFprobe format
   token. Expected container labels accept common extension aliases such as
   `m4a`, `mov`, `webm`, `ts`, and `opus`.
-- `expect_video` and `expect_audio` are tri-state: `True` requires at least one
-  stream of that kind, `False` forbids it, and `None` does not constrain it.
-  Every validated output still requires at least one playable video or audio
-  stream. Container and stream expectations are checked against actual FFprobe
-  results, never inferred only from filenames or successful process exit codes.
+- `expect_video` and `expect_audio` are explicit tri-state structural
+  requirements: `True` requires at least one stream of that kind, `False`
+  forbids it, and `None` does not constrain it. Every validated output still
+  requires at least one playable video or audio stream. Container, explicit
+  stream, and no-playable-stream requirements are checked against actual
+  FFprobe results, never inferred only from filenames or successful process
+  exit codes. Extractor-derived stream presence from `vcodec`/`acodec` is a
+  separate diagnostic and never substitutes for these explicit requirements.
 - Duration validation follows a **download-first** policy. Actual media
   duration (container duration or, when absent, the longest playable stream
   duration) is compared against a duration reference with a tolerance of one
@@ -409,43 +423,58 @@ parsers, and formatting helpers without writing output or depending on Rich.
   media with a diagnostic, while `strict_stream_durations=True` rejects it
   explicitly instead of silently treating it as a match.
   `ProcessedMedia` also exposes `duration_check`, `stream_check`,
-  `container_timeline_check`, `resolution_check`, and `codec_checks` for
-  inspectable processing results, and the CLI renders those diagnostics for
-  processed outputs in `download` and `process` without repeating checks
-  that are identical to already reported download diagnostics. `MediaStream`
-  exposes `start_time` and `frame_rate`
+  `container_timeline_check`, `stream_presence_checks`,
+  `resolution_check`, and `codec_checks` for inspectable processing results,
+  and the CLI renders those diagnostics for processed outputs in `download`
+  and `process` without repeating checks that are identical to already
+  reported download diagnostics. `MediaStream` exposes `start_time` and
+  `frame_rate`
   so an initial DTS offset is reconciled rather than treated as error;
   containers that report no per-stream durations, such as Matroska and WebM,
   skip the container-timeline reconciliation instead of guessing a
   convention.
-- Extractor-derived resolution and codec metadata is compared diagnostically.
-  `MediaFormat.width`, `height`, `vcodec`, and `acodec` (and extracted source
-  metadata dimensions) are source metadata expectations, not measured
-  properties of the output. Differences or unavailable evidence are recorded
-  in `ValidatedMedia.resolution_check` / `ValidatedMedia.codec_checks`,
-  `DownloadResult.resolution_checks` / `DownloadResult.codec_checks`, and
-  `ProcessedMedia.resolution_check` / `ProcessedMedia.codec_checks`, and
-  rendered as CLI notes. They never fail a usable output by default: for
-  example, 427×240 extractor metadata with an actual 426×240 output (or
-  853×480 versus 852×480) publishes with a diagnostic. Each check records
-  its provenance (`MetadataSource.FORMAT` for selected format metadata,
-  `WEBPAGE` for extracted source metadata, and `UNKNOWN` for other metadata
-  objects).
+- Extractor-derived stream presence, resolution, and codec metadata is
+  compared diagnostically. `MediaFormat.width`, `height`, `vcodec`, and
+  `acodec` (and extracted source metadata dimensions) are source metadata
+  observations, not measured properties of the output. Codec metadata is also
+  used only to infer an extractor expectation of stream presence: a recognized
+  codec indicates expected presence, `"none"` indicates expected absence,
+  missing codec metadata records no presence requirement, and `"unknown"` or
+  unrecognized codec names are uncertain rather than proof that a stream
+  exists. Differences or unavailable evidence are recorded in
+  `ValidatedMedia.stream_presence_checks`, `ValidatedMedia.resolution_check`,
+  and `ValidatedMedia.codec_checks` (and the corresponding plural fields on
+  `DownloadResult` and `ProcessedMedia`), and rendered as CLI notes. They
+  never fail a usable output by default: for example, 427×240 extractor
+  metadata with an actual 426×240 output, or an extractor-muxed format that
+  actually produced video-only media, publishes with diagnostics. Each check
+  records its provenance (`MetadataSource.FORMAT` for selected format
+  metadata, `WEBPAGE` for extracted source metadata, and `UNKNOWN` for other
+  metadata objects). Actual stream presence always comes from FFprobe
+  inspection of the validated output; CLI formatting suppresses duplicate
+  identical diagnostics but still renders materially different observations.
 - Explicit resolution validation is exact when `expected_width`,
   `expected_height`, or `expected_resolution` is supplied, and explicit
   codec validation is exact when `expected_video_codec` or
   `expected_audio_codec` is supplied. Explicit mismatches raise
   `OutputValidationError`; explicit expectations take precedence over
-  diagnostic metadata expectations. Source-measured remux checks remain
-  exact and fatal on mismatch, because they compare measured FFprobe
+  diagnostic metadata expectations, while an independent extractor
+  stream-presence observation remains diagnostic. Source-measured remux checks
+  remain exact and fatal on mismatch, because they compare measured FFprobe
   properties of the source with the remuxed output.
 - Codec validation uses one normalized comparison: aliases such as
   `avc1.640028`/`h264`, `mp4a.40.2`/`aac`, `vp09.00.31.08`/`vp9`,
-  `vp08`/`vp8`, and `vc-1`/`vc1` are equivalent; `"none"` requires the
-  corresponding stream to be absent. Genuinely different codecs still differ
-  (and remain fatal for explicit expectations). Extractor-derived codec
-  expectations that cannot be reliably compared are reported as
-  `MetadataOutcome.UNVERIFIABLE` diagnostics rather than integrity failures.
+  `vp08`/`vp8`, `vc-1`/`vc1`, and `ac-3`/`ac3` are equivalent; `"none"`
+  requires the corresponding stream to be absent. Genuinely different codecs
+  still differ (and remain fatal for explicit expectations). Extractor-derived
+  codec and presence expectations that cannot be reliably compared are
+  reported as `MetadataOutcome.UNVERIFIABLE` diagnostics rather than integrity
+  failures. Dolby Vision codec tags `dvh1` and `dvhe` are intentionally not
+  mapped to `hevc`: FFprobe's `codec_name` does not expose the Dolby Vision
+  profile/tag distinction this validator compares, so silently treating them
+  as `hevc` would lose meaningful information. Extractor-derived `dvh1`/`dvhe`
+  comparisons remain unverifiable diagnostics; an explicit
+  `expected_video_codec="dvh1"` or `"dvhe"` remains an exact comparison.
 - Optional `min_bitrate` and `max_bitrate` bounds are in bits per second.
   Validation uses the reported container bitrate, falling back to a bitrate
   derived from actual file size and duration or to reported stream bitrates.
@@ -530,12 +559,13 @@ parsers, and formatting helpers without writing output or depending on Rich.
   per-user ACLs. Success requires exit code zero and a non-empty, regular,
   non-symlink output inside that workspace. Before publication, FFprobe must
   confirm the actual target container and expected stream layout:
-  merged outputs require both video and audio, and remuxed outputs must
-  preserve the source's measured video and audio stream counts. Merged outputs
-  are additionally compared diagnostically against the selected extractor
-  video resolution and codec metadata; remuxed outputs are checked exactly
-  against the source's measured duration, resolution, and codecs when
-  reported. Publication uses an exclusive placeholder and atomic
+  merged outputs explicitly require both video and audio, and remuxed outputs
+  must preserve the source's measured video and audio stream counts. Merged
+  outputs are additionally compared diagnostically against the selected
+  extractor's stream-presence, video resolution, and codec metadata; remuxed
+  outputs are checked exactly against the source's measured duration,
+  resolution, and codecs when reported. Publication uses an exclusive
+  placeholder and atomic
   `os.replace`; when the private workspace and the
   destination are on different filesystems, a fully written exclusive staging
   file in the destination directory is identity-checked and atomically
@@ -680,9 +710,10 @@ available through the library and the CLI.
   for use by the extraction, download, FFmpeg, and validation layers. The CLI
   prints expected errors to standard error and returns meaningful exit codes.
 - **Download engine (library and CLI implemented):** downloads exact selected
-  formats through yt-dlp with safe collision-free output paths, known-size
+  formats through yt-dlp with safe collision-free output paths, known exact-size
   disk-space checks, completed-file verification, FFprobe container/stream
-  validation, failure cleanup, and structured error mapping. Separate
+  validation, failure cleanup, and structured error mapping. Approximate
+  extractor size estimates are advisory. Separate
   video/audio selections produce two verified files; `mediaforge-cli download`
   merges them by default through the existing FFmpeg processing workflow
   unless `--no-process` is specified. An optional structured
@@ -701,10 +732,11 @@ available through the library and the CLI.
   existence, nonzero size, readable container, expected container, actual
   video/audio streams, duration tolerance, explicit/measured resolution and
   codecs, and optional bitrate range before success is reported. Extractor
-  metadata resolution and codec differences are recorded diagnostically and
-  do not fail default publication. Download and processing workflows pass
-  extractor expectations as diagnostics and source-measured checks remain
-  exact; validation also covers single-file no-op processing results.
+  stream-presence, resolution, and codec differences are recorded
+  diagnostically and do not fail default publication. Download and processing
+  workflows pass extractor expectations as diagnostics and source-measured
+  checks remain exact; validation also covers single-file no-op processing
+  results.
 - **Rich terminal progress UX (library and CLI implemented):** an
   interactive, transient live display on standard error shows extraction
   stages, per-format download progress (downloaded/total size, percentage,
@@ -1681,7 +1713,9 @@ no duration, processing continues and progress is shown without a percentage.
   remain unredacted for compatibility; avoid logging them directly if they
   may contain secrets.
 - **Permission or disk space errors** — ensure the output directory is writable
-  and has enough free space for the estimated media size.
+  and has enough free space for the selected formats' known exact sizes.
+  Approximate extractor size estimates are advisory rather than preflight
+  rejection thresholds.
 
 ## Project structure
 

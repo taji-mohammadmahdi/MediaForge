@@ -22,6 +22,7 @@ from mediaforge_cli.cli._common import (
     render_processed_diagnostics,
     render_resolution_check,
     render_stream_check,
+    render_stream_presence_check,
 )
 from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
@@ -236,6 +237,12 @@ def _render_container_timeline_notes(console: Console, download: DownloadResult)
         render_container_timeline_check(console, check)
 
 
+def _render_stream_presence_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived stream-presence comparisons as diagnostics."""
+    for check in getattr(download, "stream_presence_checks", ()):
+        render_stream_presence_check(console, check)
+
+
 def _render_resolution_notes(console: Console, download: DownloadResult) -> None:
     """Report extractor-derived resolution comparisons as diagnostics."""
     for check in getattr(download, "resolution_checks", ()):
@@ -267,6 +274,7 @@ def render_download_result(
     _render_duration_notes(console, download)
     _render_stream_notes(console, download)
     _render_container_timeline_notes(console, download)
+    _render_stream_presence_notes(console, download)
     _render_resolution_notes(console, download)
     _render_codec_notes(console, download)
     if processed is not None:
@@ -286,6 +294,7 @@ def render_download_result(
             exclude_timeline=download.container_timeline_checks,
             exclude_resolution=getattr(download, "resolution_checks", ()),
             exclude_codecs=getattr(download, "codec_checks", ()),
+            exclude_presence=getattr(download, "stream_presence_checks", ()),
         )
     elif download.needs_merge and process_skipped:
         console.print(

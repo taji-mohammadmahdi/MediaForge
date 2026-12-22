@@ -6,7 +6,7 @@ mediaforge-cli is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: current release v1.0.6 — trustworthy download progress and `info`/`download` quality agreement, on top of the v1.0.5 redirected-source diagnosis, v1.0.4 HLS timeout propagation, v1.0.3 container correction, and v1.0.2 `mediaforge-cli` namespace migration.**
+> **Project status: current release v1.0.7 — a failed fragmented segment fails the download instead of yielding a truncated output, on top of the v1.0.6 trustworthy progress and `info`/`download` quality agreement, v1.0.5 redirected-source diagnosis, v1.0.4 HLS timeout propagation, v1.0.3 container correction, and v1.0.2 `mediaforge-cli` namespace migration.**
 > mediaforge-cli is a portfolio-quality cross-platform Python CLI media
 > downloader. The repository contains an installable package and implemented
 > core areas: domain error management, cross-platform filename handling,
@@ -683,10 +683,11 @@ ffprobe -version
 mediaforge-cli is distributed through
 [GitHub Releases](https://github.com/taji-mohammadmahdi/mediaforge-cli/releases)
 and [PyPI](https://pypi.org/project/mediaforge-cli/). This repository contains
-the v1.0.6 release, following the v1.0.5 redirected-source release, the v1.0.4
-HLS timeout release, the v1.0.3 HLS correction release, and the v1.0.2
-namespace-migration release; historical versions v1.0.0, v1.0.1, v1.0.2,
-v1.0.3, v1.0.4, and v1.0.5 remain available and unchanged.
+the v1.0.7 release, following the v1.0.6 progress-and-quality release, the
+v1.0.5 redirected-source release, the v1.0.4 HLS timeout release, the v1.0.3 HLS
+correction release, and the v1.0.2 namespace-migration release; historical
+versions v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, and v1.0.6 remain
+available and unchanged.
 
 The canonical identity is consistent everywhere:
 
@@ -712,13 +713,14 @@ python -m pip install --upgrade pip
 python -m pip install mediaforge-cli
 ```
 
-To install the v1.0.6 release explicitly:
+To install the v1.0.7 release explicitly:
 
 ```bash
-python -m pip install "mediaforge-cli==1.0.6"
+python -m pip install "mediaforge-cli==1.0.7"
 ```
 
-The v1.0.5 redirected-source release remains available as
+The v1.0.6 progress-and-quality release remains available as
+`mediaforge-cli==1.0.6`; the v1.0.5 redirected-source release remains available as
 `mediaforge-cli==1.0.5`; the v1.0.4 HLS timeout release remains available as
 `mediaforge-cli==1.0.4`; the v1.0.3 HLS correction release remains available as
 `mediaforge-cli==1.0.3`; the v1.0.2 namespace-migration release remains
@@ -737,9 +739,9 @@ then install the wheel or source distribution into a clean virtual environment:
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge_cli-1.0.6-py3-none-any.whl
+python -m pip install ./dist/mediaforge_cli-1.0.7-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge_cli-1.0.6.tar.gz
+# python -m pip install ./dist/mediaforge_cli-1.0.7.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -872,10 +874,10 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge_cli-1.0.6-py3-none-any.whl` — the pure-Python wheel
+- `dist/mediaforge_cli-1.0.7-py3-none-any.whl` — the pure-Python wheel
   containing the `mediaforge_cli` import package and `mediaforge-cli` console
   entry point, excluding tests, caches, virtual environments, and local media.
-- `dist/mediaforge_cli-1.0.6.tar.gz` — the source distribution containing the
+- `dist/mediaforge_cli-1.0.7.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 The distribution metadata name is `mediaforge-cli`; archive filenames use the
@@ -1721,8 +1723,10 @@ Known verification limits:
 
 The existing PyPI project is
 [mediaforge-cli](https://pypi.org/project/mediaforge-cli/) and remains the
-same project for versions 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.0.5, and 1.0.6. Version
-1.0.6 derives download progress from an authoritative denominator and widens
+same project for versions 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.0.5, 1.0.6, and 1.0.7.
+Version 1.0.7 fails a fragmented download whose segment cannot be retrieved,
+instead of publishing a truncated output; version 1.0.6 derives download
+progress from an authoritative denominator and widens
 `--quality` to every resolution `info` reports; version 1.0.5 reports a
 redirected media source as unavailable media with the extractor's wording
 preserved, instead of surfacing it as an authentication failure;
@@ -1790,12 +1794,13 @@ tags. Verify or change that environment in the repository's
 1. Confirm the `main` commit is green in the routine CI workflow.
 2. Confirm the PyPI Trusted Publisher uses repository `mediaforge-cli`,
    workflow `publish.yml`, and environment `pypi`.
-3. Create an annotated `v1.0.6` tag on the verified commit and push only that
-   tag (do not modify `v1.0.0`, `v1.0.1`, `v1.0.2`, or `v1.0.3`).
+3. Create an annotated `v1.0.7` tag on the verified commit and push only that
+   tag (do not modify `v1.0.0`, `v1.0.1`, `v1.0.2`, `v1.0.3`, `v1.0.4`, `v1.0.5`,
+   or `v1.0.6`).
 4. The `publish.yml` workflow builds and verifies the distributions; approve
    the `pypi` environment deployment when prompted.
 5. Verify the PyPI project page and run
-   `python -m pip install mediaforge-cli==1.0.6` in a clean virtual
+   `python -m pip install mediaforge-cli==1.0.7` in a clean virtual
    environment, then verify `mediaforge-cli --version`, `mediaforge-cli --help`,
    and `import mediaforge_cli`.
 6. Confirm the existing `v1.0.0`, `v1.0.1`, `v1.0.2`, and `v1.0.3` tags and GitHub
@@ -1803,6 +1808,9 @@ tags. Verify or change that environment in the repository's
 
 ## Release preparation
 
+mediaforge-cli v1.0.7 fails a fragmented (HLS/DASH) download whose segment
+cannot be retrieved, instead of letting yt-dlp skip the segment and publish a
+truncated output as a completed one; complete downloads are unaffected.
 mediaforge-cli v1.0.6 reports download progress from an authoritative
 denominator (exact totals or exact fragment counters) so a revised byte estimate
 cannot move completion backwards, and accepts any resolution `info` displays as
@@ -1854,7 +1862,7 @@ Release checklist:
    environment deployment, and verify the PyPI project page. Do not reuse the
    historical `v1.0.0` or `v1.0.1` tags for a new publication.
 
-The v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, and v1.0.6 releases use the stable
+The v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, v1.0.6, and v1.0.7 releases use the stable
 `Development Status :: 5 - Production/Stable` classifier. Routine CI does not
 publish packages, create tags, or create GitHub Releases.
 

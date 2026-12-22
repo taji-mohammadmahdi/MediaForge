@@ -4,6 +4,64 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.7] - 2026-12-22
+
+### Fixed
+
+- **A failed fragmented (HLS/DASH) segment now fails the download instead of
+  producing an output that looks complete.** `_build_download_options` did not
+  set `skip_unavailable_fragments`, so yt-dlp's own default applied: a segment
+  that could not be fetched after its retries was skipped, and the download was
+  still reported as finished. Because MediaForge also left `fragment_retries`
+  unset, the library default of zero retries meant a single transient segment
+  failure was enough. Two user-visible outcomes followed, and both are covered
+  by regression tests:
+  - when the failed segment had already written data, yt-dlp left
+    `<output>.part-Frag<N>.part` beside the truncated file and the operation
+    failed at the end with `Download left partial-download files for: …`,
+    which named a temporary path and said nothing about the lost segment;
+  - when the failed segment produced no data at all (for example an HTTP 404
+    for one segment), nothing was left behind, so the incomplete file passed
+    verification and was published as a successful download.
+  MediaForge now passes `skip_unavailable_fragments=False`, so yt-dlp raises
+  for the unreachable segment and the operation fails before anything is
+  published: no truncated output, no leftover fragment temporary file, and the
+  reported error is the actual transfer failure. Complete downloads are
+  unaffected, including the existing container correction for native HLS
+  MPEG-TS output.
+- The failure was investigated rather than guessed: the reported command ran a
+  virtual environment that has `mediaforge-cli` 1.0.6 installed, and that
+  installed package is byte-identical to this repository, so a checkout
+  mismatch is ruled out. A local fixture serving a four-segment playlist with
+  one failing segment reproduced both outcomes above with real yt-dlp, and
+  confirmed that the option change makes yt-dlp raise instead.
+
+### Changed
+
+- Estimated progress for a fragmented download could reach the end of the bar
+  even though a segment had been skipped, because yt-dlp accounted for the
+  skipped segment as progressed. Progress reporting itself is unchanged, but
+  the skipped segment no longer exists to be counted: the transfer now stops
+  at the segment that failed.
+
+### Testing
+
+- Added `tests/test_fragment_integrity.py`, which serves a synthetic
+  four-segment HLS playlist over loopback and downloads it with real yt-dlp,
+  FFmpeg, and FFprobe. It covers a segment whose body is cut short
+  (`truncated`) and a segment that returns 404 (`missing`): both must fail
+  with a domain error, name no temporary workspace path, and leave the output
+  directory empty. A third case checks that a complete fragmented download
+  still publishes one validated MP4 with no leftovers. Both failure cases were
+  run against the previous behaviour: the 404 case returned a successful
+  result holding a truncated file, and the truncated-body case failed with
+  `Download left partial-download files for: …` — the reported message.
+- Added a downloader unit test for the exact artifact from the report,
+  `<name>.part-Frag3.part`, asserting that it is still recognized as a partial
+  download and cleaned up.
+- The existing safe-options test now asserts `skip_unavailable_fragments` is
+  disabled.
+
 ## [1.0.6] - 2026-12-21
 
 ### Fixed

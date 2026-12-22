@@ -181,7 +181,7 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         downloader_module,
         "validate_media",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: SimpleNamespace(duration_check=None),
     )
     monkeypatch.setattr(
         downloader_module,
@@ -1658,7 +1658,11 @@ def install_concurrent_ytdlp(
         "find_ffprobe",
         lambda executable=None: Path("/fake/tools/ffprobe"),
     )
-    monkeypatch.setattr(downloader_module, "validate_media", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        downloader_module,
+        "validate_media",
+        lambda *args, **kwargs: SimpleNamespace(duration_check=None),
+    )
     return FakeYoutubeDL
 
 
@@ -1712,6 +1716,7 @@ _PROCESS_DOWNLOAD_CHILD = r"""
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from mediaforge_cli import downloader as downloader_module
 from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
@@ -1752,7 +1757,7 @@ downloader_module.YoutubeDL = FakeYoutubeDL
 downloader_module.find_ffprobe = (
     lambda executable=None: Path("/fake/tools/ffprobe")
 )
-downloader_module.validate_media = lambda *args, **kwargs: None
+downloader_module.validate_media = lambda *args, **kwargs: SimpleNamespace(duration_check=None)
 
 fmt = MediaFormat(
     format_id="18",

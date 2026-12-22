@@ -475,7 +475,7 @@ class TestDurationValidation:
             probe_payload(
                 duration=None,
                 streams=[
-                    video_stream(0, duration="10.0"),
+                    video_stream(0, duration="12.0"),
                     audio_stream(1, duration="12.0"),
                 ],
             )

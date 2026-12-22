@@ -21,6 +21,7 @@ from mediaforge_cli.downloader import (
     DownloadedFile,
     download_media,
 )
+from mediaforge_cli.duration import DurationExactness, DurationReference, DurationSource
 from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
@@ -45,6 +46,11 @@ from mediaforge_cli.validation import (
 
 VALID_URL = "https://example.com/watch?v=abc123"
 FAKE_FFPROBE = Path("/fake/tools/ffprobe")
+WEBPAGE_REFERENCE = DurationReference(
+    12.5,
+    source=DurationSource.WEBPAGE,
+    exactness=DurationExactness.APPROXIMATE,
+)
 FAKE_FFMPEG = Path("/fake/tools/ffmpeg")
 MP4_FORMAT_NAME = "mov,mp4,m4a,3gp,3g2,mj2"
 MKV_FORMAT_NAME = "matroska,webm"
@@ -193,7 +199,7 @@ class FakeDownloaderProbe:
             self.on_validate(resolved, kwargs)
         if self.error is not None:
             raise self.error
-        return None
+        return SimpleNamespace(duration_check=None)
 
 
 @pytest.fixture
@@ -365,6 +371,7 @@ class FakeWorkflow:
             video_streams=self.source_inspection.video_streams,
             audio_streams=self.source_inspection.audio_streams,
             size_bytes=len(self.content),
+            duration_check=None,
         )
         monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", self._find)
         monkeypatch.setattr(ffmpeg_module.subprocess, "run", self._run)
@@ -1278,7 +1285,7 @@ class TestDownloaderValidationIntegration:
                         True,
                         True,
                         {
-                            "expected_duration": 12.5,
+                            "duration_reference": WEBPAGE_REFERENCE,
                             "expected_width": 64,
                             "expected_height": 48,
                             "expected_video_codec": "avc1",
@@ -1296,7 +1303,7 @@ class TestDownloaderValidationIntegration:
                         False,
                         True,
                         {
-                            "expected_duration": 12.5,
+                            "duration_reference": WEBPAGE_REFERENCE,
                             "expected_video_codec": "none",
                             "expected_audio_codec": "mp4a",
                         },
@@ -1315,7 +1322,7 @@ class TestDownloaderValidationIntegration:
                         True,
                         False,
                         {
-                            "expected_duration": 12.5,
+                            "duration_reference": WEBPAGE_REFERENCE,
                             "expected_width": 64,
                             "expected_height": 48,
                             "expected_video_codec": "avc1",
@@ -1327,7 +1334,7 @@ class TestDownloaderValidationIntegration:
                         False,
                         True,
                         {
-                            "expected_duration": 12.5,
+                            "duration_reference": WEBPAGE_REFERENCE,
                             "expected_video_codec": "none",
                             "expected_audio_codec": "mp4a",
                         },
@@ -1422,7 +1429,7 @@ class TestDownloaderValidationIntegration:
                 "expect_video": True,
                 "expect_audio": None,
                 "ffprobe_executable": FAKE_FFPROBE,
-                "expected_duration": 12.5,
+                "duration_reference": WEBPAGE_REFERENCE,
                 "expected_video_codec": "avc1",
             },
             {
@@ -1430,7 +1437,7 @@ class TestDownloaderValidationIntegration:
                 "expect_video": None,
                 "expect_audio": True,
                 "ffprobe_executable": FAKE_FFPROBE,
-                "expected_duration": 12.5,
+                "duration_reference": WEBPAGE_REFERENCE,
                 "expected_audio_codec": "mp4a",
             },
         ]
@@ -1775,7 +1782,7 @@ class TestFFmpegValidationIntegration:
                 True,
                 True,
                 {
-                    "expected_duration": 12.5,
+                    "duration_reference": WEBPAGE_REFERENCE,
                     "expected_width": 64,
                     "expected_height": 48,
                     "expected_video_codec": "avc1",
@@ -1789,7 +1796,7 @@ class TestFFmpegValidationIntegration:
                 False,
                 True,
                 {
-                    "expected_duration": 12.5,
+                    "duration_reference": WEBPAGE_REFERENCE,
                     "expected_video_codec": "none",
                     "expected_audio_codec": "mp4a",
                 },
@@ -1801,7 +1808,7 @@ class TestFFmpegValidationIntegration:
                 True,
                 False,
                 {
-                    "expected_duration": 12.5,
+                    "duration_reference": WEBPAGE_REFERENCE,
                     "expected_width": 64,
                     "expected_height": 48,
                     "expected_video_codec": "avc1",
@@ -1870,7 +1877,7 @@ class TestFFmpegValidationIntegration:
                 True,
                 None,
                 {
-                    "expected_duration": 12.5,
+                    "duration_reference": WEBPAGE_REFERENCE,
                     "expected_video_codec": "avc1",
                 },
             ),
@@ -1885,7 +1892,7 @@ class TestFFmpegValidationIntegration:
                 None,
                 True,
                 {
-                    "expected_duration": 12.5,
+                    "duration_reference": WEBPAGE_REFERENCE,
                     "expected_audio_codec": "mp4a",
                 },
             ),

@@ -81,6 +81,12 @@ from mediaforge_cli.extraction import (
     validate_media_url,
     validate_socket_timeout,
 )
+from mediaforge_cli.duration import (
+    DurationCheck,
+    DurationExactness,
+    DurationReference,
+    DurationSource,
+)
 from mediaforge_cli.filenames import (
     DEFAULT_FILENAME_STEM,
     MAX_FILENAME_BYTES,
@@ -265,6 +271,11 @@ class DownloadResult:
         output_dir: Absolute destination directory containing the outputs.
         files: Verified downloaded files in selection order (video, then audio).
         completed: Whether the download operation completed successfully.
+        duration_checks: Duration comparisons performed for the downloaded
+            files, in selection order. A check whose outcome is
+            :attr:`DurationOutcome.ACCEPTED_METADATA_DRIFT` records that the
+            media was published even though its duration differs from an
+            approximate reference such as the website's duration.
     """
 
     metadata: MediaMetadata
@@ -272,6 +283,7 @@ class DownloadResult:
     output_dir: Path
     files: tuple[DownloadedFile, ...]
     completed: bool = True
+    duration_checks: tuple[DurationCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -293,6 +305,13 @@ class DownloadResult:
                 )
         if not isinstance(self.completed, bool):
             raise DownloadError("Download result completed must be a boolean")
+        if not isinstance(self.duration_checks, tuple):
+            raise DownloadError("Download result duration_checks must be a tuple")
+        for check in self.duration_checks:
+            if not isinstance(check, DurationCheck):
+                raise DownloadError(
+                    "Download result duration_checks must contain DurationCheck instances"
+                )
 
     @property
     def paths(self) -> tuple[Path, ...]:
@@ -1158,10 +1177,39 @@ def _publish_downloads(
     ]
 
 
+def _duration_reference(
+    metadata: MediaMetadata,
+    fmt: MediaFormat,
+) -> DurationReference | None:
+    """Choose the most precise duration reference available for a format.
+
+    A duration reported for the selected format describes the exact rendition
+    being downloaded and is therefore an exact reference. Failing that, the
+    extractor's duration describes the media item as a whole, may be rounded
+    to whole seconds, and can differ from the rendition the site serves, so it
+    is only an approximate reference. When neither is available no duration
+    expectation is applied at all.
+    """
+    if fmt.duration is not None:
+        return DurationReference(
+            fmt.duration,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.EXACT,
+        )
+    if metadata.duration is not None:
+        return DurationReference(
+            metadata.duration,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+    return None
+
+
 def _format_validation_expectations(metadata: MediaMetadata, fmt: MediaFormat) -> dict[str, Any]:
     expectations: dict[str, Any] = {}
-    if metadata.duration is not None:
-        expectations["expected_duration"] = metadata.duration
+    reference = _duration_reference(metadata, fmt)
+    if reference is not None:
+        expectations["duration_reference"] = reference
     if fmt.width is not None:
         expectations["expected_width"] = fmt.width
     if fmt.height is not None:
@@ -1375,6 +1423,7 @@ def download_media(
             validated_stem,
         )
         downloaded: list[DownloadedFile] = []
+        duration_checks: list[DurationCheck] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1422,7 +1471,9 @@ def download_media(
             }
             if validated_process_timeout is not None:
                 validation_kwargs["timeout"] = validated_process_timeout
-            validate_media(downloaded_file.path, **validation_kwargs)
+            validated = validate_media(downloaded_file.path, **validation_kwargs)
+            if validated.duration_check is not None:
+                duration_checks.append(validated.duration_check)
         final_files = _publish_downloads(downloaded, plans, directory, published)
     except BaseException as exc:
         if os.name == "nt":
@@ -1451,4 +1502,5 @@ def download_media(
         output_dir=directory,
         files=tuple(final_files),
         completed=True,
+        duration_checks=tuple(duration_checks),
     )

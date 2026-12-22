@@ -319,11 +319,12 @@ parsers, and formatting helpers without writing output or depending on Rich.
   expect_audio=None, expected_duration=None, duration_tolerance=1.0,
   expected_width=None, expected_height=None, expected_resolution=None,
   expected_video_codec=None, expected_audio_codec=None, min_bitrate=None,
-  max_bitrate=None, expected_metadata=None, ffprobe_executable=None,
-  timeout=None)` performs the inspection and enforces optional container,
-  stream, duration, resolution, codec, and bitrate expectations. On success it
-  returns an immutable `ValidatedMedia`; validation failures raise
-  `OutputValidationError`.
+  max_bitrate=None, expected_metadata=None, duration_reference=None,
+  stream_duration_tolerance=1.0, ffprobe_executable=None, timeout=None)`
+  performs the inspection and enforces optional container, stream, duration,
+  resolution, codec, and bitrate expectations. On success it returns an
+  immutable `ValidatedMedia` carrying the `DurationCheck` that was applied;
+  validation failures raise `OutputValidationError`.
 - `MediaMetadata` / `MediaInspection` expose the resolved `path`, raw
   `format_name`, `format_names`, `format_long_name`, canonical `container`,
   duration, actual `size_bytes`, all `streams`, `video_streams`,
@@ -349,9 +350,32 @@ parsers, and formatting helpers without writing output or depending on Rich.
   stream. Container and stream expectations are checked against actual FFprobe
   results, never inferred only from filenames or successful process exit codes.
 - Duration validation compares actual media duration (container duration or,
-  when absent, the longest playable stream duration) against
-  `expected_duration` with a tolerance of one second by default; a different
-  non-negative `duration_tolerance` may be supplied.
+  when absent, the longest playable stream duration) against a duration
+  reference with a tolerance of one second by default, widened to at least two
+  video frame intervals when the frame rate is known; a different non-negative
+  `duration_tolerance` may be supplied. The reference carries its provenance
+  through `DurationReference(seconds, source, exactness)`, where the source is
+  `format`, `webpage`, `container`, or `caller`. An `exact` reference (a
+  per-format or container duration, or a bare `expected_duration` number) is
+  validated symmetrically, so both a shortfall and a surplus beyond the
+  tolerance fail. An `approximate` reference such as a website's item-level
+  duration fails only when the media is shorter than the claim beyond the
+  tolerance, because a site value smaller than the media it serves cannot
+  indicate missing content; a longer media duration is accepted and recorded
+  as `DurationOutcome.ACCEPTED_METADATA_DRIFT` in `ValidatedMedia` and
+  `DownloadResult.duration_checks` rather than silently discarded. Valid media
+  whose duration FFprobe cannot report raises `MediaCompletenessError`, which
+  states that completeness could not be verified and is distinct from an
+  invalid media format.
+- A duration comparison is never the only evidence that an output is complete.
+  Independently of any reference, `validate_media` rejects media whose own
+  streams are inconsistent: the primary audio and video durations must agree
+  within `stream_duration_tolerance` (one second by default), and the container
+  duration must agree with the playable span implied by the stream timestamps
+  when FFprobe reports them. `MediaStream` exposes `start_time` and
+  `frame_rate` so an initial DTS offset is reconciled rather than treated as
+  error; containers that report no per-stream durations, such as Matroska and
+  WebM, skip the reconciliation instead of guessing a convention.
 - Resolution validation checks exact width and/or height when
   `expected_width`, `expected_height`, or `expected_resolution` is supplied.
 - Codec validation compares normalized codec names and accepts common FFprobe

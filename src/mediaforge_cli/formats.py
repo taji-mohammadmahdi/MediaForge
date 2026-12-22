@@ -65,6 +65,12 @@ class MediaFormat:
     Instances are usually created from raw yt-dlp format dictionaries with
     :meth:`from_ytdlp`, but can also be constructed directly with normalized
     field values. Numeric fields, when provided, must be positive.
+
+    ``duration`` is the duration yt-dlp reports for this specific format, when
+    the extractor provides one. Most extractors report duration only for the
+    media item as a whole, so it is usually ``None``; when it is present it
+    describes the exact rendition and can therefore serve as an exact
+    duration reference instead of the item-level webpage value.
     """
 
     format_id: str
@@ -82,6 +88,7 @@ class MediaFormat:
     filesize_approx: int | None = None
     protocol: str | None = None
     format_note: str | None = None
+    duration: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.format_id, str):
@@ -127,7 +134,7 @@ class MediaFormat:
             elif value <= 0:
                 raise InvalidFormatError(f"{field_name} must be a positive integer or None")
 
-        for field_name in ("fps", "tbr", "vbr", "abr"):
+        for field_name in ("fps", "tbr", "vbr", "abr", "duration"):
             value = getattr(self, field_name)
             if value is None:
                 continue
@@ -189,6 +196,7 @@ class MediaFormat:
             filesize_approx=_coerce_positive_int(data.get("filesize_approx")),
             protocol=_coerce_text(data.get("protocol")),
             format_note=_coerce_text(data.get("format_note")),
+            duration=_coerce_positive_float(data.get("duration")),
         )
 
     @property

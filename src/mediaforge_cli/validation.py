@@ -38,11 +38,21 @@ from mediaforge_cli._subprocess import (
     PROBE_STDOUT_LIMIT,
     run_bounded_subprocess,
 )
+from mediaforge_cli.duration import (
+    DEFAULT_DURATION_TOLERANCE,
+    DurationCheck,
+    DurationExactness,
+    DurationOutcome,
+    DurationReference,
+    DurationSource,
+    compare_durations,
+)
 from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
+    MediaCompletenessError,
     MediaForgeError,
     MediaNotFoundError,
     OutputValidationError,
@@ -51,6 +61,11 @@ from mediaforge_cli.errors import (
 
 __all__ = [
     "DEFAULT_DURATION_TOLERANCE",
+    "DurationCheck",
+    "DurationExactness",
+    "DurationOutcome",
+    "DurationReference",
+    "DurationSource",
     "ExpectedMediaMetadata",
     "MediaInspection",
     "MediaMetadata",
@@ -61,8 +76,13 @@ __all__ = [
     "validate_media",
 ]
 
-DEFAULT_DURATION_TOLERANCE = 1.0
-"""Default duration tolerance in seconds for output validation."""
+STREAM_DURATION_TOLERANCE = 1.0
+"""Default tolerance in seconds for audio/video duration agreement."""
+
+CONTAINER_DURATION_TOLERANCE = 0.5
+"""Default tolerance in seconds for container/stream timeline agreement."""
+
+_COMPARISON_EPSILON = 1e-9
 
 _INVALID_MEDIA_PATTERNS = (
     "invalid data found",
@@ -200,6 +220,14 @@ class MediaStream:
         sample_rate: Audio sample rate in Hz, if reported.
         channels: Audio channel count, if reported.
         duration: Stream duration in seconds, if reported positively.
+        start_time: First presentation timestamp of the stream in seconds, if
+            reported. Negative and zero values are preserved: containers
+            legitimately start at a non-zero offset (for example MPEG-TS
+            streams begin after an initial decoder delay), and that offset is
+            needed to reconcile container duration with stream durations.
+        frame_rate: Average frame rate in frames per second for video streams,
+            if reported positively. It is used only to derive a frame-aware
+            duration tolerance and never to reject media on its own.
         attached_pic: Whether the stream is embedded cover art or artwork
             rather than a playable video stream.
         bit_rate: Stream bitrate in bits per second, if reported positively.
@@ -215,6 +243,8 @@ class MediaStream:
     sample_rate: int | None = None
     channels: int | None = None
     duration: float | None = None
+    start_time: float | None = None
+    frame_rate: float | None = None
     attached_pic: bool = False
     bit_rate: int | None = None
 
@@ -255,6 +285,21 @@ class MediaStream:
                 raise ValueError("MediaStream duration must be a positive finite number")
             if isinstance(self.duration, int):
                 object.__setattr__(self, "duration", duration)
+        for field_name in ("start_time", "frame_rate"):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"MediaStream {field_name} must be a number or None")
+            try:
+                number = float(value)
+            except OverflowError:
+                raise ValueError(f"MediaStream {field_name} must be a finite number") from None
+            if not math.isfinite(number):
+                raise ValueError(f"MediaStream {field_name} must be a finite number")
+            if field_name == "frame_rate" and number <= 0:
+                raise ValueError("MediaStream frame_rate must be a positive finite number")
+            object.__setattr__(self, field_name, number)
         if not isinstance(self.attached_pic, bool):
             raise TypeError("MediaStream attached_pic must be a boolean")
 
@@ -478,6 +523,7 @@ class ValidatedMedia:
     """Result of successfully validating a media output file."""
 
     inspection: MediaInspection
+    duration_check: DurationCheck | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.inspection, MediaMetadata):
@@ -486,6 +532,8 @@ class ValidatedMedia:
             raise ValueError("ValidatedMedia inspection must include a path")
         if self.inspection.size_bytes is None:
             raise ValueError("ValidatedMedia inspection must include size_bytes")
+        if self.duration_check is not None and not isinstance(self.duration_check, DurationCheck):
+            raise TypeError("ValidatedMedia duration_check must be a DurationCheck or None")
 
     @property
     def metadata(self) -> MediaMetadata:
@@ -664,6 +712,21 @@ def _validate_expected_duration(value: object) -> float | None:
     if not math.isfinite(number) or number <= 0:
         raise ValueError("expected_duration must be a positive finite number or None")
     return number
+
+
+def _validate_duration_reference(
+    value: object,
+    *,
+    expected_duration: float | None,
+) -> DurationReference | None:
+    """Validate an optional provenance-aware duration reference."""
+    if value is None:
+        return None
+    if not isinstance(value, DurationReference):
+        raise TypeError("duration_reference must be a DurationReference instance or None")
+    if expected_duration is not None:
+        raise ValueError("expected_duration conflicts with duration_reference")
+    return value
 
 
 def _validate_duration_tolerance(value: object) -> float:
@@ -968,6 +1031,53 @@ def _parse_optional_positive_float(value: Any) -> float | None:
     return number
 
 
+def _parse_optional_finite_float(value: Any) -> float | None:
+    """Parse an optional finite float, preserving zero and negative values.
+
+    Stream timestamps legitimately start at zero or at a negative offset, so
+    unlike :func:`_parse_optional_positive_float` this helper keeps them.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            number = float(value.strip())
+        else:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _parse_frame_rate(value: Any) -> float | None:
+    """Parse an FFprobe frame rate such as ``"30000/1001"`` or ``"25"``.
+
+    FFprobe reports frame rates as fractions, and uses ``"0/0"`` when the rate
+    is unknown or variable in a way it cannot express. Unusable values are
+    treated as unknown rather than as an error, because the rate only widens a
+    tolerance and never gates acceptance on its own.
+    """
+    if isinstance(value, str):
+        numerator_text, separator, denominator_text = value.strip().partition("/")
+        if separator:
+            try:
+                numerator = float(numerator_text)
+                denominator = float(denominator_text)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(numerator) or not math.isfinite(denominator):
+                return None
+            if denominator <= 0 or numerator <= 0:
+                return None
+            return numerator / denominator
+    number = _parse_optional_positive_float(value)
+    return number
+
+
 def _invalid_probe_payload(path: Path, detail: str) -> InvalidMediaFormatError:
     return InvalidMediaFormatError(f"FFprobe returned invalid inspection data for {path}: {detail}")
 
@@ -998,6 +1108,8 @@ def _parse_stream(raw: object, path: Path) -> MediaStream:
         sample_rate=_parse_optional_positive_int(raw.get("sample_rate")),
         channels=_parse_optional_positive_int(raw.get("channels")),
         duration=_parse_optional_positive_float(raw.get("duration")),
+        start_time=_parse_optional_finite_float(raw.get("start_time")),
+        frame_rate=_parse_frame_rate(raw.get("avg_frame_rate")),
         attached_pic=attached_pic,
         bit_rate=_parse_optional_positive_int(raw.get("bit_rate")),
     )
@@ -1157,6 +1269,101 @@ def _effective_duration(metadata: MediaMetadata) -> float | None:
     return max(durations)
 
 
+def _frame_interval(metadata: MediaMetadata) -> float | None:
+    """Duration of one frame of the primary video stream, if known."""
+    video = metadata.primary_video_stream
+    if video is None or video.frame_rate is None:
+        return None
+    return 1.0 / video.frame_rate
+
+
+def _timeline_span(metadata: MediaMetadata) -> float | None:
+    """Playable span implied by stream timestamps, if fully reported.
+
+    FFprobe's container duration follows one of two conventions depending on
+    the demuxer: it is either the latest stream end timestamp, or the span
+    from the earliest start timestamp to the latest end timestamp. MPEG-TS
+    uses the span convention, which is why the earliest start is subtracted
+    here; for containers whose streams start at zero the two are identical.
+
+    The reconciliation needs both a start timestamp and a duration for at
+    least one playable stream. Matroska and WebM report stream durations as
+    unavailable, and some streams have no timestamps at all; in those cases
+    the container/stream relationship cannot be checked and ``None`` is
+    returned rather than assuming a convention.
+    """
+    spans = [
+        (stream.start_time, stream.duration)
+        for stream in (*metadata.video_streams, *metadata.audio_streams)
+        if stream.start_time is not None and stream.duration is not None
+    ]
+    if not spans:
+        return None
+    earliest = min(start for start, _duration in spans)
+    latest_end = max(start + duration for start, duration in spans)
+    return latest_end - earliest
+
+
+def _validate_stream_consistency(
+    metadata: MediaMetadata,
+    *,
+    stream_duration_tolerance: float,
+) -> None:
+    """Reject outputs whose own stream timeline is internally inconsistent.
+
+    These checks are independent of any external duration reference. They
+    exist so that a duration comparison against approximate metadata can never
+    be the only evidence that a download is complete: a file may be longer
+    than a site claims and still be structurally broken.
+
+    Two relationships are checked when the metadata needed for them exists:
+
+    * Audio and video must describe the same span of media. The primary video
+      and primary audio streams are compared; additional audio tracks are not
+      held to the primary track because multi-track files legitimately differ.
+    * The container duration must agree with the playable span implied by the
+      stream timestamps. This catches a container that claims more media than
+      its streams contain, which is what a truncated file with a stale header
+      looks like.
+
+    Missing timing metadata is never treated as a failure: the check is
+    skipped and completeness rests on the other checks, because guessing a
+    convention would reject valid files from containers that report no
+    per-stream durations.
+    """
+    path = metadata.path
+    video = metadata.primary_video_stream
+    audio = metadata.primary_audio_stream
+    if (
+        video is not None
+        and audio is not None
+        and video.duration is not None
+        and audio.duration is not None
+    ):
+        difference = abs(video.duration - audio.duration)
+        if difference > stream_duration_tolerance + _COMPARISON_EPSILON:
+            raise OutputValidationError(
+                f"Output media audio and video durations disagree for {path}: "
+                f"video stream reports {video.duration:g} seconds but audio "
+                f"stream reports {audio.duration:g} seconds (tolerance "
+                f"{stream_duration_tolerance:g} seconds)"
+            )
+
+    if metadata.duration is None:
+        return
+    span = _timeline_span(metadata)
+    if span is None:
+        return
+    tolerance = max(CONTAINER_DURATION_TOLERANCE, 2 * (_frame_interval(metadata) or 0.0))
+    if abs(metadata.duration - span) > tolerance + _COMPARISON_EPSILON:
+        raise OutputValidationError(
+            f"Output media container duration is inconsistent with its streams for "
+            f"{path}: FFprobe reported {metadata.duration:g} seconds of container "
+            f"duration but the stream timeline spans {span:g} seconds "
+            f"(tolerance {tolerance:g} seconds)"
+        )
+
+
 def _effective_bitrate(metadata: MediaMetadata) -> int | None:
     if metadata.bitrate is not None:
         return metadata.bitrate
@@ -1264,7 +1471,7 @@ def _validate_audio_codec(
 def _validate_technical_expectations(
     metadata: MediaMetadata,
     *,
-    expected_duration: float | None,
+    duration_reference: DurationReference | None,
     duration_tolerance: float,
     expected_width: int | None,
     expected_height: int | None,
@@ -1272,22 +1479,36 @@ def _validate_technical_expectations(
     expected_audio_codec: str | None,
     min_bitrate: float | None,
     max_bitrate: float | None,
-) -> None:
+) -> DurationCheck | None:
     path = metadata.path
-    if expected_duration is not None:
+    duration_check: DurationCheck | None = None
+    if duration_reference is not None:
         actual_duration = _effective_duration(metadata)
-        if actual_duration is None:
-            raise OutputValidationError(
+        duration_check = compare_durations(
+            duration_reference,
+            actual_duration,
+            tolerance=duration_tolerance,
+            frame_interval=_frame_interval(metadata),
+        )
+        if duration_check.outcome is DurationOutcome.UNVERIFIABLE:
+            raise MediaCompletenessError(
                 f"Output media duration could not be determined for {path}: "
-                f"expected {expected_duration:g} seconds"
+                f"completeness cannot be verified against the expected "
+                f"{duration_reference.seconds:g} seconds from the "
+                f"{duration_reference.source.value} reference"
             )
-        difference = abs(actual_duration - expected_duration)
-        if difference > duration_tolerance + 1e-9:
+        if duration_check.outcome is DurationOutcome.MISMATCH:
+            difference = duration_check.difference or 0.0
+            if difference < 0:
+                detail = f"the media is {abs(difference):g} seconds shorter than the reference"
+            else:
+                detail = f"the media is {difference:g} seconds longer than the reference"
             raise OutputValidationError(
                 f"Output media duration mismatch for {path}: expected "
-                f"{expected_duration:g} seconds (tolerance "
-                f"{duration_tolerance:g} seconds), but FFprobe reported "
-                f"{actual_duration:g} seconds"
+                f"{duration_check.expected:g} seconds (tolerance "
+                f"{duration_check.tolerance:g} seconds) from the "
+                f"{duration_reference.source.value} reference, but FFprobe reported "
+                f"{duration_check.actual:g} seconds; {detail}"
             )
     if expected_width is not None or expected_height is not None:
         if not metadata.has_video:
@@ -1322,6 +1543,7 @@ def _validate_technical_expectations(
                 f"Output media bitrate is above the maximum for {path}: "
                 f"{actual_bitrate} bps > {_bitrate_label(max_bitrate)} bps"
             )
+    return duration_check
 
 
 def validate_media(
@@ -1340,6 +1562,8 @@ def validate_media(
     min_bitrate: float | None = None,
     max_bitrate: float | None = None,
     expected_metadata: ExpectedMediaMetadata | None = None,
+    duration_reference: DurationReference | None = None,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
 ) -> ValidatedMedia:
@@ -1351,15 +1575,30 @@ def validate_media(
     container compatible with the expected label, and verify technical
     properties of the generated media without re-encoding it.
 
-    Duration is compared against ``expected_duration`` with a default
-    tolerance of :data:`DEFAULT_DURATION_TOLERANCE` (one second). Resolution
-    is compared exactly when ``expected_width`` and/or ``expected_height``
-    (or ``expected_resolution``) are supplied. Codec expectations accept
-    common FFprobe and yt-dlp aliases such as ``"avc1.640028"`` for ``h264``
-    and ``"mp4a.40.2"`` for ``aac``; ``"none"`` requires the stream to be
-    absent. Bitrate bounds are in bits per second and are optional. Any kind
-    of expectation derived from ``expected_metadata`` is used only when the
-    corresponding explicit argument is omitted.
+    Duration is compared against ``duration_reference`` (or, for compatibility,
+    a bare ``expected_duration`` number) with a default tolerance of
+    :data:`DEFAULT_DURATION_TOLERANCE` (one second), widened to at least two
+    video frames when the frame rate is known. A reference carries its
+    provenance: an approximate reference such as a website's item-level
+    duration fails only when the media is shorter than the claimed duration,
+    because a site value smaller than the media it serves cannot indicate
+    missing content; a longer media duration is accepted and reported through
+    :attr:`ValidatedMedia.duration_check`. An exact reference is validated
+    symmetrically.
+
+    Independently of any reference, the file's own streams must be internally
+    consistent: audio and video must describe the same span of media, and the
+    container duration must agree with the span implied by stream timestamps
+    when those timestamps are reported.
+
+    Resolution is compared exactly when ``expected_width`` and/or
+    ``expected_height`` (or ``expected_resolution``) are supplied. Codec
+    expectations accept common FFprobe and yt-dlp aliases such as
+    ``"avc1.640028"`` for ``h264`` and ``"mp4a.40.2"`` for ``aac``; ``"none"``
+    requires the stream to be absent. Bitrate bounds are in bits per second
+    and are optional. Any kind of expectation derived from
+    ``expected_metadata`` is used only when the corresponding explicit
+    argument is omitted.
 
     Args:
         path: Path to the output media file to validate.
@@ -1370,9 +1609,13 @@ def validate_media(
             requirement. Embedded cover artwork is not treated as video.
         expect_audio: ``True`` requires at least one audio stream, ``False``
             forbids audio streams, and ``None`` imposes no requirement.
-        expected_duration: Optional expected duration in seconds.
+        expected_duration: Optional expected duration in seconds. Kept for
+            compatibility and treated as an exact reference with
+            :attr:`DurationSource.CALLER` provenance. Conflicts with
+            ``duration_reference``.
         duration_tolerance: Non-negative duration tolerance in seconds.
-            Defaults to one second.
+            Defaults to one second and is never narrowed below two video
+            frame intervals.
         expected_width: Optional exact expected width of the primary video
             stream in pixels.
         expected_height: Optional exact expected height of the primary video
@@ -1389,11 +1632,18 @@ def validate_media(
             metadata, or any compatible object with those attributes is
             accepted; the public type alias is
             :data:`ExpectedMediaMetadata`.
+        duration_reference: Optional expected duration with explicit
+            provenance and exactness. Preferred over ``expected_duration``
+            and over the duration of ``expected_metadata``.
+        stream_duration_tolerance: Non-negative tolerance in seconds for
+            audio/video duration agreement. Defaults to one second.
         ffprobe_executable: Optional FFprobe name or path.
         timeout: Optional positive FFprobe execution timeout in seconds.
 
     Returns:
-        A :class:`ValidatedMedia` result containing the normalized metadata.
+        A :class:`ValidatedMedia` result containing the normalized metadata
+        and, when a duration reference was checked, the resulting
+        :class:`DurationCheck`.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1402,12 +1652,15 @@ def validate_media(
             file.
         InvalidMediaFormatError: If the file is empty, FFprobe output is
             malformed or invalid, or no playable audio/video streams exist.
+        MediaCompletenessError: If the media is valid but its duration cannot
+            be determined, so duration-based completeness cannot be verified.
         PermissionDeniedError: If the file or executable is not accessible.
         DiskSpaceError: If FFprobe reports insufficient disk space.
         FFmpegNotFoundError: If FFprobe cannot be located or started.
         FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
         OutputValidationError: If the file fails a container, stream,
-            duration, resolution, codec, or bitrate expectation.
+            duration, resolution, codec, or bitrate expectation, or its own
+            streams are internally inconsistent.
     """
     validated_container = _validate_expected_container(expected_container)
     validated_expect_video = _validate_expectation(expect_video, "expect_video")
@@ -1418,7 +1671,12 @@ def validate_media(
         if expected_duration is not None
         else _metadata_value(validated_metadata, "duration")
     )
+    validated_reference = _validate_duration_reference(
+        duration_reference,
+        expected_duration=validated_duration if expected_duration is not None else None,
+    )
     validated_tolerance = _validate_duration_tolerance(duration_tolerance)
+    validated_stream_tolerance = _validate_duration_tolerance(stream_duration_tolerance)
     validated_resolution = _validate_expected_resolution(expected_resolution)
     validated_width = _validate_expected_dimension(expected_width, "expected_width")
     validated_height = _validate_expected_dimension(expected_height, "expected_height")
@@ -1474,9 +1732,20 @@ def validate_media(
         validated_expect_video,
         validated_expect_audio,
     )
-    _validate_technical_expectations(
+    _validate_stream_consistency(
         inspection,
-        expected_duration=validated_duration,
+        stream_duration_tolerance=validated_stream_tolerance,
+    )
+    reference = validated_reference
+    if reference is None and validated_duration is not None:
+        reference = DurationReference(
+            validated_duration,
+            DurationSource.CALLER,
+            DurationExactness.EXACT,
+        )
+    duration_check = _validate_technical_expectations(
+        inspection,
+        duration_reference=reference,
         duration_tolerance=validated_tolerance,
         expected_width=validated_width,
         expected_height=validated_height,
@@ -1485,4 +1754,4 @@ def validate_media(
         min_bitrate=validated_min_bitrate,
         max_bitrate=validated_max_bitrate,
     )
-    return ValidatedMedia(inspection=inspection)
+    return ValidatedMedia(inspection=inspection, duration_check=duration_check)

@@ -50,6 +50,7 @@ EXPECTED_PACKAGE_MODULES = (
     "src/mediaforge_cli/_redact.py",
     "src/mediaforge_cli/_subprocess.py",
     "src/mediaforge_cli/downloader.py",
+    "src/mediaforge_cli/duration.py",
     "src/mediaforge_cli/errors.py",
     "src/mediaforge_cli/extraction.py",
     "src/mediaforge_cli/ffmpeg.py",
@@ -83,6 +84,7 @@ import mediaforge_cli.cli.download
 import mediaforge_cli.cli.info
 import mediaforge_cli.cli.process
 import mediaforge_cli.downloader
+import mediaforge_cli.duration
 import mediaforge_cli.errors
 import mediaforge_cli.extraction
 import mediaforge_cli.ffmpeg

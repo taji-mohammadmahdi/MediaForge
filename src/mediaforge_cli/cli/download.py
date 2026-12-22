@@ -10,6 +10,7 @@ from rich.markup import escape
 from mediaforge_cli._redact import redact_sensitive_text
 from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
+    format_duration,
     format_size,
     operation_label,
     positive_timeout,
@@ -170,6 +171,21 @@ def _render_files(console: Console, download: DownloadResult) -> None:
         console.print(f"  {escape(display_path)} ({format_size(item.size_bytes)})")
 
 
+def _render_duration_notes(console: Console, download: DownloadResult) -> None:
+    """Report accepted duration differences without implying a failure."""
+    for check in download.duration_checks:
+        if not check.drifted or check.actual is None:
+            continue
+        expected = format_duration(check.expected) or f"{check.expected:g}s"
+        actual = format_duration(check.actual) or f"{check.actual:g}s"
+        source = check.source.value
+        console.print(
+            f"[yellow]Note:[/yellow] {escape(source)} duration ({escape(expected)}) "
+            f"differs from media duration ({escape(actual)}); the {escape(source)} "
+            "duration is approximate, so the longer media was kept."
+        )
+
+
 def render_download_result(
     console: Console,
     extraction: ExtractionResult,
@@ -186,6 +202,7 @@ def render_download_result(
         f"[bold]Format:[/bold] {escape(redact_sensitive_text(download.selection.format_spec))}"
     )
     _render_files(console, download)
+    _render_duration_notes(console, download)
     if processed is not None:
         label = operation_label(processed.operation)
         console.print(

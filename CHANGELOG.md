@@ -4,6 +4,46 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Duration validation no longer rejects complete media because a website's
+  item-level duration understates the rendition it serves.** A reported
+  download failed with `Output media duration mismatch … expected 569 seconds
+  … FFprobe reported 572.326 seconds`. The file was complete and decodable:
+  all eight renditions of the asset agree at ~572.2 s, the HLS playlist's 32
+  `EXTINF` values sum to 572.214 s, and the downloaded file has a gap-free
+  17,149-frame timeline. MediaForge compared that container duration against
+  the site's integer `video_duration` field using a symmetric one-second rule,
+  so a 0.58% metadata difference failed the download at every quality.
+  Duration references now carry provenance (`DurationReference(seconds,
+  source, exactness)`): an approximate site-level reference fails only when
+  the media is *shorter* than the claim beyond the tolerance, and a longer
+  media duration is recorded as `DurationOutcome.ACCEPTED_METADATA_DRIFT` and
+  reported by the CLI as a note instead of being silently dropped. Exact
+  references keep symmetric validation, so a five-second surplus still fails.
+- **A valid file whose duration FFprobe cannot report is no longer reported as
+  a numerical mismatch.** It raises `MediaCompletenessError`, which says that
+  duration-based completeness could not be verified and remains distinct from
+  `InvalidMediaFormatError`.
+- **Duration is no longer the only completeness evidence.** Audio and video
+  stream durations must agree within a configurable tolerance, and the
+  container duration must match the span implied by the stream timestamps
+  whenever FFprobe reports them. `MediaStream` now captures `start_time` and
+  `frame_rate`, so legitimate container offsets are reconciled and a stale
+  container header is still rejected.
+
+### Added
+
+- `mediaforge_cli.duration` with `DurationReference`, `DurationCheck`,
+  `DurationSource`, `DurationExactness`, `DurationOutcome`, and
+  `compare_durations`.
+- `MediaCompletenessError`, `validate_media(duration_reference=…,
+  stream_duration_tolerance=…)`, `ValidatedMedia.duration_check`,
+  `DownloadResult.duration_checks`, `ProcessedMedia.duration_check`, and
+  `MediaFormat.duration`.
+
 ## [1.0.7] - 2026-12-22
 
 ### Fixed

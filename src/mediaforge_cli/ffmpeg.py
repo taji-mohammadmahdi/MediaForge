@@ -52,6 +52,12 @@ from mediaforge_cli._subprocess import (
     terminate_process_tree,
 )
 from mediaforge_cli.downloader import DownloadResult
+from mediaforge_cli.duration import (
+    DurationCheck,
+    DurationExactness,
+    DurationReference,
+    DurationSource,
+)
 from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegError,
@@ -122,6 +128,8 @@ class ProcessedMedia:
         operation: ``"merge"`` for combined separate streams, ``"remux"`` for
             container conversion, or ``"none"`` when no processing was needed.
         source_paths: Absolute input paths used to produce the result.
+        duration_check: Duration comparison recorded for a validated no-op
+            result, or ``None`` when no duration reference was applied.
     """
 
     path: Path
@@ -129,6 +137,7 @@ class ProcessedMedia:
     size_bytes: int
     operation: ProcessingOperation
     source_paths: tuple[Path, ...]
+    duration_check: DurationCheck | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, Path) or not self.path.is_absolute():
@@ -151,6 +160,8 @@ class ProcessedMedia:
                 raise FFmpegError(
                     "Processed media source paths must be absolute pathlib.Path instances"
                 )
+        if self.duration_check is not None and not isinstance(self.duration_check, DurationCheck):
+            raise FFmpegError("Processed media duration_check must be a DurationCheck or None")
 
 
 def find_ffmpeg(
@@ -1632,8 +1643,15 @@ def process_download(
         )
         technical_expectations = _format_technical_expectations(selected)
         if result.metadata.duration is not None:
-            technical_expectations["expected_duration"] = result.metadata.duration
-        validate_media(
+            # The no-op path re-validates the downloaded file against the same
+            # item-level duration the download used, so it keeps the same
+            # approximate provenance and directional policy.
+            technical_expectations["duration_reference"] = DurationReference(
+                result.metadata.duration,
+                source=DurationSource.WEBPAGE,
+                exactness=DurationExactness.APPROXIMATE,
+            )
+        validated = validate_media(
             source,
             expected_container=current_container,
             expect_video=expect_video,
@@ -1648,6 +1666,7 @@ def process_download(
             size_bytes=_file_size(source),
             operation="none",
             source_paths=(source,),
+            duration_check=validated.duration_check,
         )
 
     processed = remux_media(

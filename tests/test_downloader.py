@@ -28,6 +28,11 @@ from mediaforge_cli.downloader import (
     DownloadResult,
     download_media,
 )
+from mediaforge_cli.duration import (
+    DurationExactness,
+    DurationReference,
+    DurationSource,
+)
 from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
@@ -181,7 +186,7 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         downloader_module,
         "validate_media",
-        lambda *args, **kwargs: SimpleNamespace(duration_check=None),
+        lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
     )
     monkeypatch.setattr(
         downloader_module,
@@ -1661,7 +1666,7 @@ def install_concurrent_ytdlp(
     monkeypatch.setattr(
         downloader_module,
         "validate_media",
-        lambda *args, **kwargs: SimpleNamespace(duration_check=None),
+        lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
     )
     return FakeYoutubeDL
 
@@ -1757,7 +1762,7 @@ downloader_module.YoutubeDL = FakeYoutubeDL
 downloader_module.find_ffprobe = (
     lambda executable=None: Path("/fake/tools/ffprobe")
 )
-downloader_module.validate_media = lambda *args, **kwargs: SimpleNamespace(duration_check=None)
+downloader_module.validate_media = lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None)
 
 fmt = MediaFormat(
     format_id="18",
@@ -2383,3 +2388,43 @@ def test_concurrent_download_processes_publish_distinct_outputs(
         assert path.read_bytes() == content
     assert set(output_dir.resolve().iterdir()) == {path for path, _ in published}
     assert_no_temporary_artifacts(output_dir.resolve())
+
+
+class TestDurationReferenceProvenance:
+    def test_format_duration_is_approximate_even_when_present(self) -> None:
+        fmt = MediaFormat(format_id="hls-365", ext="mp4", duration=42.0)
+        extraction = make_extraction(formats=(fmt,))
+
+        expectations = downloader_module._format_validation_expectations(
+            extraction.metadata,
+            fmt,
+        )
+
+        reference = expectations["duration_reference"]
+        assert isinstance(reference, DurationReference)
+        assert reference.seconds == 42.0
+        assert reference.source is DurationSource.FORMAT
+        assert reference.exactness is DurationExactness.APPROXIMATE
+
+    def test_webpage_duration_is_approximate_when_format_has_none(self) -> None:
+        fmt = MediaFormat(format_id="18", ext="mp4")
+        extraction = make_extraction(formats=(fmt,))
+
+        expectations = downloader_module._format_validation_expectations(
+            extraction.metadata,
+            fmt,
+        )
+
+        reference = expectations["duration_reference"]
+        assert isinstance(reference, DurationReference)
+        assert reference.seconds == 123.5
+        assert reference.source is DurationSource.WEBPAGE
+        assert reference.exactness is DurationExactness.APPROXIMATE
+
+    def test_no_duration_produces_no_reference(self) -> None:
+        fmt = MediaFormat(format_id="18", ext="mp4")
+        metadata = MediaMetadata(source_url=VALID_URL, title="No duration")
+
+        expectations = downloader_module._format_validation_expectations(metadata, fmt)
+
+        assert "duration_reference" not in expectations

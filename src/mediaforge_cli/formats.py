@@ -66,11 +66,14 @@ class MediaFormat:
     :meth:`from_ytdlp`, but can also be constructed directly with normalized
     field values. Numeric fields, when provided, must be positive.
 
-    ``duration`` is the duration yt-dlp reports for this specific format, when
-    the extractor provides one. Most extractors report duration only for the
-    media item as a whole, so it is usually ``None``; when it is present it
-    describes the exact rendition and can therefore serve as an exact
-    duration reference instead of the item-level webpage value.
+    ``duration`` is the duration yt-dlp reports on this format dictionary,
+    when the extractor provides one. yt-dlp does not define ``duration`` as a
+    standard format field and most extractors report it only for the media
+    item as a whole; extractors that do populate it commonly copy webpage or
+    API metadata onto the format rather than measuring the rendition.
+    MediaForge therefore treats a format-level duration as an approximate
+    reference. Callers with a verified exact rendition duration can pass a
+    :class:`~mediaforge_cli.duration.DurationReference` explicitly.
     """
 
     format_id: str

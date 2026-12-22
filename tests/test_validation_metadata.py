@@ -1134,12 +1134,42 @@ class TestExpectedMetadataValidation:
 
         assert result.metadata.duration == 12.5
 
-        wrong_duration = ExtractionMediaMetadata(
+        # Extracted source metadata is webpage-derived and therefore an
+        # approximate reference: a shorter page claim than the media is
+        # accepted and recorded as metadata drift rather than rejected.
+        shorter_claim = ExtractionMediaMetadata(
             source_url="https://example.com/watch?v=abc123",
             duration=8.0,
         )
+        drifted = validate_media(path, expected_metadata=shorter_claim)
+        assert drifted.duration_check is not None
+        assert drifted.duration_check.source.value == "webpage"
+        assert drifted.duration_check.exactness.value == "approximate"
+        assert drifted.duration_check.outcome.value == "accepted_metadata_drift"
+
+        # A page claim longer than the media is still a shortfall mismatch.
+        longer_claim = ExtractionMediaMetadata(
+            source_url="https://example.com/watch?v=abc123",
+            duration=16.0,
+        )
+        with pytest.raises(OutputValidationError, match="shorter than the reference"):
+            validate_media(path, expected_metadata=longer_claim)
+
+        # Validation metadata is measured technical metadata and remains exact.
         with pytest.raises(OutputValidationError, match="duration mismatch"):
-            validate_media(path, expected_metadata=wrong_duration)
+            validate_media(
+                path,
+                expected_metadata=MediaMetadata(duration=11.0),
+            )
+
+        # A compatible object with unknown provenance is treated as approximate.
+        class CustomMetadata:
+            duration = 8.0
+
+        custom = validate_media(path, expected_metadata=CustomMetadata())
+        assert custom.duration_check is not None
+        assert custom.duration_check.exactness.value == "approximate"
+        assert custom.duration_check.outcome.value == "accepted_metadata_drift"
 
     def test_explicit_arguments_override_expected_metadata(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path

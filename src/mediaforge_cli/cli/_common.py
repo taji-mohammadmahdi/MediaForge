@@ -40,6 +40,21 @@ def positive_timeout(value: str) -> float:
     return number
 
 
+def non_negative_tolerance(value: str) -> float:
+    """Validate an argparse tolerance value as a non-negative finite number."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid tolerance {value!r}: expected a non-negative finite number"
+        ) from exc
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError(
+            f"invalid tolerance {value!r}: expected a non-negative finite number"
+        )
+    return number
+
+
 def proxy_url(value: str) -> str:
     """Validate an argparse proxy URL value."""
     try:

@@ -17,10 +17,14 @@ import pytest
 from mediaforge_cli import validation as validation_module
 from mediaforge_cli.duration import (
     DEFAULT_DURATION_TOLERANCE,
+    DEFAULT_METADATA_DRIFT_LIMIT,
     DurationExactness,
     DurationOutcome,
     DurationReference,
     DurationSource,
+    StreamDurationCheck,
+    StreamDurationOutcome,
+    DurationCheck,
     compare_durations,
 )
 from mediaforge_cli.errors import (
@@ -528,7 +532,7 @@ class TestStreamConsistency:
 
         assert result.duration is None or result.duration == 10.0
 
-    def test_stream_duration_mismatch_is_rejected(
+    def test_stream_duration_mismatch_is_diagnostic_and_strict_rejects(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "movie.mp4")
@@ -539,13 +543,20 @@ class TestStreamConsistency:
             )
         )
 
+        result = validate_media(path)
+
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.DIFFERENT
+        assert result.stream_check.video_duration == 6.0
+        assert result.stream_check.audio_duration == 10.0
+        assert result.stream_check.difference == 4.0
         with pytest.raises(OutputValidationError, match="audio and video durations disagree"):
-            validate_media(path)
+            validate_media(path, strict_stream_durations=True)
 
     def test_stream_duration_tolerance_is_configurable(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
-        path = make_file(path := tmp_path / "movie.mp4")
+        path = make_file(tmp_path / "movie.mp4")
         mock_ffprobe.set_payload(
             probe_payload(
                 duration="12.0",
@@ -553,9 +564,61 @@ class TestStreamConsistency:
             )
         )
 
-        validate_media(path, stream_duration_tolerance=2.5)
+        default = validate_media(path)
+        assert default.stream_check is not None
+        assert default.stream_check.outcome is StreamDurationOutcome.DIFFERENT
+        wide = validate_media(path, stream_duration_tolerance=2.5)
+        assert wide.stream_check is not None
+        assert wide.stream_check.outcome is StreamDurationOutcome.MATCH
+        assert wide.stream_check.tolerance == 2.5
         with pytest.raises(OutputValidationError, match="audio and video durations disagree"):
-            validate_media(path, stream_duration_tolerance=1.0)
+            validate_media(
+                path,
+                stream_duration_tolerance=1.0,
+                strict_stream_durations=True,
+            )
+
+    def test_audio_tail_is_accepted_by_default(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "tail.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="9.0",
+                streams=[
+                    video_stream(duration="5.0", start_time="0.0"),
+                    audio_stream(duration="9.0", start_time="0.0"),
+                ],
+            )
+        )
+
+        result = validate_media(path)
+
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.DIFFERENT
+        assert result.stream_check.difference == 4.0
+
+    def test_longest_audio_track_is_used_for_multi_track_media(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "multi.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="10.0",
+                streams=[
+                    video_stream(duration="10.0", start_time="0.0"),
+                    audio_stream(index=1, duration="3.0", start_time="0.0"),
+                    audio_stream(index=2, duration="10.0", start_time="0.0"),
+                ],
+            )
+        )
+
+        result = validate_media(path)
+
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.MATCH
+        assert result.stream_check.audio_duration == 10.0
+        assert result.stream_check.audio_stream_count == 2
 
     def test_audio_only_media_is_accepted(self, mock_ffprobe: FakeFFprobe, tmp_path: Path) -> None:
         path = make_file(tmp_path / "audio.m4a")
@@ -727,3 +790,212 @@ class TestValidatedMediaCompatibility:
         assert video.frame_rate == pytest.approx(30000 / 1001)
         assert inspection.audio_streams[0].start_time == 0.0
         assert inspection.audio_streams[0].frame_rate is None
+
+
+class TestSuspiciousMetadataDrift:
+    @pytest.mark.parametrize(
+        ("expected", "actual", "outcome"),
+        [
+            (569.0, 572.325733, DurationOutcome.ACCEPTED_METADATA_DRIFT),
+            (10.0, 13.0, DurationOutcome.ACCEPTED_METADATA_DRIFT),
+            (10.0, 20.0, DurationOutcome.ACCEPTED_METADATA_DRIFT),
+            (10.0, 60.0, DurationOutcome.SUSPICIOUS_METADATA_DRIFT),
+        ],
+    )
+    def test_approximate_surplus_classification(
+        self, expected: float, actual: float, outcome: DurationOutcome
+    ) -> None:
+        reference = DurationReference(expected, WEBPAGE, APPROXIMATE)
+
+        check = compare_durations(reference, actual)
+
+        assert check.outcome is outcome
+        assert check.drift_limit == DEFAULT_METADATA_DRIFT_LIMIT
+        assert check.accepted is True
+        assert check.drifted is True
+        assert check.suspicious is (outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT)
+
+    def test_drift_limit_is_configurable(self) -> None:
+        reference = DurationReference(10.0, WEBPAGE, APPROXIMATE)
+
+        accepted = compare_durations(reference, 60.0, metadata_drift_limit=100.0)
+        suspicious = compare_durations(reference, 60.0, metadata_drift_limit=5.0)
+
+        assert accepted.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        assert accepted.drift_limit == 100.0
+        assert suspicious.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT
+        assert suspicious.drift_limit == 5.0
+
+    def test_drift_limit_boundary_is_inclusive(self) -> None:
+        reference = DurationReference(10.0, WEBPAGE, APPROXIMATE)
+
+        at_limit = compare_durations(reference, 40.0, metadata_drift_limit=30.0)
+        above_limit = compare_durations(reference, 40.001, metadata_drift_limit=30.0)
+
+        assert at_limit.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        assert above_limit.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT
+
+    def test_shortfall_beyond_tolerance_is_still_rejected(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "short.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="4.0",
+                streams=[video_stream(duration="4.0"), audio_stream(duration="4.0")],
+            )
+        )
+
+        with pytest.raises(OutputValidationError, match="shorter than the reference"):
+            validate_media(
+                path,
+                duration_reference=DurationReference(10.0, WEBPAGE, APPROXIMATE),
+            )
+
+    def test_boundary_only_proves_metadata_agreement(self) -> None:
+        reference = DurationReference(10.0, WEBPAGE, APPROXIMATE)
+
+        low = compare_durations(reference, 4.0)
+        high = compare_durations(reference, 16.0)
+
+        assert low.outcome is DurationOutcome.MISMATCH
+        assert low.difference == -6.0
+        assert high.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        assert high.difference == 6.0
+
+    def test_suspicious_drift_is_accepted_through_validation(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "long.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                duration="60.0",
+                streams=[video_stream(duration="60.0"), audio_stream(duration="60.0")],
+            )
+        )
+
+        result = validate_media(
+            path,
+            duration_reference=DurationReference(10.0, WEBPAGE, APPROXIMATE),
+            duration_drift_limit=30.0,
+        )
+
+        assert result.duration_check is not None
+        assert result.duration_check.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT
+        assert result.duration_check.drift_limit == 30.0
+
+    @pytest.mark.parametrize("limit", [-1.0, float("nan"), float("inf")])
+    def test_rejects_invalid_drift_limit_value(self, limit: float) -> None:
+        with pytest.raises(ValueError, match="metadata_drift_limit"):
+            compare_durations(
+                DurationReference(10.0, WEBPAGE, APPROXIMATE),
+                10.0,
+                metadata_drift_limit=limit,
+            )
+
+    @pytest.mark.parametrize("limit", [True, "30"])
+    def test_rejects_invalid_drift_limit_type(self, limit: object) -> None:
+        with pytest.raises(TypeError, match="metadata_drift_limit"):
+            compare_durations(
+                DurationReference(10.0, WEBPAGE, APPROXIMATE),
+                10.0,
+                metadata_drift_limit=limit,  # type: ignore[arg-type]
+            )
+
+
+class TestStreamDurationCheckModel:
+    def test_check_validates_fields(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=5.0,
+            audio_duration=9.0,
+            audio_stream_count=1,
+            difference=4.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.DIFFERENT,
+        )
+
+        assert check.differs is True
+        assert check.outcome is StreamDurationOutcome.DIFFERENT
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            ({"video_duration": 0.0}, ValueError, "video_duration"),
+            ({"audio_duration": float("nan")}, ValueError, "audio_duration"),
+            ({"audio_stream_count": 0}, ValueError, "audio_stream_count"),
+            ({"audio_stream_count": True}, TypeError, "audio_stream_count"),
+            ({"difference": -1.0}, ValueError, "difference"),
+            ({"tolerance": float("inf")}, ValueError, "tolerance"),
+            ({"outcome": "unknown"}, ValueError, "StreamDurationOutcome"),
+        ],
+    )
+    def test_rejects_invalid_fields(
+        self, kwargs: dict[str, Any], error: type[Exception], match: str
+    ) -> None:
+        base: dict[str, Any] = {
+            "video_duration": 10.0,
+            "audio_duration": 10.0,
+            "audio_stream_count": 1,
+            "difference": 0.0,
+            "tolerance": 1.0,
+            "outcome": StreamDurationOutcome.MATCH,
+        }
+        base.update(kwargs)
+
+        with pytest.raises(error, match=match):
+            StreamDurationCheck(**base)
+
+    def test_validated_media_rejects_invalid_stream_check(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+        inspection = inspect_media(path)
+
+        with pytest.raises(TypeError, match="stream_check"):
+            ValidatedMedia(inspection=inspection, stream_check="bad")  # type: ignore[arg-type]
+
+    def test_strict_stream_durations_requires_boolean(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        with pytest.raises(TypeError, match="strict_stream_durations"):
+            validate_media(path, strict_stream_durations="yes")  # type: ignore[arg-type]
+
+    def test_duration_check_rejects_invalid_drift_limit(self) -> None:
+        with pytest.raises(ValueError, match="drift limit"):
+            DurationCheck(
+                expected=10.0,
+                actual=10.0,
+                source=WEBPAGE,
+                exactness=APPROXIMATE,
+                difference=0.0,
+                tolerance=1.0,
+                outcome=DurationOutcome.MATCH,
+                drift_limit=-1.0,
+            )
+
+
+class TestExplicitFormatReference:
+    def test_explicit_exact_format_reference_rejects_surplus_and_shortfall(self) -> None:
+        reference = DurationReference(10.0, FORMAT, EXACT)
+
+        surplus = compare_durations(reference, 15.0)
+        shortfall = compare_durations(reference, 5.0)
+
+        assert surplus.outcome is DurationOutcome.MISMATCH
+        assert surplus.drift_limit is None
+        assert shortfall.outcome is DurationOutcome.MISMATCH
+        assert shortfall.drift_limit is None
+
+    def test_explicit_approximate_format_reference_is_directional(self) -> None:
+        reference = DurationReference(10.0, FORMAT, APPROXIMATE)
+
+        surplus = compare_durations(reference, 15.0)
+        shortfall = compare_durations(reference, 5.0)
+
+        assert surplus.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        assert surplus.drift_limit == DEFAULT_METADATA_DRIFT_LIMIT
+        assert shortfall.outcome is DurationOutcome.MISMATCH

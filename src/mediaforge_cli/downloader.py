@@ -82,10 +82,12 @@ from mediaforge_cli.extraction import (
     validate_socket_timeout,
 )
 from mediaforge_cli.duration import (
+    DEFAULT_METADATA_DRIFT_LIMIT,
     DurationCheck,
     DurationExactness,
     DurationReference,
     DurationSource,
+    StreamDurationCheck,
 )
 from mediaforge_cli.filenames import (
     DEFAULT_FILENAME_STEM,
@@ -97,7 +99,13 @@ from mediaforge_cli.filenames import (
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.progress import DownloadProgressCallback, parse_ytdlp_progress
-from mediaforge_cli.validation import find_ffprobe, inspect_media, validate_media
+from mediaforge_cli.validation import (
+    STREAM_DURATION_TOLERANCE,
+    _validate_duration_tolerance,
+    find_ffprobe,
+    inspect_media,
+    validate_media,
+)
 
 __all__ = [
     "DownloadResult",
@@ -276,6 +284,11 @@ class DownloadResult:
             :attr:`DurationOutcome.ACCEPTED_METADATA_DRIFT` records that the
             media was published even though its duration differs from an
             approximate reference such as the website's duration.
+        stream_checks: Video/audio duration diagnostics recorded for the
+            downloaded files, in selection order. A check whose outcome is
+            :attr:`StreamDurationOutcome.DIFFERENT` records that the file's
+            streams differ in duration; it is informational unless strict
+            stream-duration validation was requested.
     """
 
     metadata: MediaMetadata
@@ -284,6 +297,7 @@ class DownloadResult:
     files: tuple[DownloadedFile, ...]
     completed: bool = True
     duration_checks: tuple[DurationCheck, ...] = ()
+    stream_checks: tuple[StreamDurationCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -311,6 +325,13 @@ class DownloadResult:
             if not isinstance(check, DurationCheck):
                 raise DownloadError(
                     "Download result duration_checks must contain DurationCheck instances"
+                )
+        if not isinstance(self.stream_checks, tuple):
+            raise DownloadError("Download result stream_checks must be a tuple")
+        for check in self.stream_checks:
+            if not isinstance(check, StreamDurationCheck):
+                raise DownloadError(
+                    "Download result stream_checks must contain StreamDurationCheck instances"
                 )
 
     @property
@@ -1181,20 +1202,23 @@ def _duration_reference(
     metadata: MediaMetadata,
     fmt: MediaFormat,
 ) -> DurationReference | None:
-    """Choose the most precise duration reference available for a format.
+    """Choose the duration reference available for a format.
 
-    A duration reported for the selected format describes the exact rendition
-    being downloaded and is therefore an exact reference. Failing that, the
-    extractor's duration describes the media item as a whole, may be rounded
-    to whole seconds, and can differ from the rendition the site serves, so it
-    is only an approximate reference. When neither is available no duration
-    expectation is applied at all.
+    A duration reported on the selected format is treated as approximate.
+    yt-dlp does not define ``duration`` as a standard format field, and the
+    extractors that populate it copy item-level webpage or API metadata onto
+    the format rather than measuring the rendition, so it cannot be assumed
+    exact. The extractor's item-level duration is also approximate. When
+    neither is available no duration expectation is applied at all. Callers
+    with a verified exact rendition duration can pass
+    :class:`~mediaforge_cli.duration.DurationReference` directly to
+    :func:`~mediaforge_cli.validation.validate_media`.
     """
     if fmt.duration is not None:
         return DurationReference(
             fmt.duration,
             source=DurationSource.FORMAT,
-            exactness=DurationExactness.EXACT,
+            exactness=DurationExactness.APPROXIMATE,
         )
     if metadata.duration is not None:
         return DurationReference(
@@ -1286,6 +1310,9 @@ def download_media(
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     process_timeout: float | None = None,
     proxy: str | None = None,
+    duration_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> DownloadResult:
     """Download the selected formats using yt-dlp and validate the outputs.
 
@@ -1357,9 +1384,24 @@ def download_media(
             An explicit proxy is trusted infrastructure; target hostnames are
             still pre-validated, but proxy-side DNS/connection is outside
             socket pinning.
+        duration_drift_limit: Non-negative absolute surplus limit in seconds
+            for approximate duration references such as webpage metadata.
+            Defaults to
+            :data:`~mediaforge_cli.duration.DEFAULT_METADATA_DRIFT_LIMIT`;
+            larger surpluses are recorded as suspicious drift with a warning
+            instead of ordinary drift.
+        stream_duration_tolerance: Non-negative tolerance in seconds for the
+            video/audio duration diagnostic. Defaults to one second.
+        strict_stream_durations: When ``True``, an audio/video duration
+            difference beyond ``stream_duration_tolerance`` raises instead of
+            being recorded as a diagnostic. Defaults to ``False`` because
+            legitimate audio tails and multi-track media can differ.
 
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
+        When duration validation ran, accepted metadata drift and stream
+        duration diagnostics are recorded in ``duration_checks`` and
+        ``stream_checks``.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1409,6 +1451,16 @@ def download_media(
     if ffmpeg_executable is not None and not isinstance(ffmpeg_executable, (str, os.PathLike)):
         raise TypeError("ffmpeg_executable must be a string, path-like object, or None")
     validated_process_timeout = _validate_timeout(process_timeout)
+    validated_drift_limit = _validate_duration_tolerance(
+        duration_drift_limit,
+        "duration_drift_limit",
+    )
+    validated_stream_tolerance = _validate_duration_tolerance(
+        stream_duration_tolerance,
+        "stream_duration_tolerance",
+    )
+    if not isinstance(strict_stream_durations, bool):
+        raise TypeError("strict_stream_durations must be a boolean")
     ffprobe_path = find_ffprobe(ffprobe_executable)
 
     _prepare_output_directory(directory)
@@ -1424,6 +1476,7 @@ def download_media(
         )
         downloaded: list[DownloadedFile] = []
         duration_checks: list[DurationCheck] = []
+        stream_checks: list[StreamDurationCheck] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1467,6 +1520,9 @@ def download_media(
                 "expect_video": _codec_expectation(plan.format.vcodec),
                 "expect_audio": _codec_expectation(plan.format.acodec),
                 "ffprobe_executable": ffprobe_path,
+                "duration_drift_limit": validated_drift_limit,
+                "stream_duration_tolerance": validated_stream_tolerance,
+                "strict_stream_durations": strict_stream_durations,
                 **_format_validation_expectations(extraction.metadata, plan.format),
             }
             if validated_process_timeout is not None:
@@ -1474,6 +1530,8 @@ def download_media(
             validated = validate_media(downloaded_file.path, **validation_kwargs)
             if validated.duration_check is not None:
                 duration_checks.append(validated.duration_check)
+            if validated.stream_check is not None:
+                stream_checks.append(validated.stream_check)
         final_files = _publish_downloads(downloaded, plans, directory, published)
     except BaseException as exc:
         if os.name == "nt":
@@ -1503,4 +1561,5 @@ def download_media(
         files=tuple(final_files),
         completed=True,
         duration_checks=tuple(duration_checks),
+        stream_checks=tuple(stream_checks),
     )

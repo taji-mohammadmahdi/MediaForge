@@ -12,6 +12,7 @@ from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
     format_duration,
     format_size,
+    non_negative_tolerance,
     operation_label,
     positive_timeout,
     processing_container,
@@ -20,6 +21,11 @@ from mediaforge_cli.cli._common import (
 from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
 from mediaforge_cli.downloader import DownloadResult, download_media
+from mediaforge_cli.duration import (
+    DEFAULT_METADATA_DRIFT_LIMIT,
+    DurationOutcome,
+    StreamDurationOutcome,
+)
 from mediaforge_cli.errors import InvalidQualityError
 from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
@@ -33,6 +39,7 @@ from mediaforge_cli.formats import (
     select_format,
     select_formats_by_id,
 )
+from mediaforge_cli.validation import STREAM_DURATION_TOLERANCE
 
 __all__ = ["add_parser", "render_download_result", "run"]
 
@@ -161,6 +168,33 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
             "Timeout in seconds for FFmpeg/FFprobe processing and native HLS container correction."
         ),
     )
+    parser.add_argument(
+        "--duration-drift-limit",
+        type=non_negative_tolerance,
+        default=DEFAULT_METADATA_DRIFT_LIMIT,
+        metavar="SECONDS",
+        help=(
+            "Absolute surplus in seconds accepted against approximate webpage "
+            "duration before the drift is flagged as suspicious (default: %(default)s)."
+        ),
+    )
+    parser.add_argument(
+        "--stream-duration-tolerance",
+        type=non_negative_tolerance,
+        default=STREAM_DURATION_TOLERANCE,
+        metavar="SECONDS",
+        help=(
+            "Tolerance in seconds for the video/audio duration diagnostic (default: %(default)s)."
+        ),
+    )
+    parser.add_argument(
+        "--strict-stream-durations",
+        action="store_true",
+        help=(
+            "Fail when video and audio durations differ beyond the stream-duration "
+            "tolerance (default: record the difference as a diagnostic)."
+        ),
+    )
     parser.set_defaults(handler=run)
 
 
@@ -179,10 +213,41 @@ def _render_duration_notes(console: Console, download: DownloadResult) -> None:
         expected = format_duration(check.expected) or f"{check.expected:g}s"
         actual = format_duration(check.actual) or f"{check.actual:g}s"
         source = check.source.value
+        if check.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT:
+            limit = (
+                f"{check.drift_limit:g} seconds"
+                if check.drift_limit is not None
+                else "the configured drift limit"
+            )
+            console.print(
+                f"[bold yellow]Warning:[/bold yellow] {escape(source)} duration "
+                f"({escape(expected)}) differs from media duration ({escape(actual)}) "
+                f"by more than {escape(limit)}; the {escape(source)} duration is "
+                "approximate, so verify this is the intended rendition."
+            )
+            continue
         console.print(
             f"[yellow]Note:[/yellow] {escape(source)} duration ({escape(expected)}) "
             f"differs from media duration ({escape(actual)}); the {escape(source)} "
             "duration is approximate, so the longer media was kept."
+        )
+
+
+def _render_stream_notes(console: Console, download: DownloadResult) -> None:
+    """Report accepted video/audio duration differences as diagnostics."""
+    for check in download.stream_checks:
+        if check.outcome is not StreamDurationOutcome.DIFFERENT:
+            continue
+        video = format_duration(check.video_duration) or f"{check.video_duration:g}s"
+        audio = format_duration(check.audio_duration) or f"{check.audio_duration:g}s"
+        if check.audio_stream_count > 1:
+            audio_label = "longest audio track"
+        else:
+            audio_label = "audio track"
+        console.print(
+            f"[yellow]Note:[/yellow] video duration ({escape(video)}) differs from "
+            f"{audio_label} ({escape(audio)}); this difference was accepted because "
+            "stream durations can legitimately differ."
         )
 
 
@@ -203,6 +268,7 @@ def render_download_result(
     )
     _render_files(console, download)
     _render_duration_notes(console, download)
+    _render_stream_notes(console, download)
     if processed is not None:
         label = operation_label(processed.operation)
         console.print(
@@ -251,6 +317,9 @@ def run(
             "ffprobe_executable": args.ffprobe,
             "ffmpeg_executable": args.ffmpeg,
             "process_timeout": args.process_timeout,
+            "duration_drift_limit": args.duration_drift_limit,
+            "stream_duration_tolerance": args.stream_duration_tolerance,
+            "strict_stream_durations": args.strict_stream_durations,
         }
         if proxy is not None:
             download_kwargs["proxy"] = proxy
@@ -276,6 +345,9 @@ def run(
                 "ffmpeg_executable": args.ffmpeg,
                 "timeout": args.process_timeout,
                 "ffprobe_executable": args.ffprobe,
+                "duration_drift_limit": args.duration_drift_limit,
+                "stream_duration_tolerance": args.stream_duration_tolerance,
+                "strict_stream_durations": args.strict_stream_durations,
             }
             if reporter.enabled:
                 process_kwargs["progress_callback"] = reporter.processing_progress

@@ -53,6 +53,7 @@ from mediaforge_cli._subprocess import (
 )
 from mediaforge_cli.downloader import DownloadResult
 from mediaforge_cli.duration import (
+    DEFAULT_METADATA_DRIFT_LIMIT,
     DurationCheck,
     DurationExactness,
     DurationReference,
@@ -79,7 +80,12 @@ from mediaforge_cli.progress import (
     ProcessingProgress,
     ProcessingProgressCallback,
 )
-from mediaforge_cli.validation import inspect_media, validate_media
+from mediaforge_cli.validation import (
+    STREAM_DURATION_TOLERANCE,
+    _validate_duration_tolerance,
+    inspect_media,
+    validate_media,
+)
 
 __all__ = [
     "ProcessedMedia",
@@ -792,6 +798,19 @@ def _validate_progress_callback(
     return progress_callback
 
 
+def _validate_stream_duration_options(
+    stream_duration_tolerance: object,
+    strict_stream_durations: object,
+) -> tuple[float, bool]:
+    validated_tolerance = _validate_duration_tolerance(
+        stream_duration_tolerance,
+        "stream_duration_tolerance",
+    )
+    if not isinstance(strict_stream_durations, bool):
+        raise TypeError("strict_stream_durations must be a boolean")
+    return validated_tolerance, strict_stream_durations
+
+
 def _notify_processing_progress(
     callback: ProcessingProgressCallback,
     event: ProcessingProgress,
@@ -1032,9 +1051,15 @@ def _validate_temp_output(
     source_paths: tuple[Path, ...],
     ffprobe_executable: str | os.PathLike[str] | None,
     timeout: float | None,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
     selection: FormatSelection | None = None,
 ) -> None:
     if operation == "merge":
+        # Merge intentionally combines separate video-only and audio-only inputs,
+        # which can legitimately have different durations. A video/audio
+        # duration difference is recorded as a diagnostic, never an error for
+        # merged outputs.
         validate_media(
             temp_path,
             expected_container=container,
@@ -1042,6 +1067,8 @@ def _validate_temp_output(
             expect_audio=True,
             ffprobe_executable=ffprobe_executable,
             timeout=timeout,
+            stream_duration_tolerance=stream_duration_tolerance,
+            strict_stream_durations=False,
             **_merge_technical_expectations(selection),
         )
         return
@@ -1058,6 +1085,8 @@ def _validate_temp_output(
         expect_audio=source_inspection.has_audio,
         ffprobe_executable=ffprobe_executable,
         timeout=timeout,
+        stream_duration_tolerance=stream_duration_tolerance,
+        strict_stream_durations=strict_stream_durations,
         **_source_technical_expectations(source_inspection),
     )
     if len(validated.video_streams) != len(source_inspection.video_streams) or len(
@@ -1086,6 +1115,8 @@ def _process_to_output(
     ffprobe_executable: str | os.PathLike[str] | None,
     selection: FormatSelection | None = None,
     progress_callback: ProcessingProgressCallback | None = None,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> ProcessedMedia:
     duration_seconds: float | None = None
     if progress_callback is not None:
@@ -1128,6 +1159,8 @@ def _process_to_output(
             source_paths=source_paths,
             ffprobe_executable=ffprobe_executable,
             timeout=timeout,
+            stream_duration_tolerance=stream_duration_tolerance,
+            strict_stream_durations=strict_stream_durations,
             selection=selection,
         )
         publish_source = temp_path
@@ -1201,6 +1234,8 @@ def merge_video_audio(
     timeout: float | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     progress_callback: ProcessingProgressCallback | None = None,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> ProcessedMedia:
     """Combine separate video and audio files without re-encoding.
 
@@ -1218,6 +1253,11 @@ def merge_video_audio(
     before it is published under a new, collision-free name. Pre-existing
     files are never overwritten, and temporary, unvalidated, or failed output
     artifacts are removed.
+
+    Merging intentionally combines separate video-only and audio-only inputs,
+    which can legitimately have different durations. A resulting video/audio
+    duration difference is recorded as a stream-duration diagnostic and never
+    rejects the merged output, even when ``strict_stream_durations`` is true.
 
     Args:
         video_path: Path to the video input file.
@@ -1243,13 +1283,18 @@ def merge_video_audio(
             best-effort basis for progress percentage; missing durations are
             reported as ``None``. Callback exceptions are ignored so progress
             reporting cannot interrupt processing.
+        stream_duration_tolerance: Non-negative tolerance in seconds for the
+            video/audio duration diagnostic. Defaults to one second.
+        strict_stream_durations: Accepted for API symmetry with remux; merged
+            outputs record a stream-duration difference as a diagnostic and
+            do not reject it.
 
     Returns:
         A :class:`ProcessedMedia` result describing the merged file.
 
     Raises:
         TypeError: If an argument has an invalid type.
-        ValueError: If ``timeout`` is not positive and finite.
+        ValueError: If ``timeout`` or ``stream_duration_tolerance`` is invalid.
         FFmpegNotFoundError: If FFmpeg or FFprobe cannot be located or started.
         FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
             times out.
@@ -1265,6 +1310,10 @@ def merge_video_audio(
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
     validated_progress = _validate_progress_callback(progress_callback)
+    validated_stream_tolerance, validated_strict_streams = _validate_stream_duration_options(
+        stream_duration_tolerance,
+        strict_stream_durations,
+    )
     if selection is not None:
         if not isinstance(selection, FormatSelection):
             raise TypeError("selection must be a FormatSelection or None")
@@ -1321,6 +1370,8 @@ def merge_video_audio(
         ffprobe_executable=ffprobe_executable,
         selection=selection,
         progress_callback=validated_progress,
+        stream_duration_tolerance=validated_stream_tolerance,
+        strict_stream_durations=validated_strict_streams,
     )
 
 
@@ -1334,6 +1385,8 @@ def remux_media(
     timeout: float | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     progress_callback: ProcessingProgressCallback | None = None,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> ProcessedMedia:
     """Remux a media file into another container without re-encoding.
 
@@ -1344,6 +1397,11 @@ def remux_media(
     container and preserves the source video and audio stream layout,
     duration, resolution, and codecs when reported, before it is published
     under a collision-free name. Existing files are never overwritten.
+
+    The remuxed output is compared with the source file's own duration, which
+    is an exact reference. Audio/video duration agreement is a diagnostic
+    recorded on the validated output and raises only when
+    ``strict_stream_durations`` is true.
 
     Args:
         source_path: Path to the input media file.
@@ -1364,19 +1422,24 @@ def remux_media(
             best-effort basis for progress percentage; missing durations are
             reported as ``None``. Callback exceptions are ignored so progress
             reporting cannot interrupt processing.
+        stream_duration_tolerance: Non-negative tolerance in seconds for the
+            video/audio duration diagnostic. Defaults to one second.
+        strict_stream_durations: When ``True``, an audio/video duration
+            difference beyond ``stream_duration_tolerance`` raises instead of
+            being recorded as a diagnostic.
 
     Returns:
         A :class:`ProcessedMedia` result describing the remuxed file.
 
     Raises:
         TypeError: If an argument has an invalid type.
-        ValueError: If ``timeout`` is not positive and finite.
+        ValueError: If ``timeout`` or ``stream_duration_tolerance`` is invalid.
         FFmpegNotFoundError: If FFmpeg or FFprobe cannot be located or started.
         FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
             times out.
         OutputValidationError: If the produced output is not valid media in
-            the requested container or does not preserve the source stream
-            layout.
+            the requested container, does not preserve the source stream
+            layout, or strict stream-duration agreement is violated.
         FFmpegError: If inputs, containers, outputs, or FFmpeg results are
             invalid.
         PermissionDeniedError: If a required file or directory is not
@@ -1393,6 +1456,8 @@ def remux_media(
         timeout=timeout,
         ffprobe_executable=ffprobe_executable,
         progress_callback=progress_callback,
+        stream_duration_tolerance=stream_duration_tolerance,
+        strict_stream_durations=strict_stream_durations,
     )
 
 
@@ -1407,10 +1472,16 @@ def _remux_media_impl(
     ffprobe_executable: str | os.PathLike[str] | None = None,
     progress_callback: ProcessingProgressCallback | None = None,
     extra_input_arguments: Sequence[str] = (),
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> ProcessedMedia:
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
     validated_progress = _validate_progress_callback(progress_callback)
+    validated_stream_tolerance, validated_strict_streams = _validate_stream_duration_options(
+        stream_duration_tolerance,
+        strict_stream_durations,
+    )
     target_container = _validate_container(container)
     source = _validate_input_file(source_path, "source_path")
     directory = _resolve_output_directory(output_dir, source.parent)
@@ -1440,6 +1511,8 @@ def _remux_media_impl(
         source_paths=(source,),
         ffprobe_executable=ffprobe_executable,
         progress_callback=validated_progress,
+        stream_duration_tolerance=validated_stream_tolerance,
+        strict_stream_durations=validated_strict_streams,
     )
 
 
@@ -1540,6 +1613,9 @@ def process_download(
     timeout: float | None = None,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     progress_callback: ProcessingProgressCallback | None = None,
+    duration_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> ProcessedMedia:
     """Process and validate the media files from a download result.
 
@@ -1578,18 +1654,30 @@ def process_download(
             FFmpeg merges or remuxes media. Validation-only ``"none"``
             results do not invoke FFmpeg and therefore emit no processing
             progress. Callback exceptions are ignored.
+        duration_drift_limit: Non-negative absolute surplus limit in seconds
+            for approximate duration references on the validation-only path.
+            Defaults to
+            :data:`~mediaforge_cli.duration.DEFAULT_METADATA_DRIFT_LIMIT`.
+        stream_duration_tolerance: Non-negative tolerance in seconds for the
+            video/audio duration diagnostic. Defaults to one second.
+        strict_stream_durations: When ``True``, an audio/video duration
+            difference beyond ``stream_duration_tolerance`` raises for
+            validation-only and remuxed outputs. Merged outputs always record
+            a stream-duration difference as a diagnostic and never reject it.
 
     Returns:
         A :class:`ProcessedMedia` result describing the validated final output.
 
     Raises:
         TypeError: If an argument has an invalid type.
-        ValueError: If ``timeout`` is not positive and finite.
+        ValueError: If ``timeout``, ``duration_drift_limit``, or
+            ``stream_duration_tolerance`` is invalid.
         FFmpegNotFoundError: If FFmpeg or FFprobe cannot be located or started.
         FFmpegExecutionError: If FFmpeg or FFprobe exits unsuccessfully or
             times out.
         OutputValidationError: If an output is not valid media or fails its
-            expected container or stream layout.
+            expected container, stream layout, or strict stream-duration
+            agreement.
         FFmpegError: If inputs, containers, outputs, or FFmpeg results are
             invalid.
         PermissionDeniedError: If a required file or directory is not
@@ -1604,6 +1692,14 @@ def process_download(
     validated_stem = _validate_output_stem(output_stem)
     validated_timeout = _validate_timeout(timeout)
     validated_progress = _validate_progress_callback(progress_callback)
+    validated_drift_limit = _validate_duration_tolerance(
+        duration_drift_limit,
+        "duration_drift_limit",
+    )
+    validated_stream_tolerance, validated_strict_streams = _validate_stream_duration_options(
+        stream_duration_tolerance,
+        strict_stream_durations,
+    )
     if output_dir is not None and not isinstance(output_dir, (str, os.PathLike)):
         raise TypeError("output_dir must be a string or path-like object")
     target_container = None if container is None else _validate_container(container)
@@ -1629,6 +1725,8 @@ def process_download(
             timeout=validated_timeout,
             ffprobe_executable=ffprobe_executable,
             progress_callback=validated_progress,
+            stream_duration_tolerance=validated_stream_tolerance,
+            strict_stream_durations=validated_strict_streams,
         )
         if remove_sources:
             _remove_sources(processed.source_paths, processed.path)
@@ -1658,6 +1756,9 @@ def process_download(
             expect_audio=expect_audio,
             ffprobe_executable=ffprobe_executable,
             timeout=validated_timeout,
+            duration_drift_limit=validated_drift_limit,
+            stream_duration_tolerance=validated_stream_tolerance,
+            strict_stream_durations=validated_strict_streams,
             **technical_expectations,
         )
         return ProcessedMedia(
@@ -1678,6 +1779,8 @@ def process_download(
         timeout=validated_timeout,
         ffprobe_executable=ffprobe_executable,
         progress_callback=validated_progress,
+        stream_duration_tolerance=validated_stream_tolerance,
+        strict_stream_durations=validated_strict_streams,
     )
     if remove_sources:
         _remove_sources(processed.source_paths, processed.path)

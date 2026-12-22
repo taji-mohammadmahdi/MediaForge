@@ -98,6 +98,7 @@ def stub_ffprobe_validation(monkeypatch: pytest.MonkeyPatch) -> None:
             video_streams=inspection.video_streams,
             audio_streams=inspection.audio_streams,
             duration_check=None,
+            stream_check=None,
         )
 
     monkeypatch.setattr(ffmpeg_module, "validate_media", fake_validate)

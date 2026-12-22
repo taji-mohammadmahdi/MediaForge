@@ -522,7 +522,7 @@ class TestExtractionDownloadRedaction:
         monkeypatch.setattr(
             downloader_module,
             "validate_media",
-            lambda *args, **kwargs: SimpleNamespace(duration_check=None),
+            lambda *args, **kwargs: SimpleNamespace(duration_check=None, stream_check=None),
         )
         selection = select_format(extraction.formats, "best")
         result = downloader_module.download_media(
@@ -762,6 +762,7 @@ class TestCLIOutputRedaction:
             ),
             needs_merge=False,
             duration_checks=(),
+            stream_checks=(),
         )
         processed = SimpleNamespace(
             path=Path(secret_path),

@@ -34,9 +34,12 @@ from mediaforge_cli.duration import (
     DurationOutcome,
     DurationReference,
     DurationSource,
+    StreamDurationCheck,
+    StreamDurationOutcome,
 )
 from mediaforge_cli.errors import MediaCompletenessError, MediaForgeError
 from mediaforge_cli.extraction import ExtractionResult, extract_media
+from mediaforge_cli.ffmpeg import merge_video_audio
 from mediaforge_cli.formats import select_formats_by_id
 from mediaforge_cli.validation import inspect_media, validate_media
 
@@ -445,7 +448,7 @@ class TestRealMediaConsistency:
         assert result.duration_check is not None
         assert result.duration_check.outcome is DurationOutcome.MATCH
 
-    def test_audio_video_mismatch_is_rejected(self, tmp_path: Path) -> None:
+    def test_audio_video_mismatch_is_diagnostic_by_default(self, tmp_path: Path) -> None:
         mismatched = tmp_path / "mismatch.mp4"
         _run_ffmpeg(
             [
@@ -471,8 +474,135 @@ class TestRealMediaConsistency:
             ]
         )
 
+        result = validate_media(mismatched)
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.DIFFERENT
         with pytest.raises(MediaForgeError, match="audio and video durations disagree"):
-            validate_media(mismatched)
+            validate_media(mismatched, strict_stream_durations=True)
+
+    def test_legitimate_audio_tail_is_accepted(self, tmp_path: Path) -> None:
+        tail = tmp_path / "tail.mp4"
+        _run_ffmpeg(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=10:duration=5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=9",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                str(tail),
+            ]
+        )
+
+        result = validate_media(tail)
+
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.DIFFERENT
+        assert result.stream_check.video_duration == pytest.approx(5.0, abs=0.1)
+        assert result.stream_check.audio_duration == pytest.approx(9.0, abs=0.1)
+        with pytest.raises(MediaForgeError, match="audio and video durations disagree"):
+            validate_media(tail, strict_stream_durations=True)
+
+    def test_short_commentary_track_does_not_stand_in_for_main_audio(self, tmp_path: Path) -> None:
+        multi = tmp_path / "multi.mp4"
+        _run_ffmpeg(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=10:duration=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=44100:duration=10",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                str(multi),
+            ]
+        )
+
+        result = validate_media(multi)
+
+        assert result.stream_check is not None
+        assert result.stream_check.outcome is StreamDurationOutcome.MATCH
+        assert result.stream_check.audio_stream_count == 2
+        assert result.stream_check.audio_duration == pytest.approx(10.0, abs=0.1)
+
+    def test_unequal_length_merge_inputs_publish(self, tmp_path: Path) -> None:
+        video = tmp_path / "video.mp4"
+        audio = tmp_path / "audio.m4a"
+        _run_ffmpeg(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=10:duration=4",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                str(video),
+            ]
+        )
+        _run_ffmpeg(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=6",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                str(audio),
+            ]
+        )
+
+        processed = merge_video_audio(
+            video,
+            audio,
+            output_dir=tmp_path / "output",
+            strict_stream_durations=True,
+        )
+
+        assert processed.operation == "merge"
+        assert processed.path.is_file()
+        info = inspect_media(processed.path)
+        assert info.has_video is True
+        assert info.has_audio is True
 
     def test_valid_container_offset_is_accepted(self, tmp_path: Path) -> None:
         media = tmp_path / "offset.mp4"
@@ -588,12 +718,18 @@ class TestRealMediaConsistency:
 
 
 class TestCliDurationNote:
-    def _download_with_check(self, check: DurationCheck) -> Any:
+    def _download_with_check(
+        self,
+        check: DurationCheck | None = None,
+        *,
+        stream_checks: tuple[StreamDurationCheck, ...] = (),
+    ) -> Any:
         return SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
             files=(SimpleNamespace(path=Path("/tmp/example.mp4"), size_bytes=1024),),
             needs_merge=False,
-            duration_checks=(check,),
+            duration_checks=(check,) if check is not None else (),
+            stream_checks=stream_checks,
         )
 
     def _render(self, download: Any) -> str:
@@ -646,3 +782,55 @@ class TestCliDurationNote:
         output = self._render(self._download_with_check(check))
 
         assert "Note:" not in output
+
+    def test_suspicious_drift_prints_a_warning(self) -> None:
+        check = DurationCheck(
+            expected=10.0,
+            actual=60.0,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+            difference=50.0,
+            tolerance=1.0,
+            outcome=DurationOutcome.SUSPICIOUS_METADATA_DRIFT,
+            drift_limit=30.0,
+        )
+
+        output = self._render(self._download_with_check(check))
+
+        assert "Warning:" in output
+        assert "rendition" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_stream_difference_prints_an_informational_note(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=5.0,
+            audio_duration=9.0,
+            audio_stream_count=1,
+            difference=4.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(stream_checks=(check,)))
+
+        assert "Note:" in output
+        assert "video duration" in output
+        assert "audio track" in output
+        assert "Error:" not in output
+        assert "failed" not in output.lower()
+
+    def test_multi_track_stream_difference_names_longest_audio_track(self) -> None:
+        check = StreamDurationCheck(
+            video_duration=10.0,
+            audio_duration=12.0,
+            audio_stream_count=2,
+            difference=2.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.DIFFERENT,
+        )
+
+        output = self._render(self._download_with_check(stream_checks=(check,)))
+
+        assert "longest audio track" in output
+        assert "Error:" not in output

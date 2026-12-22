@@ -199,7 +199,7 @@ class FakeDownloaderProbe:
             self.on_validate(resolved, kwargs)
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(duration_check=None)
+        return SimpleNamespace(duration_check=None, stream_check=None)
 
 
 @pytest.fixture
@@ -372,6 +372,7 @@ class FakeWorkflow:
             audio_streams=self.source_inspection.audio_streams,
             size_bytes=len(self.content),
             duration_check=None,
+            stream_check=None,
         )
         monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", self._find)
         monkeypatch.setattr(ffmpeg_module.subprocess, "run", self._run)
@@ -1383,6 +1384,9 @@ class TestDownloaderValidationIntegration:
                 "expect_video": expect_video,
                 "expect_audio": expect_audio,
                 "ffprobe_executable": FAKE_FFPROBE,
+                "duration_drift_limit": 30.0,
+                "stream_duration_tolerance": 1.0,
+                "strict_stream_durations": False,
             }
             expected_kwargs.update(technical)
             assert call["kwargs"] == expected_kwargs
@@ -1429,6 +1433,9 @@ class TestDownloaderValidationIntegration:
                 "expect_video": True,
                 "expect_audio": None,
                 "ffprobe_executable": FAKE_FFPROBE,
+                "duration_drift_limit": 30.0,
+                "stream_duration_tolerance": 1.0,
+                "strict_stream_durations": False,
                 "duration_reference": WEBPAGE_REFERENCE,
                 "expected_video_codec": "avc1",
             },
@@ -1437,6 +1444,9 @@ class TestDownloaderValidationIntegration:
                 "expect_video": None,
                 "expect_audio": True,
                 "ffprobe_executable": FAKE_FFPROBE,
+                "duration_drift_limit": 30.0,
+                "stream_duration_tolerance": 1.0,
+                "strict_stream_durations": False,
                 "duration_reference": WEBPAGE_REFERENCE,
                 "expected_audio_codec": "mp4a",
             },
@@ -1619,6 +1629,8 @@ class TestFFmpegValidationIntegration:
             "expect_audio": True,
             "ffprobe_executable": custom_probe,
             "timeout": 7.5,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
             "expected_width": 64,
             "expected_height": 48,
             "expected_video_codec": "avc1",
@@ -1721,6 +1733,8 @@ class TestFFmpegValidationIntegration:
             "expect_audio": True,
             "ffprobe_executable": custom_probe,
             "timeout": 3.25,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
         assert processed.path == output_dir.resolve() / "Archive.mkv"
         assert processed.path.read_bytes() == workflow.content
@@ -1847,6 +1861,9 @@ class TestFFmpegValidationIntegration:
             "expect_audio": expect_audio,
             "ffprobe_executable": custom_probe,
             "timeout": 4.5,
+            "duration_drift_limit": 30.0,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
         expected_kwargs.update(expected_technical)
         assert workflow.validate_calls == [(source, expected_kwargs)]
@@ -1934,6 +1951,9 @@ class TestFFmpegValidationIntegration:
             "expect_audio": expected_audio,
             "ffprobe_executable": None,
             "timeout": None,
+            "duration_drift_limit": 30.0,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
         expected_kwargs.update(expected_technical)
         assert workflow.validate_calls == [(source, expected_kwargs)]

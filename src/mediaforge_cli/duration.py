@@ -26,16 +26,30 @@ from enum import Enum
 
 __all__ = [
     "DEFAULT_DURATION_TOLERANCE",
+    "DEFAULT_METADATA_DRIFT_LIMIT",
     "DurationCheck",
     "DurationExactness",
     "DurationOutcome",
     "DurationReference",
     "DurationSource",
+    "StreamDurationCheck",
+    "StreamDurationOutcome",
     "compare_durations",
 ]
 
 DEFAULT_DURATION_TOLERANCE = 1.0
 """Default duration tolerance in seconds for output validation."""
+
+DEFAULT_METADATA_DRIFT_LIMIT = 30.0
+"""Default absolute surplus limit in seconds for approximate references.
+
+This is a policy threshold, not a multiplier and not a measured property of any
+site: it separates modest metadata drift (accepted and recorded as
+``ACCEPTED_METADATA_DRIFT``) from an unexplained extreme surplus (accepted and
+flagged as ``SUSPICIOUS_METADATA_DRIFT``). It is configurable by callers. The
+limit is absolute because observed site drift is an absolute error (integer
+seconds plus a small fixed offset), not a proportion of the media duration.
+"""
 
 _COMPARISON_EPSILON = 1e-9
 
@@ -79,9 +93,14 @@ class DurationOutcome(str, Enum):
     Attributes:
         MATCH: The duration agrees with the reference within tolerance.
         ACCEPTED_METADATA_DRIFT: The media is longer than an approximate
-            reference by more than the tolerance. Accepted because a surplus
-            cannot indicate missing content, but recorded so the drift is
-            visible.
+            reference by more than the tolerance but within the configured
+            metadata drift limit. Accepted because a surplus cannot indicate
+            missing content, but recorded so the drift is visible.
+        SUSPICIOUS_METADATA_DRIFT: The media is longer than an approximate
+            reference by more than the configured metadata drift limit. It is
+            accepted as a warning because the available metadata cannot
+            distinguish a wrong asset from a legitimately long rendition, but
+            the discrepancy is too large to treat as ordinary drift.
         MISMATCH: The duration disagrees in a way that indicates missing or
             unexpected content.
         UNVERIFIABLE: The media duration could not be determined, so
@@ -90,6 +109,7 @@ class DurationOutcome(str, Enum):
 
     MATCH = "match"
     ACCEPTED_METADATA_DRIFT = "accepted_metadata_drift"
+    SUSPICIOUS_METADATA_DRIFT = "suspicious_metadata_drift"
     MISMATCH = "mismatch"
     UNVERIFIABLE = "unverifiable"
 
@@ -147,6 +167,10 @@ class DurationCheck:
         tolerance: Tolerance actually applied, including any frame-aware
             widening.
         outcome: Classification of the comparison.
+        drift_limit: Approximate-reference drift limit that was applied, or
+            ``None`` for an exact reference or an unavailable actual duration.
+            A surplus above this limit is classified as
+            :attr:`DurationOutcome.SUSPICIOUS_METADATA_DRIFT`.
     """
 
     expected: float
@@ -156,6 +180,22 @@ class DurationCheck:
     difference: float | None
     tolerance: float
     outcome: DurationOutcome
+    drift_limit: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.drift_limit is not None:
+            value = self.drift_limit
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError("duration drift limit must be a non-negative number or None")
+            try:
+                number = float(value)
+            except OverflowError:
+                raise ValueError(
+                    "duration drift limit must be a non-negative finite number"
+                ) from None
+            if not math.isfinite(number) or number < 0:
+                raise ValueError("duration drift limit must be a non-negative finite number")
+            object.__setattr__(self, "drift_limit", number)
 
     @property
     def accepted(self) -> bool:
@@ -163,12 +203,89 @@ class DurationCheck:
         return self.outcome in (
             DurationOutcome.MATCH,
             DurationOutcome.ACCEPTED_METADATA_DRIFT,
+            DurationOutcome.SUSPICIOUS_METADATA_DRIFT,
         )
 
     @property
     def drifted(self) -> bool:
         """Whether the media was accepted despite a metadata difference."""
-        return self.outcome is DurationOutcome.ACCEPTED_METADATA_DRIFT
+        return self.outcome in (
+            DurationOutcome.ACCEPTED_METADATA_DRIFT,
+            DurationOutcome.SUSPICIOUS_METADATA_DRIFT,
+        )
+
+    @property
+    def suspicious(self) -> bool:
+        """Whether an approximate reference showed an extreme surplus."""
+        return self.outcome is DurationOutcome.SUSPICIOUS_METADATA_DRIFT
+
+
+class StreamDurationOutcome(str, Enum):
+    """Result of comparing a media file's video and audio durations.
+
+    Attributes:
+        MATCH: The video and selected audio durations agree within the
+            configured stream-duration tolerance.
+        DIFFERENT: The video and selected audio durations differ beyond the
+            tolerance. This is a diagnostic, not by itself proof of
+            corruption: legitimate audio tails, commentary tracks, and
+            intentionally merged sources can differ.
+    """
+
+    MATCH = "match"
+    DIFFERENT = "different"
+
+
+@dataclass(frozen=True, slots=True)
+class StreamDurationCheck:
+    """Diagnostic comparison of a media file's video and audio durations.
+
+    The video stream is compared with the longest available audio stream, so
+    a short leading commentary track does not stand in for the main audio.
+    This check is separate from container/stream timeline reconciliation and
+    from any external duration reference.
+
+    Attributes:
+        video_duration: Duration of the primary video stream in seconds.
+        audio_duration: Duration of the longest audio stream in seconds.
+        audio_stream_count: Total number of audio streams in the file.
+        difference: Absolute difference between the two durations in seconds.
+        tolerance: Stream-duration tolerance applied.
+        outcome: Classification of the comparison.
+    """
+
+    video_duration: float
+    audio_duration: float
+    audio_stream_count: int
+    difference: float
+    tolerance: float
+    outcome: StreamDurationOutcome
+
+    def __post_init__(self) -> None:
+        for name in ("video_duration", "audio_duration"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a positive number")
+            if not math.isfinite(float(value)) or value <= 0:
+                raise ValueError(f"{name} must be a positive finite number")
+        if isinstance(self.audio_stream_count, bool) or not isinstance(
+            self.audio_stream_count, int
+        ):
+            raise TypeError("audio_stream_count must be a positive integer")
+        if self.audio_stream_count <= 0:
+            raise ValueError("audio_stream_count must be a positive integer")
+        for name in ("difference", "tolerance"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a non-negative number")
+            if not math.isfinite(float(value)) or value < 0:
+                raise ValueError(f"{name} must be a non-negative finite number")
+        object.__setattr__(self, "outcome", StreamDurationOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether the video and audio durations differ beyond tolerance."""
+        return self.outcome is StreamDurationOutcome.DIFFERENT
 
 
 def _effective_tolerance(tolerance: float, frame_interval: float | None) -> float:
@@ -185,6 +302,7 @@ def compare_durations(
     *,
     tolerance: float = DEFAULT_DURATION_TOLERANCE,
     frame_interval: float | None = None,
+    metadata_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
 ) -> DurationCheck:
     """Compare a measured duration against a reference with its provenance.
 
@@ -193,7 +311,11 @@ def compare_durations(
     Approximate references are validated directionally: only a shortfall
     beyond the tolerance is a mismatch, because a site-level claim that is
     smaller than the media it serves cannot mean the media lost content,
-    while a media file shorter than the claim can.
+    while a media file shorter than the claim can. A surplus beyond the
+    configured ``metadata_drift_limit`` is accepted as
+    :attr:`DurationOutcome.SUSPICIOUS_METADATA_DRIFT`, because available
+    metadata cannot distinguish a wrong asset from a legitimately long
+    rendition, but the surplus is too large to treat as ordinary drift.
 
     Args:
         reference: Expected duration and its provenance.
@@ -201,14 +323,18 @@ def compare_durations(
         tolerance: Configured tolerance in seconds. Zero is allowed.
         frame_interval: Optional duration of one video frame in seconds, used
             to widen the tolerance to at least two frames.
+        metadata_drift_limit: Non-negative absolute surplus limit in seconds
+            for approximate references. Surpluses above this limit are
+            classified as suspicious rather than ordinary metadata drift.
 
     Returns:
         A :class:`DurationCheck` describing the comparison.
 
     Raises:
         TypeError: If an argument has an invalid type.
-        ValueError: If ``tolerance`` is negative or non-finite, or
-            ``frame_interval`` is not a positive finite number.
+        ValueError: If ``tolerance`` or ``metadata_drift_limit`` is negative
+            or non-finite, or ``frame_interval`` is not a positive finite
+            number.
     """
     if not isinstance(reference, DurationReference):
         raise TypeError("duration reference must be a DurationReference instance")
@@ -225,8 +351,17 @@ def compare_durations(
             raise TypeError("frame_interval must be a positive number or None")
         if not math.isfinite(float(frame_interval)) or frame_interval <= 0:
             raise ValueError("frame_interval must be a positive finite number or None")
+    if isinstance(metadata_drift_limit, bool) or not isinstance(metadata_drift_limit, (int, float)):
+        raise TypeError("metadata_drift_limit must be a non-negative number")
+    try:
+        drift_limit = float(metadata_drift_limit)
+    except OverflowError:
+        raise ValueError("metadata_drift_limit must be a non-negative finite number") from None
+    if not math.isfinite(drift_limit) or drift_limit < 0:
+        raise ValueError("metadata_drift_limit must be a non-negative finite number")
 
     effective = _effective_tolerance(configured, frame_interval)
+    effective_drift_limit = drift_limit if reference.is_approximate else None
 
     if actual is None:
         return DurationCheck(
@@ -237,6 +372,7 @@ def compare_durations(
             difference=None,
             tolerance=effective,
             outcome=DurationOutcome.UNVERIFIABLE,
+            drift_limit=effective_drift_limit,
         )
 
     if isinstance(actual, bool) or not isinstance(actual, (int, float)):
@@ -253,6 +389,8 @@ def compare_durations(
             outcome = DurationOutcome.MISMATCH
         elif within:
             outcome = DurationOutcome.MATCH
+        elif difference > drift_limit + _COMPARISON_EPSILON:
+            outcome = DurationOutcome.SUSPICIOUS_METADATA_DRIFT
         else:
             outcome = DurationOutcome.ACCEPTED_METADATA_DRIFT
     else:
@@ -266,4 +404,5 @@ def compare_durations(
         difference=difference,
         tolerance=effective,
         outcome=outcome,
+        drift_limit=effective_drift_limit,
     )

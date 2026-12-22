@@ -971,6 +971,9 @@ class TestDownloadCommand:
             "ffprobe_executable": None,
             "ffmpeg_executable": None,
             "process_timeout": None,
+            "duration_drift_limit": 30.0,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
 
         download_api.process.assert_called_once()
@@ -984,6 +987,9 @@ class TestDownloadCommand:
             "ffmpeg_executable": None,
             "timeout": None,
             "ffprobe_executable": None,
+            "duration_drift_limit": 30.0,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
 
         captured = capsys.readouterr()
@@ -1118,6 +1124,11 @@ class TestDownloadCommand:
                     VALID_FFPROBE,
                     "--process-timeout",
                     "9",
+                    "--duration-drift-limit",
+                    "45",
+                    "--stream-duration-tolerance",
+                    "2.5",
+                    "--strict-stream-durations",
                 ]
             )
             == 0
@@ -1132,6 +1143,9 @@ class TestDownloadCommand:
             "ffprobe_executable": VALID_FFPROBE,
             "ffmpeg_executable": VALID_FFMPEG,
             "process_timeout": 9.0,
+            "duration_drift_limit": 45.0,
+            "stream_duration_tolerance": 2.5,
+            "strict_stream_durations": True,
         }
         assert download_api.process.call_args.kwargs == {
             "container": "mkv",
@@ -1141,6 +1155,9 @@ class TestDownloadCommand:
             "ffmpeg_executable": VALID_FFMPEG,
             "timeout": 9.0,
             "ffprobe_executable": VALID_FFPROBE,
+            "duration_drift_limit": 45.0,
+            "stream_duration_tolerance": 2.5,
+            "strict_stream_durations": True,
         }
 
         captured = capsys.readouterr()
@@ -1427,6 +1444,9 @@ class TestProcessCommand:
                     VALID_FFPROBE,
                     "--timeout",
                     "15",
+                    "--stream-duration-tolerance",
+                    "2.5",
+                    "--strict-stream-durations",
                 ]
             )
             == 0
@@ -1441,6 +1461,8 @@ class TestProcessCommand:
             ffmpeg_executable=VALID_FFMPEG,
             timeout=15.0,
             ffprobe_executable=VALID_FFPROBE,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
         )
         captured = capsys.readouterr()
         assert "Merged:" in captured.out
@@ -1466,6 +1488,8 @@ class TestProcessCommand:
             ffmpeg_executable=None,
             timeout=None,
             ffprobe_executable=None,
+            stream_duration_tolerance=1.0,
+            strict_stream_durations=False,
         )
         captured = capsys.readouterr()
         assert "Merged:" in captured.out
@@ -1495,6 +1519,9 @@ class TestProcessCommand:
                     VALID_FFPROBE,
                     "--timeout",
                     "15",
+                    "--stream-duration-tolerance",
+                    "2.5",
+                    "--strict-stream-durations",
                 ]
             )
             == 0
@@ -1508,6 +1535,8 @@ class TestProcessCommand:
             ffmpeg_executable=VALID_FFMPEG,
             timeout=15.0,
             ffprobe_executable=VALID_FFPROBE,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
         )
         captured = capsys.readouterr()
         assert "Remuxed:" in captured.out

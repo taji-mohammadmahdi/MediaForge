@@ -320,7 +320,8 @@ parsers, and formatting helpers without writing output or depending on Rich.
   expected_width=None, expected_height=None, expected_resolution=None,
   expected_video_codec=None, expected_audio_codec=None, min_bitrate=None,
   max_bitrate=None, expected_metadata=None, duration_reference=None,
-  stream_duration_tolerance=1.0, ffprobe_executable=None, timeout=None)`
+  duration_drift_limit=30.0, stream_duration_tolerance=1.0,
+  strict_stream_durations=False, ffprobe_executable=None, timeout=None)`
   performs the inspection and enforces optional container, stream, duration,
   resolution, codec, and bitrate expectations. On success it returns an
   immutable `ValidatedMedia` carrying the `DurationCheck` that was applied;
@@ -356,26 +357,40 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `duration_tolerance` may be supplied. The reference carries its provenance
   through `DurationReference(seconds, source, exactness)`, where the source is
   `format`, `webpage`, `container`, or `caller`. An `exact` reference (a
-  per-format or container duration, or a bare `expected_duration` number) is
-  validated symmetrically, so both a shortfall and a surplus beyond the
-  tolerance fail. An `approximate` reference such as a website's item-level
-  duration fails only when the media is shorter than the claim beyond the
-  tolerance, because a site value smaller than the media it serves cannot
-  indicate missing content; a longer media duration is accepted and recorded
-  as `DurationOutcome.ACCEPTED_METADATA_DRIFT` in `ValidatedMedia` and
-  `DownloadResult.duration_checks` rather than silently discarded. Valid media
-  whose duration FFprobe cannot report raises `MediaCompletenessError`, which
-  states that completeness could not be verified and is distinct from an
-  invalid media format.
+  container duration or a bare `expected_duration` number) is validated
+  symmetrically, so both a shortfall and a surplus beyond the tolerance fail.
+  An `approximate` reference fails only when the media is shorter than the
+  claim beyond the tolerance, because a site value smaller than the media it
+  serves cannot indicate missing content; a longer media duration is accepted
+  and recorded as `DurationOutcome.ACCEPTED_METADATA_DRIFT` in
+  `ValidatedMedia` and `DownloadResult.duration_checks` rather than silently
+  discarded. A surplus above the configurable absolute
+  `duration_drift_limit` (30 seconds by default) is recorded as
+  `DurationOutcome.SUSPICIOUS_METADATA_DRIFT` and reported as a warning, not
+  treated as ordinary drift. yt-dlp does not define a standard per-format
+  duration and the extractors that populate it commonly copy webpage or API
+  metadata, so `MediaFormat.duration` is treated as an approximate `format`
+  reference; use `duration_reference` to supply a verified exact duration.
+  Valid media whose duration FFprobe cannot report raises
+  `MediaCompletenessError`, which states that completeness could not be
+  verified and is distinct from an invalid media format.
 - A duration comparison is never the only evidence that an output is complete.
-  Independently of any reference, `validate_media` rejects media whose own
-  streams are inconsistent: the primary audio and video durations must agree
-  within `stream_duration_tolerance` (one second by default), and the container
-  duration must agree with the playable span implied by the stream timestamps
-  when FFprobe reports them. `MediaStream` exposes `start_time` and
-  `frame_rate` so an initial DTS offset is reconciled rather than treated as
-  error; containers that report no per-stream durations, such as Matroska and
-  WebM, skip the reconciliation instead of guessing a convention.
+  Independently of any reference, `validate_media` checks the file's own
+  streams. The container duration must agree with the playable span implied
+  by the stream timestamps when FFprobe reports them; this remains an error.
+  Audio/video duration agreement is a separate diagnostic: the primary video
+  duration is compared with the longest audio track (so a short commentary
+  track does not stand in for the main audio), recorded in
+  `ValidatedMedia.stream_check`, and raised only when
+  `strict_stream_durations=True`. Differences beyond
+  `stream_duration_tolerance` are otherwise accepted, because legitimate
+  audio tails, commentary tracks, and intentionally merged sources can
+  differ. Merge outputs always record the difference as a diagnostic and
+  never reject it; remux outputs preserve the source's exact duration
+  reference. `MediaStream` exposes `start_time` and `frame_rate` so an
+  initial DTS offset is reconciled rather than treated as error; containers
+  that report no per-stream durations, such as Matroska and WebM, skip the
+  reconciliation instead of guessing a convention.
 - Resolution validation checks exact width and/or height when
   `expected_width`, `expected_height`, or `expected_resolution` is supplied.
 - Codec validation compares normalized codec names and accepts common FFprobe
@@ -388,7 +403,11 @@ parsers, and formatting helpers without writing output or depending on Rich.
   metadata, or a structurally compatible object (the `ExpectedMediaMetadata`
   type alias) as a source of expected duration, dimensions, and codec values
   when those attributes are available and explicit arguments are omitted.
-  Explicit arguments take precedence.
+  Explicit arguments take precedence. Duration provenance is preserved:
+  validation metadata is measured technical metadata and exact, extracted
+  source metadata is webpage-derived and approximate, and other compatible
+  objects with unknown provenance are approximate. Supply
+  `duration_reference` to state provenance explicitly.
 - Missing/empty/symlink/non-regular files, malformed or inconsistent FFprobe
   JSON, container mismatches, missing/unexpected streams, duration/resolution/
   codec/bitrate mismatches, and media without playable streams raise
@@ -1075,6 +1094,18 @@ Options:
 - `--process-timeout SECONDS` — positive finite timeout in seconds for FFmpeg
   and FFprobe processing operations, including native HLS container correction
   and its inspection/validation subprocesses.
+- `--duration-drift-limit SECONDS` — non-negative absolute surplus in seconds
+  accepted against approximate webpage duration before the drift is flagged as
+  suspicious (default: 30). The drift is still reported; use a lower limit to
+  make large metadata discrepancies stand out.
+- `--stream-duration-tolerance SECONDS` — non-negative tolerance in seconds
+  for the video/audio duration diagnostic (default: 1). A difference beyond it
+  is reported as a note rather than failing the download.
+- `--strict-stream-durations` — fail when video and audio durations differ
+  beyond `--stream-duration-tolerance` instead of recording the difference as
+  a diagnostic. Merged outputs always record the difference and never reject
+  it. The `process merge` and `process remux` commands accept
+  `--stream-duration-tolerance` and `--strict-stream-durations` as well.
 
 Examples:
 

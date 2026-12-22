@@ -648,6 +648,12 @@ def _build_download_options(
         "ignoreerrors": False,
         "nopart": False,
         "continuedl": True,
+        # yt-dlp's default for skip_unavailable_fragments is True, which turns a
+        # permanently failed segment into a "successful" download of a truncated
+        # file (and can leave a leftover fragment temporary file behind). Fail
+        # the download instead, so an incomplete output is never reported as a
+        # complete one.
+        "skip_unavailable_fragments": False,
         # Keep yt-dlp post-download fixups disabled: MediaForge performs the
         # HLS MPEG-TS container correction itself with explicit local protocol
         # restrictions and configured executable paths.
@@ -1238,6 +1244,9 @@ def download_media(
     a private temporary workspace inside ``output_dir``. Each operation's
     workspace and per-format subworkspaces are unique, so concurrent
     downloads in the same directory have isolated intermediate artifacts.
+    Segmented (for example HLS/DASH) downloads never skip a failed fragment:
+    a segment that cannot be retrieved fails the download instead of leaving a
+    truncated output that would otherwise pass as complete.
     Selected formats are verified in that workspace and then published under
     collision-free names using exclusive destination creation and atomic
     replacement; pre-existing files and stale partial-download sidecars are

@@ -17,9 +17,16 @@ import shutil
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
+from mediaforge_cli._codecs import (
+    CODEC_ALIASES as _CODEC_ALIASES,
+    canonical_codec as _canonical_codec,
+    codec_is_absent as _codec_is_absent,
+    codec_token as _codec_token,
+)
 from mediaforge_cli._diagnostics import (
     clean_diagnostic as _clean_diagnostic,
     coerce_text as _coerce_text,
@@ -38,31 +45,70 @@ from mediaforge_cli._subprocess import (
     PROBE_STDOUT_LIMIT,
     run_bounded_subprocess,
 )
+from mediaforge_cli.duration import (
+    DEFAULT_DURATION_TOLERANCE,
+    DEFAULT_METADATA_DRIFT_LIMIT,
+    ContainerTimelineCheck,
+    ContainerTimelineOutcome,
+    DurationCheck,
+    DurationExactness,
+    DurationOutcome,
+    DurationReference,
+    DurationSource,
+    StreamDurationCheck,
+    StreamDurationOutcome,
+    compare_durations,
+)
 from mediaforge_cli.errors import (
     DiskSpaceError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
+    MediaCompletenessError,
     MediaForgeError,
     MediaNotFoundError,
     OutputValidationError,
     PermissionDeniedError,
 )
+from mediaforge_cli.formats import StreamPresence
 
 __all__ = [
     "DEFAULT_DURATION_TOLERANCE",
+    "DEFAULT_METADATA_DRIFT_LIMIT",
+    "CodecCheck",
+    "ContainerCheck",
+    "ContainerProvenance",
+    "DurationCheck",
+    "DurationExactness",
+    "DurationOutcome",
+    "DurationReference",
+    "DurationSource",
+    "ContainerTimelineCheck",
+    "ContainerTimelineOutcome",
     "ExpectedMediaMetadata",
     "MediaInspection",
     "MediaMetadata",
     "MediaStream",
+    "MetadataExpectations",
+    "MetadataOutcome",
+    "MetadataSource",
+    "ResolutionCheck",
+    "StreamDurationCheck",
+    "StreamDurationOutcome",
+    "StreamPresenceCheck",
     "ValidatedMedia",
     "find_ffprobe",
     "inspect_media",
     "validate_media",
 ]
 
-DEFAULT_DURATION_TOLERANCE = 1.0
-"""Default duration tolerance in seconds for output validation."""
+STREAM_DURATION_TOLERANCE = 1.0
+"""Default tolerance in seconds for audio/video duration agreement."""
+
+CONTAINER_DURATION_TOLERANCE = 0.5
+"""Default tolerance in seconds for container/stream timeline agreement."""
+
+_COMPARISON_EPSILON = 1e-9
 
 _INVALID_MEDIA_PATTERNS = (
     "invalid data found",
@@ -129,61 +175,6 @@ _CONTAINER_EXPECTATION_TOKENS: dict[str, frozenset[str]] = {
     "avi": frozenset({"avi"}),
 }
 
-_CODEC_ALIASES: dict[str, str] = {
-    "avc": "h264",
-    "avc1": "h264",
-    "avc3": "h264",
-    "x264": "h264",
-    "h264": "h264",
-    "hevc": "hevc",
-    "h265": "hevc",
-    "hvc1": "hevc",
-    "hev1": "hevc",
-    "x265": "hevc",
-    "av1": "av1",
-    "av01": "av1",
-    "vp8": "vp8",
-    "vp9": "vp9",
-    "mpeg4": "mpeg4",
-    "mp4v": "mpeg4",
-    "xvid": "mpeg4",
-    "divx": "mpeg4",
-    "mpeg2": "mpeg2video",
-    "mpeg2video": "mpeg2video",
-    "mjpeg": "mjpeg",
-    "theora": "theora",
-    "prores": "prores",
-    "vc1": "vc1",
-    "wmv3": "wmv3",
-    "aac": "aac",
-    "aac_latm": "aac",
-    "mp4a": "aac",
-    "he-aac": "aac",
-    "mp3": "mp3",
-    "mp3float": "mp3",
-    "libmp3lame": "mp3",
-    "opus": "opus",
-    "libopus": "opus",
-    "vorbis": "vorbis",
-    "flac": "flac",
-    "ac3": "ac3",
-    "eac3": "eac3",
-    "ec-3": "eac3",
-    "alac": "alac",
-    "dts": "dts",
-    "truehd": "truehd",
-    "wmav2": "wmav2",
-    "pcm_s16le": "pcm_s16le",
-    "pcm_s24le": "pcm_s24le",
-    "pcm_s32le": "pcm_s32le",
-    "pcm_f32le": "pcm_f32le",
-    "pcm_f64le": "pcm_f64le",
-    "pcm_u8": "pcm_u8",
-    "pcm_s16be": "pcm_s16be",
-    "pcm_s24be": "pcm_s24be",
-    "pcm_f32be": "pcm_f32be",
-}
-
 
 @dataclass(frozen=True, slots=True)
 class MediaStream:
@@ -200,6 +191,14 @@ class MediaStream:
         sample_rate: Audio sample rate in Hz, if reported.
         channels: Audio channel count, if reported.
         duration: Stream duration in seconds, if reported positively.
+        start_time: First presentation timestamp of the stream in seconds, if
+            reported. Negative and zero values are preserved: containers
+            legitimately start at a non-zero offset (for example MPEG-TS
+            streams begin after an initial decoder delay), and that offset is
+            needed to reconcile container duration with stream durations.
+        frame_rate: Average frame rate in frames per second for video streams,
+            if reported positively. It is used only to derive a frame-aware
+            duration tolerance and never to reject media on its own.
         attached_pic: Whether the stream is embedded cover art or artwork
             rather than a playable video stream.
         bit_rate: Stream bitrate in bits per second, if reported positively.
@@ -215,6 +214,8 @@ class MediaStream:
     sample_rate: int | None = None
     channels: int | None = None
     duration: float | None = None
+    start_time: float | None = None
+    frame_rate: float | None = None
     attached_pic: bool = False
     bit_rate: int | None = None
 
@@ -255,6 +256,21 @@ class MediaStream:
                 raise ValueError("MediaStream duration must be a positive finite number")
             if isinstance(self.duration, int):
                 object.__setattr__(self, "duration", duration)
+        for field_name in ("start_time", "frame_rate"):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"MediaStream {field_name} must be a number or None")
+            try:
+                number = float(value)
+            except OverflowError:
+                raise ValueError(f"MediaStream {field_name} must be a finite number") from None
+            if not math.isfinite(number):
+                raise ValueError(f"MediaStream {field_name} must be a finite number")
+            if field_name == "frame_rate" and number <= 0:
+                raise ValueError("MediaStream frame_rate must be a positive finite number")
+            object.__setattr__(self, field_name, number)
         if not isinstance(self.attached_pic, bool):
             raise TypeError("MediaStream attached_pic must be a boolean")
 
@@ -473,11 +489,382 @@ when the supplied object also exposes ``video_codec`` or ``audio_codec``.
 """
 
 
+class MetadataSource(str, Enum):
+    """Where an extractor-derived technical expectation came from.
+
+    Attributes:
+        FORMAT: Metadata reported for the selected format by the extractor or
+            an HLS manifest.
+        WEBPAGE: Whole-item/page metadata reported by the extractor.
+        CALLER: Metadata supplied by a caller as a diagnostic expectation.
+        UNKNOWN: Compatible metadata object with unknown provenance.
+    """
+
+    FORMAT = "format"
+    WEBPAGE = "webpage"
+    CALLER = "caller"
+    UNKNOWN = "unknown"
+
+
+class MetadataOutcome(str, Enum):
+    """Classification of an extractor-derived metadata comparison.
+
+    Attributes:
+        MATCH: FFprobe's actual metadata agrees with the expectation after
+            normalization.
+        DIFFERENT: Both values were reliably comparable and differ. This is a
+            diagnostic by default and is not independent proof of corruption.
+        UNVERIFIABLE: The expectation could not be reliably compared with
+            FFprobe output (missing dimensions or codec evidence, or an
+            unrecognized codec name). Diagnostic by default; never an
+            invented integrity failure.
+    """
+
+    MATCH = "match"
+    DIFFERENT = "different"
+    UNVERIFIABLE = "unverifiable"
+
+
+class ContainerProvenance(str, Enum):
+    """How a downloaded file's container was established.
+
+    Attributes:
+        CONFIRMED: FFprobe reliably identified a recognized actual container.
+        FALLBACK: The published suffix was retained as a documented fallback
+            because actual container detection or mapping was unavailable.
+        UNKNOWN: Neither a reliable FFprobe container nor a usable fallback
+            suffix established the container.
+    """
+
+    CONFIRMED = "confirmed"
+    FALLBACK = "fallback"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataExpectations:
+    """Extractor-derived technical expectations for diagnostic comparison.
+
+    These expectations are compared with actual FFprobe output and reported
+    as diagnostics. They never fail validation on their own; explicit
+    ``validate_media`` arguments and source-measured remux checks remain
+    exact and fatal on mismatch.
+
+    Codec strings and stream-presence observations are tracked separately.
+    A supplied codec string such as ``"avc1"`` or ``"h264"`` implies that
+    the extractor reported a stream as present, while ``"none"`` implies
+    that it reported the stream as absent. Missing codec metadata records no
+    presence observation at all; ``"unknown"`` and unrecognized codec names
+    record an uncertain observation that is reported as unverifiable rather
+    than as proof that a stream exists.
+
+    Attributes:
+        width: Expected primary video width in pixels, if reported.
+        height: Expected primary video height in pixels, if reported.
+        video_codec: Expected video codec string, if reported.
+        audio_codec: Expected audio codec string, if reported.
+        source: Provenance of these expectations.
+        video_present: Extractor-derived expected video-stream presence, or
+            ``None`` when the observation is uncertain or unreported.
+        audio_present: Extractor-derived expected audio-stream presence, or
+            ``None`` when the observation is uncertain or unreported.
+        video_presence_observed: Whether extractor metadata supplied a video
+            presence observation, including an uncertain one.
+        audio_presence_observed: Whether extractor metadata supplied an audio
+            presence observation, including an uncertain one.
+    """
+
+    width: int | None = None
+    height: int | None = None
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    source: MetadataSource = MetadataSource.FORMAT
+    video_present: bool | None = None
+    audio_present: bool | None = None
+    video_presence_observed: bool = False
+    audio_presence_observed: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("width", "height"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"metadata expectation {name} must be a positive integer or None")
+            if value <= 0:
+                raise ValueError(f"metadata expectation {name} must be a positive integer or None")
+        for name in ("video_codec", "audio_codec"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise TypeError(f"metadata expectation {name} must be a string or None")
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError(f"metadata expectation {name} must be a non-empty string")
+            object.__setattr__(self, name, cleaned)
+        for name in ("video_present", "audio_present"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, bool):
+                raise TypeError(f"metadata expectation {name} must be a boolean or None")
+        for name in ("video_presence_observed", "audio_presence_observed"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"metadata expectation {name} must be a boolean")
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        for stream in ("video", "audio"):
+            observed_name = f"{stream}_presence_observed"
+            present_name = f"{stream}_present"
+            if getattr(self, observed_name):
+                continue
+            present = getattr(self, present_name)
+            if present is not None:
+                object.__setattr__(self, observed_name, True)
+                continue
+            codec = getattr(self, f"{stream}_codec")
+            if codec is None:
+                continue
+            object.__setattr__(self, observed_name, True)
+            object.__setattr__(self, present_name, _extractor_stream_presence(codec))
+
+    @property
+    def has_resolution(self) -> bool:
+        """Whether an expected width or height was supplied."""
+        return self.width is not None or self.height is not None
+
+    @property
+    def has_codecs(self) -> bool:
+        """Whether an expected video or audio codec was supplied."""
+        return self.video_codec is not None or self.audio_codec is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolutionCheck:
+    """Diagnostic comparison of extractor dimensions with FFprobe output.
+
+    Attributes:
+        expected_width: Expected width in pixels, if known.
+        expected_height: Expected height in pixels, if known.
+        actual_width: Width reported by FFprobe, if available.
+        actual_height: Height reported by FFprobe, if available.
+        source: Provenance of the expected dimensions.
+        outcome: Classification of the comparison. ``DIFFERENT`` and
+            ``UNVERIFIABLE`` are diagnostics, not integrity failures.
+    """
+
+    expected_width: int | None
+    expected_height: int | None
+    actual_width: int | None
+    actual_height: int | None
+    source: MetadataSource
+    outcome: MetadataOutcome
+
+    def __post_init__(self) -> None:
+        if self.expected_width is None and self.expected_height is None:
+            raise ValueError("resolution check requires an expected width or height")
+        for name in ("expected_width", "expected_height", "actual_width", "actual_height"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"resolution check {name} must be a positive integer or None")
+            if value <= 0:
+                raise ValueError(f"resolution check {name} must be a positive integer or None")
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        object.__setattr__(self, "outcome", MetadataOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether actual dimensions were available and differed."""
+        return self.outcome is MetadataOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether actual dimensions were unavailable for comparison."""
+        return self.outcome is MetadataOutcome.UNVERIFIABLE
+
+
+@dataclass(frozen=True, slots=True)
+class CodecCheck:
+    """Diagnostic comparison of an extractor codec name with FFprobe output.
+
+    Attributes:
+        stream: ``"video"`` or ``"audio"``.
+        expected: Codec string supplied by extractor metadata.
+        actual: Codec name reported by FFprobe, if available.
+        source: Provenance of the expected codec string.
+        outcome: Classification after equivalent codec names are normalized.
+            ``DIFFERENT`` and ``UNVERIFIABLE`` are diagnostics, not
+            integrity failures.
+    """
+
+    stream: str
+    expected: str
+    actual: str | None
+    source: MetadataSource
+    outcome: MetadataOutcome
+
+    def __post_init__(self) -> None:
+        if self.stream not in ("video", "audio"):
+            raise ValueError("codec check stream must be 'video' or 'audio'")
+        if not isinstance(self.expected, str):
+            raise TypeError("codec check expected must be a string")
+        expected = self.expected.strip()
+        if not expected:
+            raise ValueError("codec check expected must be a non-empty string")
+        object.__setattr__(self, "expected", expected)
+        if self.actual is not None:
+            if not isinstance(self.actual, str):
+                raise TypeError("codec check actual must be a string or None")
+            actual = self.actual.strip()
+            if not actual:
+                raise ValueError("codec check actual must be a non-empty string or None")
+            object.__setattr__(self, "actual", actual)
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        object.__setattr__(self, "outcome", MetadataOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether reliable codec evidence differed."""
+        return self.outcome is MetadataOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether codec evidence could not be reliably compared."""
+        return self.outcome is MetadataOutcome.UNVERIFIABLE
+
+
+@dataclass(frozen=True, slots=True)
+class StreamPresenceCheck:
+    """Diagnostic comparison of extractor-derived stream presence.
+
+    Attributes:
+        stream: ``"video"`` or ``"audio"``.
+        expected_present: Extractor-derived expected presence: ``True`` for a
+            reported stream, ``False`` for codec metadata ``"none"``, or
+            ``None`` when the extractor codec metadata was uncertain.
+        actual_present: Presence reported by FFprobe for the final output.
+        source: Provenance of the extractor expectation.
+        outcome: Classification of the comparison. ``DIFFERENT`` and
+            ``UNVERIFIABLE`` are diagnostics, not integrity failures.
+    """
+
+    stream: str
+    expected_present: bool | None
+    actual_present: bool
+    source: MetadataSource
+    outcome: MetadataOutcome
+
+    def __post_init__(self) -> None:
+        if self.stream not in ("video", "audio"):
+            raise ValueError("stream presence check stream must be 'video' or 'audio'")
+        if self.expected_present is not None and not isinstance(self.expected_present, bool):
+            raise TypeError("stream presence check expected_present must be a boolean or None")
+        if not isinstance(self.actual_present, bool):
+            raise TypeError("stream presence check actual_present must be a boolean")
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        object.__setattr__(self, "outcome", MetadataOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether reliable presence evidence differed."""
+        return self.outcome is MetadataOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether extractor presence evidence could not be compared."""
+        return self.outcome is MetadataOutcome.UNVERIFIABLE
+
+
+@dataclass(frozen=True, slots=True)
+class ContainerCheck:
+    """Diagnostic comparison of extractor container metadata with FFprobe.
+
+    The extractor format extension is metadata, not proof of the downloaded
+    container. For ordinary downloads, a disagreement is reported here and
+    does not reject valid media. An explicit
+    :func:`validate_media` ``expected_container`` argument remains a fatal
+    structural requirement separate from this diagnostic.
+
+    Attributes:
+        expected: Container label supplied by extractor format metadata.
+        actual: Container detected from the downloaded artifact by FFprobe,
+            or ``None`` when detection was unavailable.
+        source: Provenance of the expected container metadata.
+        outcome: Classification of the comparison. ``DIFFERENT`` and
+            ``UNVERIFIABLE`` are diagnostics, not integrity failures.
+    """
+
+    expected: str
+    actual: str | None
+    source: MetadataSource
+    outcome: MetadataOutcome
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.expected, str):
+            raise TypeError("container check expected must be a string")
+        expected = self.expected.strip().lower().lstrip(".")
+        if not expected:
+            raise ValueError("container check expected must be a non-empty string")
+        object.__setattr__(self, "expected", expected)
+        if self.actual is not None:
+            if not isinstance(self.actual, str):
+                raise TypeError("container check actual must be a string or None")
+            actual = self.actual.strip().lower().lstrip(".")
+            if not actual:
+                raise ValueError("container check actual must be a non-empty string or None")
+            object.__setattr__(self, "actual", actual)
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        object.__setattr__(self, "outcome", MetadataOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether reliable container evidence differed."""
+        return self.outcome is MetadataOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether actual container detection was unavailable or uncertain."""
+        return self.outcome is MetadataOutcome.UNVERIFIABLE
+
+
 @dataclass(frozen=True, slots=True)
 class ValidatedMedia:
-    """Result of successfully validating a media output file."""
+    """Result of successfully validating a media output file.
+
+    Attributes:
+        inspection: Normalized technical metadata reported by FFprobe.
+        duration_check: Comparison against an external duration reference, if
+            one was supplied.
+        stream_check: Diagnostic comparison of the file's video and audio
+            durations, if both durations were reported. A
+            :attr:`StreamDurationOutcome.DIFFERENT` outcome is recorded even
+            when it was accepted; it is raised as an error only when strict
+            stream-duration validation was requested.
+        container_timeline_check: Diagnostic comparison of the container
+            duration with the playable stream timeline span, when both were
+            reported. A discrepancy is recorded and accepted by default; it
+            is not treated as independent proof of corruption.
+        resolution_check: Diagnostic comparison of extractor-derived expected
+            dimensions with actual FFprobe dimensions, when such an
+            expectation was supplied. Differences or unavailable evidence
+            are recorded and accepted by default.
+        codec_checks: Diagnostic comparisons of extractor-derived expected
+            codec names with actual FFprobe codec names, in video/audio
+            order. Equivalent names are normalized; differences or
+            unavailable evidence are recorded and accepted by default.
+        stream_presence_checks: Diagnostic comparisons of extractor-derived
+            expected video/audio stream presence with actual FFprobe stream
+            presence, in video/audio order. Differences or uncertain
+            extractor codec evidence are recorded and accepted by default.
+    """
 
     inspection: MediaInspection
+    duration_check: DurationCheck | None = None
+    stream_check: StreamDurationCheck | None = None
+    container_timeline_check: ContainerTimelineCheck | None = None
+    resolution_check: ResolutionCheck | None = None
+    codec_checks: tuple[CodecCheck, ...] = ()
+    stream_presence_checks: tuple[StreamPresenceCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.inspection, MediaMetadata):
@@ -486,6 +873,33 @@ class ValidatedMedia:
             raise ValueError("ValidatedMedia inspection must include a path")
         if self.inspection.size_bytes is None:
             raise ValueError("ValidatedMedia inspection must include size_bytes")
+        if self.duration_check is not None and not isinstance(self.duration_check, DurationCheck):
+            raise TypeError("ValidatedMedia duration_check must be a DurationCheck or None")
+        if self.stream_check is not None and not isinstance(self.stream_check, StreamDurationCheck):
+            raise TypeError("ValidatedMedia stream_check must be a StreamDurationCheck or None")
+        if self.container_timeline_check is not None and not isinstance(
+            self.container_timeline_check, ContainerTimelineCheck
+        ):
+            raise TypeError(
+                "ValidatedMedia container_timeline_check must be a ContainerTimelineCheck or None"
+            )
+        if self.resolution_check is not None and not isinstance(
+            self.resolution_check, ResolutionCheck
+        ):
+            raise TypeError("ValidatedMedia resolution_check must be a ResolutionCheck or None")
+        if not isinstance(self.codec_checks, tuple):
+            raise TypeError("ValidatedMedia codec_checks must be a tuple")
+        for check in self.codec_checks:
+            if not isinstance(check, CodecCheck):
+                raise TypeError("ValidatedMedia codec_checks must contain CodecCheck instances")
+        if not isinstance(self.stream_presence_checks, tuple):
+            raise TypeError("ValidatedMedia stream_presence_checks must be a tuple")
+        for check in self.stream_presence_checks:
+            if not isinstance(check, StreamPresenceCheck):
+                raise TypeError(
+                    "ValidatedMedia stream_presence_checks must contain "
+                    "StreamPresenceCheck instances"
+                )
 
     @property
     def metadata(self) -> MediaMetadata:
@@ -666,15 +1080,30 @@ def _validate_expected_duration(value: object) -> float | None:
     return number
 
 
-def _validate_duration_tolerance(value: object) -> float:
+def _validate_duration_reference(
+    value: object,
+    *,
+    expected_duration: float | None,
+) -> DurationReference | None:
+    """Validate an optional provenance-aware duration reference."""
+    if value is None:
+        return None
+    if not isinstance(value, DurationReference):
+        raise TypeError("duration_reference must be a DurationReference instance or None")
+    if expected_duration is not None:
+        raise ValueError("expected_duration conflicts with duration_reference")
+    return value
+
+
+def _validate_duration_tolerance(value: object, name: str = "duration_tolerance") -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError("duration_tolerance must be a non-negative number")
+        raise TypeError(f"{name} must be a non-negative number")
     try:
         number = float(value)
     except OverflowError as exc:
-        raise ValueError("duration_tolerance must be a non-negative finite number") from exc
+        raise ValueError(f"{name} must be a non-negative finite number") from exc
     if not math.isfinite(number) or number < 0:
-        raise ValueError("duration_tolerance must be a non-negative finite number")
+        raise ValueError(f"{name} must be a non-negative finite number")
     return number
 
 
@@ -745,10 +1174,253 @@ def _validate_expected_metadata(value: object) -> object | None:
     raise TypeError("expected_metadata must be a MediaMetadata object or None")
 
 
+def _is_extracted_source_metadata(value: object) -> bool:
+    """Whether a value is extracted webpage metadata rather than measured metadata."""
+    if value is None:
+        return False
+    try:
+        from mediaforge_cli.extraction import MediaMetadata as ExtractionMediaMetadata
+    except Exception:
+        return False
+    return isinstance(value, ExtractionMediaMetadata)
+
+
+def _metadata_duration_reference(
+    metadata: object | None,
+    duration: float,
+) -> DurationReference:
+    """Classify a duration supplied through ``expected_metadata``.
+
+    Validation metadata is measured technical metadata and keeps its exact
+    caller contract. Extracted source metadata comes from the website and is
+    approximate. Any other compatible object has unknown provenance, so it is
+    treated as approximate rather than silently claiming exactness; callers
+    that know their value is exact can pass ``duration_reference`` explicitly.
+    """
+    if isinstance(metadata, MediaMetadata):
+        return DurationReference(
+            duration,
+            source=DurationSource.CALLER,
+            exactness=DurationExactness.EXACT,
+        )
+    if _is_extracted_source_metadata(metadata):
+        return DurationReference(
+            duration,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+    return DurationReference(
+        duration,
+        source=DurationSource.CALLER,
+        exactness=DurationExactness.APPROXIMATE,
+    )
+
+
 def _metadata_value(metadata: object | None, attribute: str) -> object | None:
     if metadata is None:
         return None
     return getattr(metadata, attribute, None)
+
+
+def _optional_expectation_dimension(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _optional_expectation_codec(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    # Preserve the literal "none": codec identity checks skip it, while the
+    # MetadataExpectations model uses it as an explicit absence observation.
+    return cleaned
+
+
+def _build_metadata_expectations(
+    *,
+    width: int | None,
+    height: int | None,
+    video_codec: str | None,
+    audio_codec: str | None,
+    source: MetadataSource,
+    video_present: bool | None = None,
+    audio_present: bool | None = None,
+    video_presence_observed: bool = False,
+    audio_presence_observed: bool = False,
+) -> MetadataExpectations | None:
+    if (
+        width is None
+        and height is None
+        and video_codec is None
+        and audio_codec is None
+        and not video_presence_observed
+        and not audio_presence_observed
+    ):
+        return None
+    return MetadataExpectations(
+        width=width,
+        height=height,
+        video_codec=video_codec,
+        audio_codec=audio_codec,
+        source=source,
+        video_present=video_present,
+        audio_present=audio_present,
+        video_presence_observed=video_presence_observed,
+        audio_presence_observed=audio_presence_observed,
+    )
+
+
+def _presence_expectation(
+    fmt: object | None,
+    stream: str,
+) -> tuple[bool | None, bool]:
+    if fmt is None:
+        return None, False
+    presence = getattr(fmt, f"{stream}_presence", None)
+    if isinstance(presence, StreamPresence) and presence is not StreamPresence.UNKNOWN:
+        return presence is StreamPresence.PRESENT, True
+    return None, False
+
+
+def _format_metadata_expectations(fmt: object | None) -> MetadataExpectations | None:
+    """Build diagnostic expectations from selected format metadata.
+
+    Format width, height, codec names, and provenance-aware stream-presence
+    observations are extractor/HLS metadata, not measured properties of the
+    output. They are compared diagnostically and never fail validation by
+    themselves. Explicit stream-presence, dimension, codec, and container
+    checks remain structural and separate. Normalized HLS audio renditions
+    therefore contribute reliable audio presence even when ``acodec`` is
+    missing.
+    """
+    if fmt is None:
+        return None
+    video_present, video_presence_observed = _presence_expectation(fmt, "video")
+    audio_present, audio_presence_observed = _presence_expectation(fmt, "audio")
+    return _build_metadata_expectations(
+        width=_optional_expectation_dimension(getattr(fmt, "width", None)),
+        height=_optional_expectation_dimension(getattr(fmt, "height", None)),
+        video_codec=_optional_expectation_codec(getattr(fmt, "vcodec", None)),
+        audio_codec=_optional_expectation_codec(getattr(fmt, "acodec", None)),
+        source=MetadataSource.FORMAT,
+        video_present=video_present,
+        audio_present=audio_present,
+        video_presence_observed=video_presence_observed,
+        audio_presence_observed=audio_presence_observed,
+    )
+
+
+def _merge_metadata_expectations(
+    video: object | None,
+    audio: object | None,
+) -> MetadataExpectations | None:
+    """Build diagnostic expectations for separate video/audio formats."""
+    if video is None and audio is None:
+        return None
+    video_present, video_presence_observed = _presence_expectation(video, "video")
+    audio_present, audio_presence_observed = _presence_expectation(audio, "audio")
+    return _build_metadata_expectations(
+        width=(
+            _optional_expectation_dimension(getattr(video, "width", None))
+            if video is not None
+            else None
+        ),
+        height=(
+            _optional_expectation_dimension(getattr(video, "height", None))
+            if video is not None
+            else None
+        ),
+        video_codec=(
+            _optional_expectation_codec(getattr(video, "vcodec", None))
+            if video is not None
+            else None
+        ),
+        audio_codec=(
+            _optional_expectation_codec(getattr(audio, "acodec", None))
+            if audio is not None
+            else None
+        ),
+        source=MetadataSource.FORMAT,
+        video_present=video_present,
+        audio_present=audio_present,
+        video_presence_observed=video_presence_observed,
+        audio_presence_observed=audio_presence_observed,
+    )
+
+
+def _metadata_expectations_from_metadata(
+    metadata: object | None,
+) -> MetadataExpectations | None:
+    """Convert non-validation ``expected_metadata`` into diagnostics.
+
+    Validation :class:`MediaMetadata` keeps its exact measured-metadata
+    contract. Extracted source metadata is webpage-derived and any other
+    compatible object has unknown provenance, so their dimensions and codec
+    fields are diagnostic expectations rather than fatal integrity checks.
+    """
+    if metadata is None or isinstance(metadata, MediaMetadata):
+        return None
+    width = _validate_expected_dimension(_metadata_value(metadata, "width"), "expected_width")
+    height = _validate_expected_dimension(_metadata_value(metadata, "height"), "expected_height")
+    video_codec = _optional_expectation_codec(
+        _validate_expected_codec(
+            _metadata_value(metadata, "video_codec"),
+            "expected_video_codec",
+        )
+    )
+    audio_codec = _optional_expectation_codec(
+        _validate_expected_codec(
+            _metadata_value(metadata, "audio_codec"),
+            "expected_audio_codec",
+        )
+    )
+    source = (
+        MetadataSource.WEBPAGE
+        if _is_extracted_source_metadata(metadata)
+        else MetadataSource.UNKNOWN
+    )
+    return _build_metadata_expectations(
+        width=width,
+        height=height,
+        video_codec=video_codec,
+        audio_codec=audio_codec,
+        source=source,
+    )
+
+
+def _validate_metadata_expectations(value: object) -> MetadataExpectations | None:
+    if value is None:
+        return None
+    if not isinstance(value, MetadataExpectations):
+        raise TypeError("metadata_expectations must be a MetadataExpectations instance or None")
+    return value
+
+
+def _filter_metadata_expectations(
+    expectations: MetadataExpectations | None,
+    *,
+    skip_width: bool,
+    skip_height: bool,
+    skip_video_codec: bool,
+    skip_audio_codec: bool,
+) -> MetadataExpectations | None:
+    """Drop diagnostic fields already covered by exact expectations."""
+    if expectations is None:
+        return None
+    return _build_metadata_expectations(
+        width=None if skip_width else expectations.width,
+        height=None if skip_height else expectations.height,
+        video_codec=None if skip_video_codec else expectations.video_codec,
+        audio_codec=None if skip_audio_codec else expectations.audio_codec,
+        source=expectations.source,
+        video_present=expectations.video_present,
+        audio_present=expectations.audio_present,
+        video_presence_observed=expectations.video_presence_observed,
+        audio_presence_observed=expectations.audio_presence_observed,
+    )
 
 
 def _filesystem_error(exc: OSError, context: str) -> MediaForgeError:
@@ -924,6 +1596,84 @@ def _detect_container(format_tokens: tuple[str, ...]) -> str:
     return format_tokens[0]
 
 
+_KNOWN_CONTAINER_LABELS = (
+    frozenset(_CONTAINER_EXPECTATION_TOKENS)
+    | frozenset(token for tokens in _CONTAINER_EXPECTATION_TOKENS.values() for token in tokens)
+    | frozenset({"mpegts"})
+)
+
+
+def _normalize_container_label(value: str) -> str:
+    cleaned = value.strip().lower().lstrip(".")
+    if "," in cleaned:
+        tokens = _format_tokens(cleaned)
+        if tokens:
+            return _detect_container(tokens)
+    return cleaned
+
+
+def _container_label_tokens(label: str) -> frozenset[str]:
+    normalized = _normalize_container_label(label)
+    return _CONTAINER_EXPECTATION_TOKENS.get(normalized, frozenset({normalized}))
+
+
+def _container_labels_compatible(expected: str, actual: str) -> bool:
+    expected_tokens = _container_label_tokens(expected)
+    actual_tokens = _container_label_tokens(actual)
+    return bool(expected_tokens.intersection(actual_tokens))
+
+
+def _container_label_recognized(label: str) -> bool:
+    return _normalize_container_label(label) in _KNOWN_CONTAINER_LABELS
+
+
+def _inspection_container_label(inspection: object) -> str | None:
+    if inspection is None:
+        return None
+    container = getattr(inspection, "container", None)
+    if isinstance(container, str) and container.strip():
+        return _normalize_container_label(container)
+    format_name = getattr(inspection, "format_name", None)
+    if isinstance(format_name, str) and format_name.strip():
+        tokens = _format_tokens(format_name)
+        if tokens:
+            return _detect_container(tokens)
+    return None
+
+
+def _container_inspection_matches(inspection: object, expected_container: str) -> bool:
+    expected = _normalize_container_label(expected_container)
+    if not expected:
+        return False
+    if isinstance(inspection, MediaMetadata):
+        return _container_matches(inspection, expected)
+    format_name = getattr(inspection, "format_name", None)
+    if isinstance(format_name, str) and format_name.strip():
+        tokens = _format_tokens(format_name)
+        accepted_tokens = _CONTAINER_EXPECTATION_TOKENS.get(
+            expected,
+            frozenset({expected}),
+        )
+        if tokens:
+            return bool(accepted_tokens.intersection(tokens))
+    actual = _inspection_container_label(inspection)
+    if actual is None:
+        return False
+    return _container_labels_compatible(expected, actual)
+
+
+def _container_metadata_outcome(
+    expected_container: str,
+    inspection: object,
+) -> MetadataOutcome:
+    actual = _inspection_container_label(inspection)
+    if actual is None or not _container_label_recognized(actual):
+        return MetadataOutcome.UNVERIFIABLE
+    if _container_inspection_matches(inspection, expected_container):
+        return MetadataOutcome.MATCH
+    return MetadataOutcome.DIFFERENT
+
+
 def _clean_optional_text(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
@@ -968,6 +1718,53 @@ def _parse_optional_positive_float(value: Any) -> float | None:
     return number
 
 
+def _parse_optional_finite_float(value: Any) -> float | None:
+    """Parse an optional finite float, preserving zero and negative values.
+
+    Stream timestamps legitimately start at zero or at a negative offset, so
+    unlike :func:`_parse_optional_positive_float` this helper keeps them.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            number = float(value.strip())
+        else:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _parse_frame_rate(value: Any) -> float | None:
+    """Parse an FFprobe frame rate such as ``"30000/1001"`` or ``"25"``.
+
+    FFprobe reports frame rates as fractions, and uses ``"0/0"`` when the rate
+    is unknown or variable in a way it cannot express. Unusable values are
+    treated as unknown rather than as an error, because the rate only widens a
+    tolerance and never gates acceptance on its own.
+    """
+    if isinstance(value, str):
+        numerator_text, separator, denominator_text = value.strip().partition("/")
+        if separator:
+            try:
+                numerator = float(numerator_text)
+                denominator = float(denominator_text)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(numerator) or not math.isfinite(denominator):
+                return None
+            if denominator <= 0 or numerator <= 0:
+                return None
+            return numerator / denominator
+    number = _parse_optional_positive_float(value)
+    return number
+
+
 def _invalid_probe_payload(path: Path, detail: str) -> InvalidMediaFormatError:
     return InvalidMediaFormatError(f"FFprobe returned invalid inspection data for {path}: {detail}")
 
@@ -998,6 +1795,8 @@ def _parse_stream(raw: object, path: Path) -> MediaStream:
         sample_rate=_parse_optional_positive_int(raw.get("sample_rate")),
         channels=_parse_optional_positive_int(raw.get("channels")),
         duration=_parse_optional_positive_float(raw.get("duration")),
+        start_time=_parse_optional_finite_float(raw.get("start_time")),
+        frame_rate=_parse_frame_rate(raw.get("avg_frame_rate")),
         attached_pic=attached_pic,
         bit_rate=_parse_optional_positive_int(raw.get("bit_rate")),
     )
@@ -1127,19 +1926,17 @@ def _validate_expectations(
     video_present = inspection.has_video
     audio_present = inspection.has_audio
     if expect_video is not None and video_present != expect_video:
-        state = (
-            "missing an expected video stream"
-            if expect_video
-            else "contains an unexpected video stream"
-        )
-        raise OutputValidationError(f"Output media is {state}: {path}")
+        if expect_video:
+            message = f"Output media is missing an expected video stream: {path}"
+        else:
+            message = f"Output media contains an unexpected video stream: {path}"
+        raise OutputValidationError(message)
     if expect_audio is not None and audio_present != expect_audio:
-        state = (
-            "missing an expected audio stream"
-            if expect_audio
-            else "contains an unexpected audio stream"
-        )
-        raise OutputValidationError(f"Output media is {state}: {path}")
+        if expect_audio:
+            message = f"Output media is missing an expected audio stream: {path}"
+        else:
+            message = f"Output media contains an unexpected audio stream: {path}"
+        raise OutputValidationError(message)
     if not video_present and not audio_present:
         raise InvalidMediaFormatError(f"Output media contains no audio or video streams: {path}")
 
@@ -1155,6 +1952,183 @@ def _effective_duration(metadata: MediaMetadata) -> float | None:
     if not durations:
         return None
     return max(durations)
+
+
+def _frame_interval(metadata: MediaMetadata) -> float | None:
+    """Duration of one frame of the primary video stream, if known."""
+    video = metadata.primary_video_stream
+    if video is None or video.frame_rate is None:
+        return None
+    return 1.0 / video.frame_rate
+
+
+def _timeline_span(metadata: MediaMetadata) -> float | None:
+    """Playable span implied by stream timestamps, if fully reported.
+
+    FFprobe's container duration follows one of two conventions depending on
+    the demuxer: it is either the latest stream end timestamp, or the span
+    from the earliest start timestamp to the latest end timestamp. MPEG-TS
+    uses the span convention, which is why the earliest start is subtracted
+    here; for containers whose streams start at zero the two are identical.
+
+    The reconciliation needs both a start timestamp and a duration for at
+    least one playable stream. Matroska and WebM report stream durations as
+    unavailable, and some streams have no timestamps at all; in those cases
+    the container/stream relationship cannot be checked and ``None`` is
+    returned rather than assuming a convention.
+    """
+    spans = [
+        (stream.start_time, stream.duration)
+        for stream in (*metadata.video_streams, *metadata.audio_streams)
+        if stream.start_time is not None and stream.duration is not None
+    ]
+    if not spans:
+        return None
+    earliest = min(start for start, _duration in spans)
+    latest_end = max(start + duration for start, duration in spans)
+    return latest_end - earliest
+
+
+def _stream_duration_check(
+    metadata: MediaMetadata,
+    *,
+    stream_duration_tolerance: float,
+) -> StreamDurationCheck | None:
+    """Compare the primary video duration with the longest audio track.
+
+    The comparison applies only to media that contain both video and audio
+    streams. Audio-only and video-only media have no A/V pair to compare and
+    return ``None``. When both stream kinds exist but FFprobe does not report
+    enough per-stream duration evidence (for example Matroska/WebM outputs),
+    the result is an explicit :attr:`StreamDurationOutcome.UNVERIFIABLE`
+    diagnostic rather than a silently passed match.
+
+    The primary video stream is compared with the longest reported audio
+    stream rather than the first audio stream. A short leading commentary
+    track must not stand in for the main audio, and multi-track files
+    legitimately contain tracks of different lengths. All reported audio
+    track durations are recorded. Different stream durations are a
+    diagnostic by default, not proof of corruption.
+    """
+    video = metadata.primary_video_stream
+    if video is None or not metadata.audio_streams:
+        return None
+    video_duration = video.duration
+    audio_durations = tuple(
+        stream.duration for stream in metadata.audio_streams if stream.duration is not None
+    )
+    if video_duration is None or not audio_durations:
+        return StreamDurationCheck(
+            video_duration=video_duration,
+            audio_duration=max(audio_durations) if audio_durations else None,
+            audio_stream_count=len(metadata.audio_streams),
+            difference=None,
+            tolerance=stream_duration_tolerance,
+            outcome=StreamDurationOutcome.UNVERIFIABLE,
+            audio_durations=audio_durations,
+        )
+    audio_duration = max(audio_durations)
+    difference = abs(video_duration - audio_duration)
+    outcome = (
+        StreamDurationOutcome.MATCH
+        if difference <= stream_duration_tolerance + _COMPARISON_EPSILON
+        else StreamDurationOutcome.DIFFERENT
+    )
+    return StreamDurationCheck(
+        video_duration=video_duration,
+        audio_duration=audio_duration,
+        audio_stream_count=len(metadata.audio_streams),
+        difference=difference,
+        tolerance=stream_duration_tolerance,
+        outcome=outcome,
+        audio_durations=audio_durations,
+    )
+
+
+def _validate_container_timeline(metadata: MediaMetadata) -> ContainerTimelineCheck | None:
+    """Build a diagnostic for container duration versus stream timeline span.
+
+    This is a duration-representation diagnostic, separate from audio/video
+    duration agreement and from external duration references. The container
+    duration and the playable span implied by stream timestamps are compared
+    when both are available; a discrepancy is recorded, not raised, because a
+    duration-only or timestamp-representation difference is not by itself
+    proof of corruption. Missing timing metadata returns ``None`` rather than
+    guessing a convention.
+    """
+    if metadata.duration is None:
+        return None
+    span = _timeline_span(metadata)
+    if span is None:
+        return None
+    tolerance = max(CONTAINER_DURATION_TOLERANCE, 2 * (_frame_interval(metadata) or 0.0))
+    difference = metadata.duration - span
+    outcome = (
+        ContainerTimelineOutcome.MATCH
+        if abs(difference) <= tolerance + _COMPARISON_EPSILON
+        else ContainerTimelineOutcome.DIFFERENT
+    )
+    return ContainerTimelineCheck(
+        container_duration=metadata.duration,
+        timeline_span=span,
+        difference=difference,
+        tolerance=tolerance,
+        outcome=outcome,
+    )
+
+
+def _validate_stream_consistency(
+    metadata: MediaMetadata,
+    *,
+    stream_duration_tolerance: float,
+    strict_stream_durations: bool = False,
+) -> tuple[StreamDurationCheck | None, ContainerTimelineCheck | None]:
+    """Build diagnostics for the file's own stream timeline.
+
+    These checks are independent of any external duration reference. Two
+    separate relationships are evaluated when the metadata for them exists:
+
+    * Audio and video duration agreement is a diagnostic. The primary video
+      duration is compared with the longest audio track, while all reported
+      audio track durations are recorded. A difference beyond
+      ``stream_duration_tolerance`` is recorded as
+      :attr:`StreamDurationOutcome.DIFFERENT`; it raises only when
+      ``strict_stream_durations`` is requested, because legitimate audio
+      tails, commentary tracks, and merged sources can differ. When both
+      streams exist but per-stream duration evidence is unavailable (for
+      example Matroska/WebM), the result is
+      :attr:`StreamDurationOutcome.UNVERIFIABLE`; strict stream validation
+      rejects it explicitly instead of silently treating it as a match.
+    * Container duration versus stream timeline span is a diagnostic of
+      duration representation, recorded as
+      :class:`ContainerTimelineCheck`. It does not raise by default, because
+      a duration-only or timestamp-representation difference is not proof of
+      corruption.
+
+    Missing timing metadata is skipped rather than guessed. Genuine
+    structural, decoding, stream-presence, and codec failures remain fatal
+    in their own validation paths.
+    """
+    stream_check = _stream_duration_check(
+        metadata,
+        stream_duration_tolerance=stream_duration_tolerance,
+    )
+    if strict_stream_durations and stream_check is not None:
+        if stream_check.differs:
+            raise OutputValidationError(
+                f"Output media audio and video durations disagree for {metadata.path}: "
+                f"video stream reports {stream_check.video_duration:g} seconds but "
+                f"the longest audio stream reports {stream_check.audio_duration:g} "
+                f"seconds (tolerance {stream_check.tolerance:g} seconds)"
+            )
+        if stream_check.unverifiable:
+            raise OutputValidationError(
+                f"Output media audio and video stream durations could not be verified "
+                f"for {metadata.path}: FFprobe did not report per-stream duration "
+                f"evidence (strict stream-duration validation requested)"
+            )
+    container_timeline_check = _validate_container_timeline(metadata)
+    return stream_check, container_timeline_check
 
 
 def _effective_bitrate(metadata: MediaMetadata) -> int | None:
@@ -1180,17 +2154,49 @@ def _effective_bitrate(metadata: MediaMetadata) -> int | None:
     return None
 
 
-def _codec_token(codec: str) -> str:
-    return codec.strip().lower().split(".", 1)[0].strip()
+def _extractor_stream_presence(codec: str) -> bool | None:
+    """Classify extractor codec metadata as stream presence evidence.
 
-
-def _canonical_codec(codec: str) -> str:
+    ``"none"`` is an explicit expected absence. A recognized codec name is
+    evidence that the extractor reported a stream as present. The literal
+    ``"unknown"`` and unrecognized codec strings are uncertain evidence:
+    they do not prove that a stream exists.
+    """
+    if _codec_is_absent(codec):
+        return False
     token = _codec_token(codec)
-    return _CODEC_ALIASES.get(token, token)
+    if token not in _CODEC_ALIASES:
+        return None
+    return True
 
 
-def _codec_is_absent(expected: str) -> bool:
-    return expected.strip().lower() == "none"
+def _stream_presence_outcome(
+    expected_present: bool | None,
+    actual_present: bool,
+) -> MetadataOutcome:
+    if expected_present is None:
+        return MetadataOutcome.UNVERIFIABLE
+    if expected_present == actual_present:
+        return MetadataOutcome.MATCH
+    return MetadataOutcome.DIFFERENT
+
+
+def _codec_expectation_outcome(expected: str, actual: str | None) -> MetadataOutcome:
+    """Classify an extractor-derived codec expectation diagnostically.
+
+    Equivalent codec names (including profile-bearing strings and the known
+    aliases) match. If either name is outside the recognized codec table and
+    the canonical tokens differ, the comparison is reported as unverifiable
+    rather than claiming an integrity failure. With both names recognized,
+    a remaining difference is a genuine codec-metadata difference.
+    """
+    if actual is None:
+        return MetadataOutcome.UNVERIFIABLE
+    if _canonical_codec(expected) == _canonical_codec(actual):
+        return MetadataOutcome.MATCH
+    if _codec_token(expected) not in _CODEC_ALIASES or _codec_token(actual) not in _CODEC_ALIASES:
+        return MetadataOutcome.UNVERIFIABLE
+    return MetadataOutcome.DIFFERENT
 
 
 def _dimensions_label(width: int | None, height: int | None) -> str:
@@ -1261,33 +2267,131 @@ def _validate_audio_codec(
         )
 
 
+def _validate_diagnostic_metadata(
+    metadata: MediaMetadata,
+    expectations: MetadataExpectations | None,
+) -> tuple[tuple[StreamPresenceCheck, ...], ResolutionCheck | None, tuple[CodecCheck, ...]]:
+    """Build non-fatal diagnostics for extractor-derived expectations."""
+    if expectations is None:
+        return (), None, ()
+    stream_presence_checks: list[StreamPresenceCheck] = []
+    for stream, observed, expected_present in (
+        ("video", expectations.video_presence_observed, expectations.video_present),
+        ("audio", expectations.audio_presence_observed, expectations.audio_present),
+    ):
+        if not observed:
+            continue
+        actual_present = metadata.has_video if stream == "video" else metadata.has_audio
+        stream_presence_checks.append(
+            StreamPresenceCheck(
+                stream=stream,
+                expected_present=expected_present,
+                actual_present=actual_present,
+                source=expectations.source,
+                outcome=_stream_presence_outcome(expected_present, actual_present),
+            )
+        )
+    resolution_check: ResolutionCheck | None = None
+    expected_width = expectations.width
+    expected_height = expectations.height
+    if expected_width is not None or expected_height is not None:
+        actual_width = metadata.width if metadata.has_video else None
+        actual_height = metadata.height if metadata.has_video else None
+        if (expected_width is not None and actual_width is None) or (
+            expected_height is not None and actual_height is None
+        ):
+            outcome = MetadataOutcome.UNVERIFIABLE
+        elif (expected_width is not None and actual_width != expected_width) or (
+            expected_height is not None and actual_height != expected_height
+        ):
+            outcome = MetadataOutcome.DIFFERENT
+        else:
+            outcome = MetadataOutcome.MATCH
+        resolution_check = ResolutionCheck(
+            expected_width=expected_width,
+            expected_height=expected_height,
+            actual_width=actual_width,
+            actual_height=actual_height,
+            source=expectations.source,
+            outcome=outcome,
+        )
+    codec_checks: list[CodecCheck] = []
+    if expectations.video_codec is not None and not _codec_is_absent(expectations.video_codec):
+        actual_video = metadata.video_codec if metadata.has_video else None
+        codec_checks.append(
+            CodecCheck(
+                stream="video",
+                expected=expectations.video_codec,
+                actual=actual_video,
+                source=expectations.source,
+                outcome=_codec_expectation_outcome(
+                    expectations.video_codec,
+                    actual_video,
+                ),
+            )
+        )
+    if expectations.audio_codec is not None and not _codec_is_absent(expectations.audio_codec):
+        actual_audio = metadata.audio_codec if metadata.has_audio else None
+        codec_checks.append(
+            CodecCheck(
+                stream="audio",
+                expected=expectations.audio_codec,
+                actual=actual_audio,
+                source=expectations.source,
+                outcome=_codec_expectation_outcome(
+                    expectations.audio_codec,
+                    actual_audio,
+                ),
+            )
+        )
+    return tuple(stream_presence_checks), resolution_check, tuple(codec_checks)
+
+
 def _validate_technical_expectations(
     metadata: MediaMetadata,
     *,
-    expected_duration: float | None,
+    duration_reference: DurationReference | None,
     duration_tolerance: float,
+    metadata_drift_limit: float,
+    strict_duration_drift: bool,
     expected_width: int | None,
     expected_height: int | None,
     expected_video_codec: str | None,
     expected_audio_codec: str | None,
     min_bitrate: float | None,
     max_bitrate: float | None,
-) -> None:
+) -> DurationCheck | None:
     path = metadata.path
-    if expected_duration is not None:
+    duration_check: DurationCheck | None = None
+    if duration_reference is not None:
         actual_duration = _effective_duration(metadata)
-        if actual_duration is None:
-            raise OutputValidationError(
+        duration_check = compare_durations(
+            duration_reference,
+            actual_duration,
+            tolerance=duration_tolerance,
+            frame_interval=_frame_interval(metadata),
+            metadata_drift_limit=metadata_drift_limit,
+            strict_duration_drift=strict_duration_drift,
+        )
+        if duration_check.outcome is DurationOutcome.UNVERIFIABLE and strict_duration_drift:
+            raise MediaCompletenessError(
                 f"Output media duration could not be determined for {path}: "
-                f"expected {expected_duration:g} seconds"
+                f"completeness cannot be verified against the expected "
+                f"{duration_reference.seconds:g} seconds from the "
+                f"{duration_reference.source.value} reference"
             )
-        difference = abs(actual_duration - expected_duration)
-        if difference > duration_tolerance + 1e-9:
+        if duration_check.outcome is DurationOutcome.MISMATCH:
+            difference = duration_check.difference or 0.0
+            if difference < 0:
+                detail = f"the media is {abs(difference):g} seconds shorter than the reference"
+            else:
+                detail = f"the media is {difference:g} seconds longer than the reference"
             raise OutputValidationError(
                 f"Output media duration mismatch for {path}: expected "
-                f"{expected_duration:g} seconds (tolerance "
-                f"{duration_tolerance:g} seconds), but FFprobe reported "
-                f"{actual_duration:g} seconds"
+                f"{duration_check.expected:g} seconds (tolerance "
+                f"{duration_check.tolerance:g} seconds) from the "
+                f"{duration_reference.source.value} reference, but FFprobe reported "
+                f"{duration_check.actual:g} seconds; {detail}"
             )
     if expected_width is not None or expected_height is not None:
         if not metadata.has_video:
@@ -1322,6 +2426,7 @@ def _validate_technical_expectations(
                 f"Output media bitrate is above the maximum for {path}: "
                 f"{actual_bitrate} bps > {_bitrate_label(max_bitrate)} bps"
             )
+    return duration_check
 
 
 def validate_media(
@@ -1337,9 +2442,15 @@ def validate_media(
     expected_resolution: tuple[int, int] | None = None,
     expected_video_codec: str | None = None,
     expected_audio_codec: str | None = None,
+    metadata_expectations: MetadataExpectations | None = None,
     min_bitrate: float | None = None,
     max_bitrate: float | None = None,
     expected_metadata: ExpectedMediaMetadata | None = None,
+    duration_reference: DurationReference | None = None,
+    duration_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
+    strict_duration_drift: bool = False,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
     ffprobe_executable: str | os.PathLike[str] | None = None,
     timeout: float | None = None,
 ) -> ValidatedMedia:
@@ -1351,14 +2462,75 @@ def validate_media(
     container compatible with the expected label, and verify technical
     properties of the generated media without re-encoding it.
 
-    Duration is compared against ``expected_duration`` with a default
-    tolerance of :data:`DEFAULT_DURATION_TOLERANCE` (one second). Resolution
-    is compared exactly when ``expected_width`` and/or ``expected_height``
-    (or ``expected_resolution``) are supplied. Codec expectations accept
-    common FFprobe and yt-dlp aliases such as ``"avc1.640028"`` for ``h264``
-    and ``"mp4a.40.2"`` for ``aac``; ``"none"`` requires the stream to be
-    absent. Bitrate bounds are in bits per second and are optional. Any kind
-    of expectation derived from ``expected_metadata`` is used only when the
+    Duration is compared against ``duration_reference`` (or, for compatibility,
+    a bare ``expected_duration`` number) with a default tolerance of
+    :data:`DEFAULT_DURATION_TOLERANCE` (one second), widened to at least two
+    video frames when the frame rate is known. MediaForge follows a
+    download-first policy: an approximate reference such as a website's
+    item-level duration never fails a usable download by default in either
+    direction. Differences within tolerance are matches; larger differences
+    are accepted metadata drift recorded in :attr:`ValidatedMedia.duration_check`;
+    an absolute difference above ``duration_drift_limit`` is recorded as
+    :attr:`DurationOutcome.SUSPICIOUS_METADATA_DRIFT` with a prominent
+    warning. When ``strict_duration_drift`` is true, approximate differences
+    beyond the tolerance raise a duration mismatch symmetrically for both
+    shorter and longer media, and a duration that cannot be determined
+    raises :class:`MediaCompletenessError` instead of being accepted as
+    unverifiable. An exact reference is validated symmetrically
+    regardless of ``strict_duration_drift``.
+
+    A duration supplied through ``expected_metadata`` is treated according to
+    its provenance: validation metadata (measured technical metadata) is
+    exact; extracted source metadata is an approximate webpage reference; any
+    other compatible object has unknown provenance and is treated as
+    approximate. Pass ``duration_reference`` to state provenance explicitly.
+
+    Independently of any reference, the file's own streams are checked. The
+    container duration versus the span implied by stream timestamps is
+    recorded as a diagnostic in :attr:`ValidatedMedia.container_timeline_check`
+    and does not fail a usable file by default. Audio/video duration
+    agreement is a separate diagnostic: the primary video duration is
+    compared with the longest audio track, all reported audio track
+    durations are recorded, and an error is raised only when
+    ``strict_stream_durations`` is true. When both video and audio streams
+    exist but FFprobe does not report per-stream duration evidence (for
+    example Matroska/WebM), the result is ``UNVERIFIABLE``; strict stream
+    validation rejects that case explicitly instead of silently passing.
+    Different stream durations alone are not proof of corruption because
+    legitimate audio tails, commentary tracks, and intentionally merged
+    sources can differ.
+
+    Explicit ``expected_width``/``expected_height`` (or
+    ``expected_resolution``) and ``expected_video_codec`` /
+    ``expected_audio_codec`` arguments are exact expectations and raise
+    :class:`OutputValidationError` on mismatch or missing codec evidence,
+    preserving the documented validation contract. Codec expectations accept
+    common FFprobe and yt-dlp aliases such as ``"avc1.640028"`` for ``h264``,
+    ``"mp4a.40.2"`` for ``aac``, ``"vp09.00.31.08"`` for ``vp9``,
+    ``"vp08"`` for ``vp8``, ``"vc-1"`` for ``vc1``, and ``"ac-3"`` for
+    ``ac3``; ``"none"`` requires the stream to be absent. ``expect_video`` and
+    ``expect_audio`` are explicit structural requirements: ``True`` requires
+    the stream, ``False`` forbids it, and ``None`` does not constrain it.
+
+    ``metadata_expectations`` carries extractor-derived dimensions, codec names,
+    and stream-presence observations for diagnostic comparison only. A
+    difference from FFprobe output or unavailable comparison evidence is
+    recorded in :attr:`ValidatedMedia.stream_presence_checks` /
+    :attr:`ValidatedMedia.resolution_check` /
+    :attr:`ValidatedMedia.codec_checks` and never fails validation by itself.
+    Missing extractor codec metadata records no stream-presence requirement;
+    ``"none"`` records an expected absence; ``"unknown"`` and unrecognized
+    codec names record uncertain evidence as ``UNVERIFIABLE`` rather than
+    claiming that a stream exists. Explicit arguments and source-measured remux
+    checks remain exact, so an output is still rejected when an independent
+    structural or integrity requirement fails.
+
+    Validation ``MediaMetadata`` supplied through ``expected_metadata`` keeps
+    its exact contract for duration, dimensions, and codecs. Extracted source
+    metadata and other compatible metadata objects are treated as diagnostic
+    expectations for dimensions and codecs (duration follows the provenance
+    rules above). Bitrate bounds are in bits per second and are optional.
+    Expectations derived from ``expected_metadata`` are used only when the
     corresponding explicit argument is omitted.
 
     Args:
@@ -1370,17 +2542,32 @@ def validate_media(
             requirement. Embedded cover artwork is not treated as video.
         expect_audio: ``True`` requires at least one audio stream, ``False``
             forbids audio streams, and ``None`` imposes no requirement.
-        expected_duration: Optional expected duration in seconds.
+        expected_duration: Optional expected duration in seconds. Kept for
+            compatibility and treated as an exact reference with
+            :attr:`DurationSource.CALLER` provenance. Conflicts with
+            ``duration_reference``.
         duration_tolerance: Non-negative duration tolerance in seconds.
-            Defaults to one second.
+            Defaults to one second and is never narrowed below two video
+            frame intervals.
         expected_width: Optional exact expected width of the primary video
-            stream in pixels.
+            stream in pixels. Explicit expectations remain fatal on mismatch.
         expected_height: Optional exact expected height of the primary video
-            stream in pixels.
+            stream in pixels. Explicit expectations remain fatal on mismatch.
         expected_resolution: Optional exact ``(width, height)`` pair as an
             alternative to separate dimensions.
-        expected_video_codec: Optional expected video codec name or alias.
-        expected_audio_codec: Optional expected audio codec name or alias.
+        expected_video_codec: Optional exact expected video codec name or
+            alias. Equivalent aliases are normalized; other mismatches remain
+            fatal.
+        expected_audio_codec: Optional exact expected audio codec name or
+            alias. Equivalent aliases are normalized; other mismatches remain
+            fatal.
+        metadata_expectations: Optional extractor-derived dimensions,
+            codec names, and stream-presence observations for diagnostic
+            comparison. Differences or unverifiable evidence are recorded and
+            accepted by default; they never raise on their own. Explicit
+            arguments for the same kind of expectation take precedence for
+            their exact checks, while the independent extractor presence
+            observation remains diagnostic.
         min_bitrate: Optional minimum overall bitrate in bits per second.
         max_bitrate: Optional maximum overall bitrate in bits per second.
         expected_metadata: Optional reference metadata object providing
@@ -1388,12 +2575,47 @@ def validate_media(
             arguments are omitted. Validation metadata, extracted source
             metadata, or any compatible object with those attributes is
             accepted; the public type alias is
-            :data:`ExpectedMediaMetadata`.
+            :data:`ExpectedMediaMetadata`. Validation metadata is measured
+            technical metadata and keeps exact dimension/codec expectations.
+            Extracted source metadata and other objects have approximate
+            provenance: duration follows :func:`compare_durations` rules,
+            while dimensions and codecs become diagnostic metadata
+            expectations, never fatal on their own.
+        duration_reference: Optional expected duration with explicit
+            provenance and exactness. Preferred over ``expected_duration``
+            and over the duration of ``expected_metadata``.
+        duration_drift_limit: Non-negative absolute difference limit in
+            seconds for approximate references. Defaults to
+            :data:`DEFAULT_METADATA_DRIFT_LIMIT`; absolute differences
+            above it are recorded as suspicious drift instead of ordinary
+            drift. It affects diagnostic severity only under the default
+            policy.
+        strict_duration_drift: When ``True``, approximate duration
+            differences beyond ``duration_tolerance`` raise symmetrically
+            for shorter and longer media, and a duration that cannot be
+            determined raises :class:`MediaCompletenessError`. Defaults to
+            ``False``; exact references retain their symmetric semantics
+            regardless.
+        stream_duration_tolerance: Non-negative tolerance in seconds for the
+            audio/video duration diagnostic. Defaults to one second.
+        strict_stream_durations: When ``True``, an audio/video duration
+            difference beyond ``stream_duration_tolerance`` raises instead
+            of being recorded as a diagnostic, and an unverifiable stream
+            comparison (missing per-stream duration evidence) also raises.
         ffprobe_executable: Optional FFprobe name or path.
         timeout: Optional positive FFprobe execution timeout in seconds.
 
     Returns:
-        A :class:`ValidatedMedia` result containing the normalized metadata.
+        A :class:`ValidatedMedia` result containing the normalized metadata,
+        the resulting :class:`DurationCheck` when a duration reference was
+        checked, the diagnostic :class:`StreamDurationCheck` when both video
+        and audio durations were reported, the diagnostic
+        :class:`ContainerTimelineCheck` when container and stream timing
+        were both available, the diagnostic :class:`ResolutionCheck` when
+        extractor dimensions were supplied for diagnostic comparison,
+        any diagnostic :class:`CodecCheck` values for extractor codec
+        names, and any diagnostic :class:`StreamPresenceCheck` values for
+        extractor-derived stream presence.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1402,23 +2624,54 @@ def validate_media(
             file.
         InvalidMediaFormatError: If the file is empty, FFprobe output is
             malformed or invalid, or no playable audio/video streams exist.
+        MediaCompletenessError: If the media is valid but its duration cannot
+            be determined and strict duration validation was requested.
         PermissionDeniedError: If the file or executable is not accessible.
         DiskSpaceError: If FFprobe reports insufficient disk space.
         FFmpegNotFoundError: If FFprobe cannot be located or started.
         FFmpegExecutionError: If FFprobe times out or exits unsuccessfully.
-        OutputValidationError: If the file fails a container, stream,
-            duration, resolution, codec, or bitrate expectation.
+        OutputValidationError: If the file fails a container, explicit
+            stream, or bitrate expectation, an explicit resolution or codec
+            expectation, a source-measured check, strict duration drift is
+            requested and approximate duration differs beyond tolerance, or
+            strict stream-duration agreement is requested and violated.
+            Extractor-derived stream-presence, resolution, and codec
+            differences are diagnostics and do not raise by default.
     """
     validated_container = _validate_expected_container(expected_container)
     validated_expect_video = _validate_expectation(expect_video, "expect_video")
     validated_expect_audio = _validate_expectation(expect_audio, "expect_audio")
     validated_metadata = _validate_expected_metadata(expected_metadata)
+    validated_metadata_expectations = _validate_metadata_expectations(metadata_expectations)
+    exact_metadata = validated_metadata if isinstance(validated_metadata, MediaMetadata) else None
+    derived_metadata_expectations = _metadata_expectations_from_metadata(validated_metadata)
+    diagnostic_metadata = (
+        validated_metadata_expectations
+        if validated_metadata_expectations is not None
+        else derived_metadata_expectations
+    )
     validated_duration = _validate_expected_duration(
         expected_duration
         if expected_duration is not None
         else _metadata_value(validated_metadata, "duration")
     )
+    validated_reference = _validate_duration_reference(
+        duration_reference,
+        expected_duration=validated_duration if expected_duration is not None else None,
+    )
     validated_tolerance = _validate_duration_tolerance(duration_tolerance)
+    validated_drift_limit = _validate_duration_tolerance(
+        duration_drift_limit,
+        "duration_drift_limit",
+    )
+    if not isinstance(strict_duration_drift, bool):
+        raise TypeError("strict_duration_drift must be a boolean")
+    validated_stream_tolerance = _validate_duration_tolerance(
+        stream_duration_tolerance,
+        "stream_duration_tolerance",
+    )
+    if not isinstance(strict_stream_durations, bool):
+        raise TypeError("strict_stream_durations must be a boolean")
     validated_resolution = _validate_expected_resolution(expected_resolution)
     validated_width = _validate_expected_dimension(expected_width, "expected_width")
     validated_height = _validate_expected_dimension(expected_height, "expected_height")
@@ -1432,27 +2685,34 @@ def validate_media(
             validated_width = resolution_width
         if validated_height is None:
             validated_height = resolution_height
-    if validated_width is None:
+    if validated_width is None and exact_metadata is not None:
         validated_width = _validate_expected_dimension(
-            _metadata_value(validated_metadata, "width"),
+            _metadata_value(exact_metadata, "width"),
             "expected_width",
         )
-    if validated_height is None:
+    if validated_height is None and exact_metadata is not None:
         validated_height = _validate_expected_dimension(
-            _metadata_value(validated_metadata, "height"),
+            _metadata_value(exact_metadata, "height"),
             "expected_height",
         )
     validated_video_codec = _validate_expected_codec(
         expected_video_codec
         if expected_video_codec is not None
-        else _metadata_value(validated_metadata, "video_codec"),
+        else _metadata_value(exact_metadata, "video_codec"),
         "expected_video_codec",
     )
     validated_audio_codec = _validate_expected_codec(
         expected_audio_codec
         if expected_audio_codec is not None
-        else _metadata_value(validated_metadata, "audio_codec"),
+        else _metadata_value(exact_metadata, "audio_codec"),
         "expected_audio_codec",
+    )
+    validated_diagnostic_expectations = _filter_metadata_expectations(
+        diagnostic_metadata,
+        skip_width=validated_width is not None,
+        skip_height=validated_height is not None,
+        skip_video_codec=validated_video_codec is not None,
+        skip_audio_codec=validated_audio_codec is not None,
     )
     validated_min_bitrate = _validate_bitrate_bound(min_bitrate, "min_bitrate")
     validated_max_bitrate = _validate_bitrate_bound(max_bitrate, "max_bitrate")
@@ -1474,10 +2734,30 @@ def validate_media(
         validated_expect_video,
         validated_expect_audio,
     )
-    _validate_technical_expectations(
+    stream_check, container_timeline_check = _validate_stream_consistency(
         inspection,
-        expected_duration=validated_duration,
+        stream_duration_tolerance=validated_stream_tolerance,
+        strict_stream_durations=strict_stream_durations,
+    )
+    reference = validated_reference
+    if reference is None and validated_duration is not None:
+        if expected_duration is not None:
+            reference = DurationReference(
+                validated_duration,
+                DurationSource.CALLER,
+                DurationExactness.EXACT,
+            )
+        else:
+            reference = _metadata_duration_reference(
+                validated_metadata,
+                validated_duration,
+            )
+    duration_check = _validate_technical_expectations(
+        inspection,
+        duration_reference=reference,
         duration_tolerance=validated_tolerance,
+        metadata_drift_limit=validated_drift_limit,
+        strict_duration_drift=strict_duration_drift,
         expected_width=validated_width,
         expected_height=validated_height,
         expected_video_codec=validated_video_codec,
@@ -1485,4 +2765,16 @@ def validate_media(
         min_bitrate=validated_min_bitrate,
         max_bitrate=validated_max_bitrate,
     )
-    return ValidatedMedia(inspection=inspection)
+    stream_presence_checks, resolution_check, codec_checks = _validate_diagnostic_metadata(
+        inspection,
+        validated_diagnostic_expectations,
+    )
+    return ValidatedMedia(
+        inspection=inspection,
+        duration_check=duration_check,
+        stream_check=stream_check,
+        container_timeline_check=container_timeline_check,
+        resolution_check=resolution_check,
+        codec_checks=codec_checks,
+        stream_presence_checks=stream_presence_checks,
+    )

@@ -97,6 +97,9 @@ def stub_ffprobe_validation(monkeypatch: pytest.MonkeyPatch) -> None:
             has_audio=inspection.has_audio,
             video_streams=inspection.video_streams,
             audio_streams=inspection.audio_streams,
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
         )
 
     monkeypatch.setattr(ffmpeg_module, "validate_media", fake_validate)
@@ -2945,7 +2948,12 @@ class TestFFmpegOutputPermissions:
             assert not final_path.exists()
             assert stat.S_IMODE(validated_path.parent.parent.stat().st_mode) == 0o700
             assert stat.S_IMODE(validated_path.parent.stat().st_mode) == 0o700
-            return SimpleNamespace(path=validated_path)
+            return SimpleNamespace(
+                path=validated_path,
+                duration_check=None,
+                stream_check=None,
+                container_timeline_check=None,
+            )
 
         install_fake_ffmpeg(monkeypatch, runner=runner)
         monkeypatch.setattr(ffmpeg_module, "validate_media", observe_validation)

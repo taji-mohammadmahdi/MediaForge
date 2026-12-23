@@ -4,6 +4,360 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.8] - 2026-12-24
+
+### Fixed
+
+- **Download-first validation keeps usable media discoverable and publishable.**
+  Approximate duration drift in either direction, unknown duration, audio/video
+  stream-duration differences, container/stream timeline discrepancies,
+  extractor-derived resolution/codec/stream-presence/container differences, and
+  approximate filesize estimates are diagnostic by default instead of fatal
+  metadata expectations. Strict duration and stream-duration validation remain
+  opt-in through `--strict-duration-drift` and `--strict-stream-durations`, while
+  corruption, incomplete fragments, missing structurally required streams,
+  failed FFmpeg operations, and incomplete publication remain fatal.
+- **CLI processing progress stages now reflect the actual operation.**
+  `download` no longer guesses a validation-only path from the filename suffix:
+  merge and remux operations report the processing stage, while confirmed
+  matching containers and fallback/unknown artifacts whose inspected actual
+  container satisfies an explicit target report validation. Stage updates
+  render immediately so the correct stage is visible before processing progress
+  replaces it, and `ProcessedMedia.container` documentation now matches
+  confirmed/inspected/legacy no-op reporting.
+- **WebM compatibility now checks every relevant playable stream.** The
+  published suffix decision previously inspected only the primary video/audio
+  codec, so a Matroska artifact with primary VP9/Opus streams plus a secondary
+  H.264 video or AAC audio stream could be mislabeled `.webm`. Every relevant
+  playable video and audio stream must now use a WebM-compatible codec;
+  attached artwork, subtitle/data tracks, and other non-playable streams are
+  ignored, and incomplete or unknown stream codec information is treated
+  conservatively as not WebM-compatible. Actual FFprobe container detection
+  remains authoritative.
+- **Explicit container requests are no longer bypassed by fallback suffixes.**
+  No-op processing previously compared an explicit target container against a
+  filename suffix that could be fallback-derived. With `FALLBACK` or `UNKNOWN`
+  provenance, the artifact is now inspected before deciding a request is
+  already satisfied: a confirmed matching container remains a no-op without
+  FFmpeg, while a differing or unverifiable actual container is remuxed to the
+  requested target and reported truthfully. Confirmed actual containers are
+  used for matching and reporting, legacy unspecified provenance retains
+  suffix-based strict validation, and ordinary no-target downloads remain
+  no-op.
+- **Downloaded-file container identifiers are normalized safely.**
+  `DownloadedFile` now rejects empty, whitespace-only, dot-only, path-like,
+  and otherwise invalid container identifiers instead of normalizing values
+  such as `"."` to an empty string while retaining `CONFIRMED` provenance.
+  Valid identifiers and extension-like values such as `.mp4` / `MP4` preserve
+  their existing normalization.
+- `MediaFormat` selection compatibility for explicitly reported unrecognized
+  codec strings is documented and pinned: the format remains classified
+  `UNKNOWN` while staying permissively selectable, with actual FFprobe
+  validation and merge/remux structural checks remaining authoritative.
+- **Muxed yt-dlp formats with `audio_ext="none"` are classified correctly.**
+  yt-dlp sets `audio_ext="none"` for every format whose video codec is not
+  `"none"`, including ordinary muxed video+audio formats. MediaForge now
+  treats normalized extension fields as corroboration rather than overriding
+  positive codec observations: `acodec="mp4a.40.2"` with
+  `audio_ext="none"` remains confirmed audio presence, so a real muxed
+  H.264+AAC format is `MUXED`. Recognized codec aliases are shared between
+  classification and validation; missing, empty, unrecognized, or
+  contradictory codec metadata remains `UNKNOWN` rather than being guessed.
+  A video codec with a missing audio codec and `audio_ext="none"` is no
+  longer automatically treated as video-only, and HLS alternate-audio
+  classification remains preserved.
+- **Specialized output suffixes now require matching actual container and
+  stream layout.** Actual FFprobe container detection is authoritative for
+  ordinary downloads. Audio-only MP4-family media may retain `.m4a`, while
+  MP4-family media containing video is published as `.mp4`; Matroska media
+  retains `.webm` only with a WebM-compatible video/audio codec layout,
+  otherwise it is published as `.mkv`. Unknown or unrecognized actual
+  containers retain a conservative extractor/artifact fallback without
+  inventing an extension and are recorded with explicit fallback provenance.
+- **No-op processing no longer turns fallback suffixes into fatal container
+  requirements.** `DownloadedFile` now records `container` and
+  `container_provenance` (`CONFIRMED`, `FALLBACK`, or `UNKNOWN`). No-op
+  validation uses the confirmed FFprobe container when available and omits a
+  fatal expected container for fallback/unknown provenance, while explicit
+  `expected_container`, structural validation, corruption detection, and
+  legacy unspecified results keep their strict behavior.
+- **HLS alternate-audio renditions are classified and selected correctly.**
+  Shaka HLS `#EXT-X-MEDIA:TYPE=AUDIO` renditions such as
+  `default-audio-group-stream_5` have `vcodec="none"` and a missing `acodec`,
+  but yt-dlp normalizes them with `audio_ext="mp4"`, `video_ext="none"`, and
+  `resolution="audio only"`. MediaForge previously derived presence only from
+  codec values, so it rejected the rendition as having no recognized stream
+  and failed `video+audio` selection. `MediaFormat` now preserves normalized
+  stream-layout metadata and exposes provenance-aware `video_presence`/
+  `audio_presence` plus `StreamLayout` (`VIDEO_ONLY`, `AUDIO_ONLY`, `MUXED`,
+  and `UNKNOWN`). Reliable HLS alternate-audio evidence makes the rendition
+  audio-only and usable as the audio component of a merge selection; format
+  IDs or naming alone never establish audio presence, missing codecs or
+  `vcodec="none"` alone do not prove audio, and generic direct formats remain
+  `UNKNOWN`. Explicit stream, muxed, video-only, and audio-only cases keep
+  their prior behavior, and merge selection still rejects muxed video plus
+  separate audio, two audio formats, two video formats, and unknown formats
+  without confirmed video/audio evidence. Extractor stream-presence
+  diagnostics now also use normalized HLS audio evidence.
+- **Extractor container metadata no longer rejects valid downloads or
+  mislabels their published suffix.** Ordinary `download_media` previously
+  passed extractor `format.ext` to `validate_media` as a fatal expected
+  container and derived the destination suffix from the same metadata, so a
+  valid artifact could fail or be named `.mp4` even when FFprobe detected
+  Matroska. Extractor `format.ext` is now metadata rather than proof:
+  downloaded artifacts are inspected with FFprobe, mandatory structural
+  validation still runs before publication, and a recognized actual container
+  determines the safe published suffix whenever possible (preserving
+  compatible family-specific extensions such as `.m4a` and `.webm`).
+  Extractor/actual disagreements are recorded as diagnostic
+  `ContainerCheck` values in `DownloadResult.container_checks`; undetectable
+  containers or unavailable mappings produce `UNVERIFIABLE` diagnostics and
+  conservative fallback without inventing an extension. Corrected suffixes
+  remain collision-safe and atomically published inside the operation
+  workspace, and no-op `process_download` stays consistent with the corrected
+  suffix. Explicit `validate_media(expected_container=…)`, merge/remux, and
+  source-measured remux container/layout checks remain strict and fatal.
+- **Duration validation no longer rejects complete media because a website's
+  item-level duration understates the rendition it serves.** A reported
+  download failed with `Output media duration mismatch … expected 569 seconds
+  … FFprobe reported 572.326 seconds`. The file was complete and decodable:
+  all eight renditions of the asset agree at ~572.2 s, the HLS playlist's 32
+  `EXTINF` values sum to 572.214 s, and the downloaded file has a gap-free
+  17,149-frame timeline. MediaForge compared that container duration against
+  the site's integer `video_duration` field using a symmetric one-second rule,
+  so a 0.58% metadata difference failed the download at every quality.
+  MediaForge now follows a download-first policy: an approximate duration
+  reference never fails a usable download by default in either direction.
+  Differences within tolerance are matches, larger differences are accepted
+  and recorded as `DurationOutcome.ACCEPTED_METADATA_DRIFT`, and an absolute
+  difference above the configurable `duration_drift_limit` (30 seconds by
+  default) is accepted with a prominent
+  `DurationOutcome.SUSPICIOUS_METADATA_DRIFT` warning. Both shorter and
+  longer media are classified by absolute magnitude. `strict_duration_drift`
+  (CLI `--strict-duration-drift`) opts into symmetric failure for approximate
+  differences beyond the effective duration tolerance and also rejects a
+  duration that cannot be verified. Exact references keep their documented
+  symmetric semantics independently of that flag.
+- **Extractor-derived resolution and codec metadata no longer causes
+  default-fatal false positives.** A live HLS rendition advertised as
+  427x240 actually decoded at 426x240 (and 480p advertised 853x480 decoded
+  at 852x480); the complete, decodable file was previously rejected by the
+  exact extractor-derived width check. Extractor metadata (selected format
+  width/height/codec names and extracted source metadata dimensions) is now
+  compared diagnostically and recorded in `ValidatedMedia.resolution_check`/
+  `codec_checks`, `DownloadResult.resolution_checks`/`codec_checks`, and
+  `ProcessedMedia.resolution_check`/`codec_checks`; differences or
+  unavailable evidence never fail a usable output by default. Each check
+  records its provenance (`MetadataSource.FORMAT`, `WEBPAGE`, or `UNKNOWN`),
+  and the CLI renders processed/download diagnostics without repeating
+  identical checks. Explicit `validate_media` resolution/codec expectations
+  and source-measured remux checks remain exact and fatal on mismatch.
+  Codec comparison now centralizes aliases including `vp09`/`vp9`,
+  `vp08`/`vp8`, `vc-1`/`vc1`, and `ac-3`/`ac3` (including profile-bearing
+  strings such as `vp09.00.31.08`); genuinely different codecs still differ.
+  Unknown or unverifiable extractor codec evidence is reported as
+  `MetadataOutcome.UNVERIFIABLE` rather than an integrity failure.
+- **Extractor-derived stream-presence metadata no longer rejects usable
+  downloads.** `download_media` and validation-only `process_download`
+  converted selected-format `vcodec`/`acodec` into fatal
+  `expect_video`/`expect_audio` requirements, so a muxed format description
+  with an actual video-only or audio-only output failed despite complete,
+  decodable media. Extractor codec metadata is now a diagnostic observation:
+  recognized codec names indicate expected presence, `"none"` records expected
+  absence, missing codec metadata records no presence requirement, and
+  `"unknown"` or unrecognized values are uncertain rather than proof a stream
+  exists. `StreamPresenceCheck` records `expected_present`, actual presence
+  from FFprobe, provenance, and `MATCH`/`DIFFERENT`/`UNVERIFIABLE` in
+  `ValidatedMedia.stream_presence_checks`,
+  `DownloadResult.stream_presence_checks`, and
+  `ProcessedMedia.stream_presence_checks`; the CLI renders meaningful download
+  and processed/no-op diagnostics while suppressing identical duplicates.
+  Explicit `validate_media(expect_video=…, expect_audio=…)`, merged outputs
+  requiring both video and audio, source-measured remux stream layout/presence,
+  no-playable-stream rejection, and exact duration/resolution/codec checks
+  remain fatal and unchanged.
+- **Error wording and disk-space preflight corrected.** Unexpected-stream
+  errors now say `Output media contains an unexpected video/audio stream`
+  instead of the malformed `Output media is contains …`. Disk-space preflight
+  now enforces only known exact `filesize` totals; extractor
+  `filesize_approx` estimates are advisory instead of hard rejection
+  thresholds, while filesystem out-of-space errors during transfer remain
+  `DiskSpaceError`. `dvh1` and `dvhe` are intentionally not mapped to `hevc`
+  because FFprobe `codec_name` does not expose the Dolby Vision distinction;
+  extractor-derived comparisons remain `UNVERIFIABLE` diagnostics, and an
+  explicit `dvh1`/`dvhe` codec expectation remains exact.
+- **Strict-mode and diagnostic consistency corrected across validation,
+  processing, and the CLI.** A validation-only `process_download` now reuses
+  the duration reference selected during `download_media` (or reconstructs
+  the same reference from the download result for legacy callers) instead of
+  hardcoding webpage metadata, so a format-duration reference is no longer
+  replaced by a divergent item-level duration and a format-duration-only
+  check is no longer lost. `DownloadResult` preserves the selected
+  references in `duration_references`. The `download` and `process` commands
+  now render the diagnostics stored on `ProcessedMedia` (`duration_check`,
+  `stream_check`, and `container_timeline_check`) without repeating checks
+  identical to diagnostics already reported for downloaded files.
+  Unknown-duration notes call a reference “approximate” only when its
+  exactness is actually approximate, and `--strict-duration-drift` help and
+  documentation state that strict mode also rejects a duration that cannot
+  be verified. For Matroska/WebM outputs that contain both video and audio
+  but report no per-stream durations, validation now records an explicit
+  `StreamDurationOutcome.UNVERIFIABLE` diagnostic and publishes by default;
+  `strict_stream_durations=True` rejects that case with an explicit
+  unverifiable-check error instead of silently treating it as a match.
+- **Duration provenance is no longer inferred from the field name.**
+  yt-dlp does not define a standard per-format duration and the extractors
+  that populate it commonly copy webpage or API metadata, so
+  `MediaFormat.duration` is treated as an approximate `format` reference
+  instead of an exact one. `expected_metadata` likewise preserves
+  provenance: validation metadata stays exact, extracted source metadata is an
+  approximate webpage reference, and other compatible objects with unknown
+  provenance are approximate. Explicit `duration_reference` remains the
+  authoritative way to state exact provenance, and bare `expected_duration`
+  keeps its existing exact `caller` contract.
+- **Unknown duration is accepted as an unverifiable diagnostic by default.**
+  A valid, readable file whose duration FFprobe cannot report no longer fails
+  by default; `strict_duration_drift=True` rejects it with
+  `MediaCompletenessError`, which remains distinct from
+  `InvalidMediaFormatError`.
+- **Audio/video duration disagreement no longer rejects legitimate media.**
+  The primary video duration is compared with the longest audio track (so a
+  short leading commentary track does not stand in for the main audio), all
+  reported audio track durations are recorded, and the result is a structured
+  `StreamDurationCheck` diagnostic. A legitimate audio tail, a
+  commentary-first multi-track file, and an intentionally merged output no
+  longer fail by default; `strict_stream_durations=True` restores failure for
+  validation-only, merged, and remuxed outputs. When both streams exist but
+  FFprobe reports no per-stream durations (for example Matroska/WebM
+  outputs), the check is `StreamDurationOutcome.UNVERIFIABLE`: it publishes
+  with a diagnostic by default and fails only in strict stream mode.
+  `ProcessedMedia` exposes stream and timeline diagnostics for inspectable
+  processing results, and the CLI renders them for processed outputs.
+- **Container/stream timeline discrepancies are diagnostic by default.**
+  `ContainerTimelineCheck` records container duration, playable stream
+  timeline span, signed difference, tolerance, and outcome in
+  `ValidatedMedia.container_timeline_check` and
+  `DownloadResult.container_timeline_checks`. A duration-representation
+  discrepancy no longer fails usable media without independent evidence.
+  `MediaStream` captures `start_time` and `frame_rate`, so legitimate
+  container offsets are reconciled rather than treated as errors.
+
+### Added
+
+- `mediaforge_cli.duration` with `DurationReference`, `DurationCheck`,
+  `DurationSource`, `DurationExactness`, `DurationOutcome`,
+  `ContainerTimelineCheck`, `ContainerTimelineOutcome`,
+  `StreamDurationCheck`, `StreamDurationOutcome`,
+  `DEFAULT_METADATA_DRIFT_LIMIT`, and `compare_durations`.
+- `MediaCompletenessError`, `validate_media(duration_reference=…,
+  duration_drift_limit=…, strict_duration_drift=…,
+  stream_duration_tolerance=…, strict_stream_durations=…)`,
+  `ValidatedMedia.duration_check`, `ValidatedMedia.stream_check`,
+  `ValidatedMedia.container_timeline_check`, `DownloadResult.duration_checks`,
+  `DownloadResult.stream_checks`,
+  `DownloadResult.container_timeline_checks`,
+  `DownloadResult.duration_references`,
+  `DownloadResult.resolution_checks`, `DownloadResult.codec_checks`,
+  `ProcessedMedia.duration_check`, `ProcessedMedia.stream_check`,
+  `ProcessedMedia.container_timeline_check`,
+  `ProcessedMedia.resolution_check`, `ProcessedMedia.codec_checks`,
+  `StreamPresenceCheck`, `ValidatedMedia.stream_presence_checks`,
+  `DownloadResult.stream_presence_checks`,
+  `ProcessedMedia.stream_presence_checks`,
+  `ContainerCheck`, `DownloadResult.container_checks`,
+  `ContainerProvenance`, `DownloadedFile.container`,
+  `DownloadedFile.container_provenance`,
+  `StreamLayout`, `StreamPresence`
+  (`MediaFormat.video_presence`, `MediaFormat.audio_presence`,
+  `MediaFormat.stream_layout`, and `MediaFormat.has_playable_stream`),
+  `StreamDurationCheck.audio_durations`, `MetadataExpectations`,
+  `MetadataSource`, `MetadataOutcome`, `ResolutionCheck`, `CodecCheck`,
+  `MediaFormat.duration`, and normalized `MediaFormat.video_ext`,
+  `audio_ext`, and `resolution` metadata.
+- `download_media` and `process_download` accept `duration_drift_limit` and
+  `strict_duration_drift`; `download_media`, `process_download`,
+  `merge_video_audio`, and `remux_media` accept `stream_duration_tolerance`
+  and `strict_stream_durations`. The CLI exposes
+  `download --duration-drift-limit`, `--strict-duration-drift`,
+  `--stream-duration-tolerance`, `--strict-stream-durations`, and the stream
+  options on `process merge` and `process remux`.
+
+### Testing
+
+- Added real-media CLI progress-stage coverage for fallback remux, confirmed
+  matching no-op, and fallback/unknown inspected matching no-op; legacy
+  `container_provenance=None` misleading-suffix validation failure;
+  unverifiable actual-container failure cleanup; and an FFmpeg-generated
+  multi-stream WebM fixture confirming `.mkv` publication for incompatible
+  VP9/Opus plus H.264/AAC layouts.
+- Added realistic `MediaFormat.from_ytdlp` coverage for muxed H.264+AAC
+  formats with `audio_ext="none"`, missing audio codecs, explicit
+  video-only/audio-only and HLS alternate-audio metadata, missing/empty/
+  unrecognized codec values, contradictory codec/extension metadata,
+  selection behavior, and CLI `video+audio` display. Added real and
+  deterministic suffix-resolution coverage for MP4 video with extractor
+  `m4a`, audio-only MP4 retaining `.m4a`, non-WebM Matroska with extractor
+  `webm`, WebM-compatible layout retaining `.webm`, extractor/actual
+  mismatch directions, unknown/missing container fallback, corrected-suffix
+  collision handling, atomic publication failure cleanup, and HLS audio-only
+  output. Added no-op provenance coverage for confirmed actual containers,
+  fallback/unknown suffix cases, a real valid Matroska file with a mismatching
+  `.mp4` fallback suffix, explicit validation mismatch preservation, and
+  legacy results. Corrected the optional live progress test to expect the
+  documented `Downloaded` completion row instead of post-processing
+  `Completed` for a no-op single-file download.
+- Added provenance-aware stream classification coverage for
+  HLS alternate-audio renditions with missing codecs and normalized audio
+  metadata, explicit audio codecs, video-only HLS renditions, ordinary
+  audio-only and muxed formats, generic formats whose extensions are
+  yt-dlp heuristics, audio-group-looking IDs without reliable evidence,
+  invalid two-part selections, valid video plus alternate-audio selection,
+  unrelated unknown formats, and merge-input structural validation. Added
+  container-metadata drift coverage for extractor `webm` with actual MP4,
+  extractor `mp4` with actual Matroska, matching containers, undetectable
+  containers with safe extension fallback and no invented suffix,
+  `UNVERIFIABLE` versus `DIFFERENT` diagnostics, malformed-output
+  non-publication, corrected-suffix collision handling, no-op processing
+  consistency, workspace isolation/cleanup, and CLI container-note rendering.
+  Existing explicit `validate_media(expected_container=…)`, merge/remux, and
+  source-measured structural tests remain enforced.
+- Added disclosure coverage for default non-fatal shortfalls and surpluses,
+  strict duration-drift behavior in both directions, extreme shortfall
+  warnings, configurable drift limits, format-duration provenance,
+  `expected_metadata` provenance, unknown-duration acceptance and strict
+  rejection, container timeline diagnostics, longest and all audio-track
+  durations, audio-tail acceptance, unequal-length merge inputs and opt-in
+  strict merge rejection, stream-duration diagnostics, CLI drift warnings,
+  CLI shortfall/unknown/timeline notes, and CLI option help. Regression
+  coverage also verifies no-op reference preservation for format-duration
+  metadata (including missing webpage duration), processed-output
+  diagnostics in `download` and `process` with duplicate suppression,
+  exact-versus-approximate unknown-duration wording, unverifiable Matroska/
+  WebM stream checks in default and strict modes, strict HLS download
+  non-publication, and strict help text. Added deterministic coverage for
+  extractor resolution expectations (427x240 vs 426x240, 853x480 vs
+  852x480, matching dimensions, explicit mismatches, and source-measured
+  remux mismatches), codec aliases (vp09/vp9, vp08/vp8, vc-1/vc1,
+  profile-bearing strings, and ac-3/ac3), unverifiable extractor codec
+  evidence, diagnostic provenance and CLI rendering/deduplication, and
+  structural integrity failures remaining fatal. Added matrix coverage for
+  muxed/video-only/audio-only extractor stream-presence differences,
+  literal `none` expected absence, unknown/unrecognized codec uncertainty,
+  missing codec metadata, explicit stream failure, merge/remux/no-playable
+  structural failures, corrected error wording, Dolby Vision `dvh1`/`dvhe`
+  non-mapping, and exact-only disk-space preflight with advisory
+  approximate sizes.
+- Hardened `test_hls_fixup_timeout_terminates_ffmpeg_and_cleans_up`: it
+  captures the real spawned process id through `Popen` instead of relying on
+  the child to write a pid file within the timeout window, verifies the process
+  is gone after the timeout, and no longer asserts a fragile wall-clock
+  ceiling.
+- Hardened the ffmpeg/ffprobe timeout-with-large-stderr tests: the test's
+  `Popen` wrapper waits for the fake child's ready marker before the
+  production timeout begins, captures the real spawned pid, and verifies a
+  lower elapsed bound plus process termination without changing production
+  timeouts or cleanup behavior.
+
 ## [1.0.7] - 2026-12-22
 
 ### Fixed

@@ -6,7 +6,7 @@ mediaforge-cli is a cross-platform command-line media downloader built on
 selection, real-time download progress, correct stream merging, and media
 integrity validation — all from the terminal.
 
-> **Project status: current release v1.0.7 — a failed fragmented segment fails the download instead of yielding a truncated output, on top of the v1.0.6 trustworthy progress and `info`/`download` quality agreement, v1.0.5 redirected-source diagnosis, v1.0.4 HLS timeout propagation, v1.0.3 container correction, and v1.0.2 `mediaforge-cli` namespace migration.**
+> **Project status: current release v1.0.8 — download-first validation hardening with diagnostic duration and metadata discrepancies, actual-container publication suffixes, multi-stream WebM compatibility, explicit-container no-op/remux safety, and progress stages aligned with the actual operation, on top of v1.0.7 fragmented-download integrity, v1.0.6 trustworthy progress and `info`/`download` quality agreement, v1.0.5 redirected-source diagnosis, v1.0.4 HLS timeout propagation, v1.0.3 container correction, and v1.0.2 `mediaforge-cli` namespace migration.**
 > mediaforge-cli is a portfolio-quality cross-platform Python CLI media
 > downloader. The repository contains an installable package and implemented
 > core areas: domain error management, cross-platform filename handling,
@@ -130,12 +130,28 @@ component:
 
 - `MediaFormat` / `MediaFormat.from_ytdlp` / `parse_formats` — immutable
   normalized view of format metadata (codecs, resolution, fps, bitrates, sizes,
-  protocol). Optional numeric fields that are missing or invalid are treated as
-  unknown; stream presence is derived from codecs. A format whose video and
-  audio codecs are both unreported (for example a direct media URL handled by
-  yt-dlp's generic extractor) is not misclassified as video or audio, but it is
-  still selectable as a single generic format when no classified video or
-  audio-only format exists.
+  protocol, and normalized stream-layout fields). Optional numeric fields that
+  are missing or invalid are treated as unknown. `video_ext`, `audio_ext`, and
+  `resolution` preserve normalized yt-dlp stream-layout metadata, and
+  `video_presence`/`audio_presence` plus `StreamLayout` distinguish confirmed
+  video-only, confirmed audio-only, confirmed muxed, and unknown/unverifiable
+  formats. A recognized video or audio codec string is positive presence
+  evidence; explicit `"none"` establishes absence, while missing, empty,
+  unrecognized, or contradictory codec metadata remains unknown. A normalized
+  extension field never overrides a positive codec observation: yt-dlp sets
+  `audio_ext="none"` for ordinary muxed formats too, so it is not treated as
+  audio absence. HLS alternate-audio renditions with `vcodec="none"` and a
+  missing `acodec` are confirmed audio-only when normalized metadata
+  evidences their audio layout; format IDs or naming alone never establish
+  audio presence, and generic direct URLs with unreported codecs remain
+  unknown rather than being guessed from a synthesized extension. A format
+  whose video and audio codecs are both explicitly `"none"` remains unusable,
+  while an unknown format is still selectable as a single generic format when
+  no classified video or audio-only format exists. For selection compatibility,
+  an explicitly reported non-`"none"` codec string that is not recognized stays
+  classified `UNKNOWN` while remaining usable as reported video/audio
+  evidence; actual FFprobe validation and merge/remux structural checks remain
+  authoritative.
 - `Quality` / `parse_quality` — documented presets: `best`, `1080p`, `720p`,
   `480p`, `360p` (case-insensitive). `parse_quality` also accepts any
   `<height>p` value such as `240p` and returns a `QualityLimit`, so every
@@ -143,15 +159,22 @@ component:
   requested.
 - `select_format` — selects the best format(s) for a quality constraint. A
   requested resolution is treated as a maximum height and is never silently
-  exceeded.
+  exceeded. Reliably identified alternate-audio renditions are eligible as the
+  audio component of a separate video+audio selection, while formats with
+  insufficient evidence remain unknown instead of being assumed audio-only.
 - `select_formats_by_id` — selects explicit format IDs, supporting a single
   format ID or `video_id+audio_id`, including a single generic format with
-  unreported codec metadata.
+  unreported codec metadata and a reliably identified alternate-audio format
+  as the audio component of a valid pair. Two audio-only formats, two video
+  formats, muxed video plus separate audio, and an unknown format paired as
+  audio remain invalid structural combinations.
 - `FormatSelection` — exposes selected `video`/`audio` formats, `format_ids`,
   `format_spec` (for example `137+140`), `needs_merge`, `is_audio_only`, and
   `selected_height`. A single directly downloadable format may occupy the
   `video` slot when its stream metadata is unknown; it is not merged or
-  reported as audio-only.
+  reported as audio-only. A merged pair requires a video format with reported
+  video evidence and no reported audio plus a reliable audio-only format, so
+  merge input validation remains structurally enforced.
 
 ### Media metadata extraction (`mediaforge_cli.extraction`)
 
@@ -214,8 +237,25 @@ component:
   `True` for that result.
 - Output names are sanitized and collision-safe. Existing files and stale
   `.part`/`.ytdl` sidecars cause a new unique path to be allocated rather than
-  overwritten. Formats whose extension is unknown use yt-dlp's actual extension
-  instead of being given a fabricated one.
+  overwritten. The destination suffix is determined from the container
+  FFprobe detects in the downloaded artifact whenever possible, not solely
+  from extractor `format.ext`: an extractor/actual disagreement is reported
+  diagnostically in `container_checks`, and a valid artifact is published
+  with its appropriate actual-container suffix (for example Matroska media
+  supplied with an extractor `mp4` extension is published as `.mkv`, and MP4
+  media supplied as `webm` is published as `.mp4`). Specialized suffixes are
+  retained only when both actual container and stream layout support them:
+  audio-only MP4-family media may keep `.m4a`, while MP4-family media
+  containing video is published as `.mp4`; Matroska media may retain `.webm`
+  only when every relevant playable video and audio stream uses a
+  WebM-compatible codec layout (attached artwork and non-playable subtitle or
+  data tracks are ignored), otherwise it is published as `.mkv`. Unknown or
+  incomplete stream codec evidence is treated conservatively as not confirmed
+  WebM-compatible. If actual container detection or suffix mapping is
+  unavailable, the extractor or downloaded-artifact extension is retained
+  conservatively without inventing a container, recorded as
+  `ContainerProvenance.FALLBACK` or `UNKNOWN`, and the check is recorded as
+  `UNVERIFIABLE`.
 - Every download is invoked with the exact selected format ID, with playlist
   handling, metadata sidecars, thumbnails, and yt-dlp post-download fixups
   disabled. Native HLS formats reported with an `mp4`/`m4a` extension can
@@ -227,16 +267,30 @@ component:
   unchanged. Downloads can be resumed where yt-dlp supports it.
 - Each output is verified to be a non-empty regular file inside the destination
   directory, with no remaining partial-download sidecars and with metadata
-  identifying the selected format. It is then inspected with FFprobe and must
-  be valid media with the selected format's expected video/audio streams and
-  compatible container before the download is considered complete. When source
-  metadata or the selected format provides them, the downloader also passes
-  expected duration, resolution, and codec expectations to validation. A codec
-  explicitly reported as `"none"` forbids that stream; unknown codec metadata
-  leaves that stream's presence unconstrained, while at least one playable
-  stream is still required. On download or validation failure or interruption,
-  artifacts created by the call are cleaned up; pre-existing files are
-  preserved.
+  identifying the selected format. It is inspected with FFprobe and must be
+  valid media with at least one playable video/audio stream before the
+  download is considered complete. Extractor `format.ext` is metadata rather
+  than proof of the actual container, so ordinary downloads do not pass it as
+  a fatal expected container to validation; explicit
+  `validate_media(expected_container=…)` calls and merge/remux/source-measured
+  container checks remain strict and fatal. Extractor-derived
+  `vcodec`/`acodec` values and normalized stream-presence metadata are
+  recorded as non-fatal diagnostics (`stream_presence_checks`), not fatal
+  `expect_video`/`expect_audio` requirements: `"none"` records an expected
+  absence, recognized codec or normalized HLS audio evidence records an
+  expected stream, missing codec metadata records no presence observation,
+  and `"unknown"` or conflicting evidence is uncertain (`UNVERIFIABLE`)
+  rather than proof that a stream exists. Actual stream presence always comes
+  from FFprobe inspection of the final output; extractor differences,
+  uncertain evidence, and container-metadata drift are reported without
+  rejecting a usable download.
+- Disk-space preflight enforces totals from known exact `filesize` values.
+  Extractor `filesize_approx` estimates are advisory rather than hard
+  rejection thresholds, so an approximate-only selection is not rejected
+  before download; filesystem out-of-space errors during transfer remain
+  `DiskSpaceError`.
+- On download or validation failure or interruption, artifacts created by the
+  call are cleaned up; pre-existing files are preserved.
 - Each download operation uses its own temporary workspace inside the output
   directory and publishes verified files with exclusive atomic creation.
   Concurrent downloads in the same directory therefore isolate intermediate
@@ -248,10 +302,20 @@ component:
   authentication, FFprobe, and output-validation failures are mapped to the
   structured domain errors described above, preserving the original exception
   as the cause.
-- `DownloadedFile` exposes `format`, `path`, and `size_bytes`, plus `is_video`
-  and `is_audio`. `DownloadResult` exposes `metadata`, `selection`,
+- `DownloadedFile` exposes `format`, `path`, `size_bytes`, `container`, and
+  `container_provenance`, plus `is_video` and `is_audio`. The container
+  provenance distinguishes a container confirmed by FFprobe, a fallback suffix
+  retained when detection was unavailable, and an unknown container. Non-empty
+  container identifiers are normalized (for example `.mp4` / `MP4` to `mp4`);
+  empty, whitespace-only, dot-only, path-like, or otherwise invalid identifiers
+  are rejected, and `CONFIRMED` provenance requires a valid container label.
+  `DownloadResult` exposes `metadata`, `selection`,
   `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
-  `audio_path`, `needs_merge`, `is_audio_only`, and `total_bytes`.
+  `audio_path`, `needs_merge`, `is_audio_only`, `total_bytes`, and the
+  diagnostic fields `duration_checks`, `stream_checks`,
+  `container_timeline_checks`, `duration_references`,
+  `stream_presence_checks`, `resolution_checks`, `codec_checks`, and
+  `container_checks`.
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
   mediaforge-cli does not render a terminal progress display in this module.
 - `progress_callback` accepts a callback receiving terminal-independent
@@ -318,12 +382,24 @@ parsers, and formatting helpers without writing output or depending on Rich.
 - `validate_media(path, *, expected_container=None, expect_video=None,
   expect_audio=None, expected_duration=None, duration_tolerance=1.0,
   expected_width=None, expected_height=None, expected_resolution=None,
-  expected_video_codec=None, expected_audio_codec=None, min_bitrate=None,
-  max_bitrate=None, expected_metadata=None, ffprobe_executable=None,
-  timeout=None)` performs the inspection and enforces optional container,
-  stream, duration, resolution, codec, and bitrate expectations. On success it
-  returns an immutable `ValidatedMedia`; validation failures raise
-  `OutputValidationError`.
+  expected_video_codec=None, expected_audio_codec=None,
+  metadata_expectations=None, min_bitrate=None,
+  max_bitrate=None, expected_metadata=None, duration_reference=None,
+  duration_drift_limit=30.0, strict_duration_drift=False,
+  stream_duration_tolerance=1.0, strict_stream_durations=False,
+  ffprobe_executable=None, timeout=None)`
+  performs the inspection and enforces optional container, stream, duration,
+  resolution, codec, and bitrate expectations. Explicit technical
+  expectations are exact; extractor-derived `metadata_expectations` are
+  compared diagnostically and never fail validation by themselves. On
+  success it returns an immutable `ValidatedMedia` carrying the applied
+  `DurationCheck` and diagnostic checks.
+- `MetadataExpectations`, `StreamPresenceCheck`, `ResolutionCheck`,
+  `CodecCheck`, `MetadataOutcome`, and `MetadataSource` represent
+  extractor-derived metadata expectations, their diagnostic comparison
+  outcomes, and their provenance. `StreamPresenceCheck` records `stream`,
+  `expected_present` (`True`, `False`, or `None` when uncertain),
+  `actual_present` from FFprobe, `source`, and `outcome`.
 - `MediaMetadata` / `MediaInspection` expose the resolved `path`, raw
   `format_name`, `format_names`, `format_long_name`, canonical `container`,
   duration, actual `size_bytes`, all `streams`, `video_streams`,
@@ -343,20 +419,133 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `matroska,webm` demuxer name). Other formats use their primary FFprobe format
   token. Expected container labels accept common extension aliases such as
   `m4a`, `mov`, `webm`, `ts`, and `opus`.
-- `expect_video` and `expect_audio` are tri-state: `True` requires at least one
-  stream of that kind, `False` forbids it, and `None` does not constrain it.
-  Every validated output still requires at least one playable video or audio
-  stream. Container and stream expectations are checked against actual FFprobe
-  results, never inferred only from filenames or successful process exit codes.
-- Duration validation compares actual media duration (container duration or,
-  when absent, the longest playable stream duration) against
-  `expected_duration` with a tolerance of one second by default; a different
-  non-negative `duration_tolerance` may be supplied.
-- Resolution validation checks exact width and/or height when
-  `expected_width`, `expected_height`, or `expected_resolution` is supplied.
-- Codec validation compares normalized codec names and accepts common FFprobe
-  and yt-dlp aliases (for example `avc1.640028` for `h264` and `mp4a.40.2` for
-  `aac`); `"none"` requires the corresponding stream to be absent.
+- `expect_video` and `expect_audio` are explicit tri-state structural
+  requirements: `True` requires at least one stream of that kind, `False`
+  forbids it, and `None` does not constrain it. Every validated output still
+  requires at least one playable video or audio stream. Container, explicit
+  stream, and no-playable-stream requirements are checked against actual
+  FFprobe results, never inferred only from filenames or successful process
+  exit codes. Extractor-derived stream presence from `vcodec`/`acodec` is a
+  separate diagnostic and never substitutes for these explicit requirements.
+- Duration validation follows a **download-first** policy. Actual media
+  duration (container duration or, when absent, the longest playable stream
+  duration) is compared against a duration reference with a tolerance of one
+  second by default, widened to at least two video frame intervals when the
+  frame rate is known; a different non-negative `duration_tolerance` may be
+  supplied. The reference carries its provenance through
+  `DurationReference(seconds, source, exactness)`, where the source is
+  `format`, `webpage`, `container`, or `caller`. An `exact` reference (a
+  container duration or a bare `expected_duration` number) is validated
+  symmetrically, so both a shortfall and a surplus beyond the tolerance fail.
+  An `approximate` reference never fails a usable download by default in
+  either direction: differences within tolerance are matches, larger
+  differences are accepted and recorded as
+  `DurationOutcome.ACCEPTED_METADATA_DRIFT` in `ValidatedMedia` and
+  `DownloadResult.duration_checks`, and an absolute difference above the
+  configurable `duration_drift_limit` (30 seconds by default) is recorded as
+  `DurationOutcome.SUSPICIOUS_METADATA_DRIFT` and reported as a prominent
+  warning. Both shorter and longer media are handled symmetrically by that
+  absolute limit. `strict_duration_drift=True` (CLI
+  `--strict-duration-drift`) opts into failing approximate differences
+  beyond the effective duration tolerance symmetrically and also rejects a
+  duration that cannot be verified; exact-reference semantics are
+  unaffected by that flag. yt-dlp does not define a standard per-format
+  duration and the extractors that populate it commonly copy webpage or API
+  metadata, so `MediaFormat.duration` is treated as an approximate `format`
+  reference; use `duration_reference` to supply a verified exact duration.
+  Valid media whose duration FFprobe cannot report is accepted by default
+  with an `UNVERIFIABLE` diagnostic; `strict_duration_drift=True` rejects
+  it with `MediaCompletenessError`, which remains distinct from an invalid
+  media format.
+- A duration comparison is never the only evidence that an output is complete.
+  Independently of any reference, `validate_media` records two diagnostics
+  for the file's own streams. The container duration versus the playable span
+  implied by stream timestamps is recorded in
+  `ValidatedMedia.container_timeline_check` (`ContainerTimelineCheck`, with
+  container duration, timeline span, signed difference, tolerance, and
+  outcome) and does not fail a usable file by default. Audio/video duration
+  agreement is separate: the primary video duration is compared with the
+  longest audio track, all reported audio track durations are recorded on
+  `StreamDurationCheck.audio_durations`, and the result is stored in
+  `ValidatedMedia.stream_check` and `DownloadResult.stream_checks`. A
+  difference beyond `stream_duration_tolerance` is accepted by default;
+  `strict_stream_durations=True` rejects it for validation-only, merged, and
+  remuxed outputs. When both video and audio streams exist but FFprobe does
+  not report per-stream durations (for example Matroska/WebM outputs), the
+  result is `StreamDurationOutcome.UNVERIFIABLE`: the default publishes the
+  media with a diagnostic, while `strict_stream_durations=True` rejects it
+  explicitly instead of silently treating it as a match.
+  `ProcessedMedia` also exposes `duration_check`, `stream_check`,
+  `container_timeline_check`, `stream_presence_checks`,
+  `resolution_check`, and `codec_checks` for inspectable processing results,
+  and the CLI renders those diagnostics for processed outputs in `download`
+  and `process` without repeating checks that are identical to already
+  reported download diagnostics. `MediaStream` exposes `start_time` and
+  `frame_rate`
+  so an initial DTS offset is reconciled rather than treated as error;
+  containers that report no per-stream durations, such as Matroska and WebM,
+  skip the container-timeline reconciliation instead of guessing a
+  convention.
+- Extractor-derived stream presence, container metadata, resolution, and codec
+  metadata is compared diagnostically. `MediaFormat.width`, `height`, `vcodec`,
+  `acodec`, and normalized stream-layout fields (and extracted source
+  metadata dimensions) are source metadata observations, not measured
+  properties of the output. Codec and normalized layout metadata is used only
+  to infer an extractor expectation of stream presence: recognized codec names
+  or corroborated HLS alternate-audio metadata indicate expected presence,
+  `"none"` indicates expected absence, missing codec metadata records no
+  presence requirement, and `"unknown"` or conflicting evidence is uncertain
+  rather than proof that a stream exists. `audio_ext="none"` is not treated as
+  audio absence because yt-dlp also uses it for muxed formats. Extractor
+  `format.ext` is likewise metadata, not proof of the downloaded container:
+  `ContainerCheck` records
+  the extractor expectation, actual FFprobe container, provenance, and
+  `MATCH`/`DIFFERENT`/`UNVERIFIABLE` outcome in
+  `DownloadResult.container_checks`; actual-container disagreement or
+  undetectable containers never fail an ordinary download by default.
+  Differences or unavailable evidence for stream presence, dimensions, codecs,
+  and containers are recorded in `ValidatedMedia.stream_presence_checks`,
+  `ValidatedMedia.resolution_check`, `ValidatedMedia.codec_checks`, and
+  `DownloadResult.container_checks` (with corresponding plural fields on
+  `ProcessedMedia` for processed stream-presence, resolution, and codec
+  diagnostics), and rendered as CLI notes. They never fail a usable
+  output by default: for example, 427×240 extractor metadata with an actual
+  426×240 output, an extractor-muxed format that actually produced video-only
+  media, or a valid Matroska artifact whose extractor metadata said `mp4`
+  publishes with diagnostics. Each check records its provenance
+  (`MetadataSource.FORMAT` for selected format metadata, `WEBPAGE` for
+  extracted source metadata, and `UNKNOWN` for other metadata objects). Actual
+  stream presence and container always come from FFprobe inspection of the
+  validated output; CLI formatting suppresses duplicate identical diagnostics
+  but still renders materially different observations.
+- Explicit container validation remains exact and fatal when
+  `validate_media(expected_container=…)` is supplied, and merge/remux and
+  source-measured remux container/layout checks remain strict. Ordinary
+  downloads choose their published suffix from reliable actual-container
+  detection whenever possible and fall back conservatively without inventing an
+  extension when detection or mapping is unavailable.
+- Explicit resolution validation is exact when `expected_width`,
+  `expected_height`, or `expected_resolution` is supplied, and explicit
+  codec validation is exact when `expected_video_codec` or
+  `expected_audio_codec` is supplied. Explicit mismatches raise
+  `OutputValidationError`; explicit expectations take precedence over
+  diagnostic metadata expectations, while an independent extractor
+  stream-presence observation remains diagnostic. Source-measured remux checks
+  remain exact and fatal on mismatch, because they compare measured FFprobe
+  properties of the source with the remuxed output.
+- Codec validation uses one normalized comparison: aliases such as
+  `avc1.640028`/`h264`, `mp4a.40.2`/`aac`, `vp09.00.31.08`/`vp9`,
+  `vp08`/`vp8`, `vc-1`/`vc1`, and `ac-3`/`ac3` are equivalent; `"none"`
+  requires the corresponding stream to be absent. Genuinely different codecs
+  still differ (and remain fatal for explicit expectations). Extractor-derived
+  codec and presence expectations that cannot be reliably compared are
+  reported as `MetadataOutcome.UNVERIFIABLE` diagnostics rather than integrity
+  failures. Dolby Vision codec tags `dvh1` and `dvhe` are intentionally not
+  mapped to `hevc`: FFprobe's `codec_name` does not expose the Dolby Vision
+  profile/tag distinction this validator compares, so silently treating them
+  as `hevc` would lose meaningful information. Extractor-derived `dvh1`/`dvhe`
+  comparisons remain unverifiable diagnostics; an explicit
+  `expected_video_codec="dvh1"` or `"dvhe"` remains an exact comparison.
 - Optional `min_bitrate` and `max_bitrate` bounds are in bits per second.
   Validation uses the reported container bitrate, falling back to a bitrate
   derived from actual file size and duration or to reported stream bitrates.
@@ -364,18 +553,25 @@ parsers, and formatting helpers without writing output or depending on Rich.
   metadata, or a structurally compatible object (the `ExpectedMediaMetadata`
   type alias) as a source of expected duration, dimensions, and codec values
   when those attributes are available and explicit arguments are omitted.
-  Explicit arguments take precedence.
+  Explicit arguments take precedence. Validation metadata is measured
+  technical metadata and keeps exact duration, dimension, and codec
+  expectations. Extracted source metadata and other compatible objects have
+  approximate provenance: duration follows the provenance rules above, while
+  dimensions and codecs become diagnostic expectations with `WEBPAGE` or
+  `UNKNOWN` provenance. Supply `duration_reference` to state duration
+  provenance explicitly.
 - Missing/empty/symlink/non-regular files, malformed or inconsistent FFprobe
-  JSON, container mismatches, missing/unexpected streams, duration/resolution/
-  codec/bitrate mismatches, and media without playable streams raise
-  `OutputValidationError` (or its more specific `MediaNotFoundError` /
-  `InvalidMediaFormatError` subclasses). Corrupt-media FFprobe failures raise
-  `InvalidMediaFormatError`, which also subclasses `FFmpegExecutionError` and
-  preserves `command`, `returncode`, and `stderr` context; other process
-  failures raise `FFmpegExecutionError`. Permission failures raise
-  `PermissionDeniedError`, missing executables raise `FFmpegNotFoundError`,
-  FFprobe timeouts raise `FFmpegExecutionError`, and disk-space diagnostics
-  raise `DiskSpaceError`. Validation never modifies or deletes media files.
+  JSON, container mismatches, missing/unexpected streams, explicit
+  resolution/codec/bitrate mismatches, source-measured remux mismatches, and
+  media without playable streams raise `OutputValidationError` (or its more
+  specific `MediaNotFoundError` / `InvalidMediaFormatError` subclasses).
+  Corrupt-media FFprobe failures raise `InvalidMediaFormatError`, which also
+  subclasses `FFmpegExecutionError` and preserves `command`, `returncode`,
+  and `stderr` context; other process failures raise `FFmpegExecutionError`.
+  Permission failures raise `PermissionDeniedError`, missing executables raise
+  `FFmpegNotFoundError`, FFprobe timeouts raise `FFmpegExecutionError`, and
+  disk-space diagnostics raise `DiskSpaceError`. Validation never modifies or
+  deletes media files.
 - FFprobe stdout and stderr are drained concurrently and retained in bounded
   memory. Diagnostics keep a head/tail slice with an explicit truncation
   marker when they exceed 64 KiB, and stdout JSON larger than 8 MiB raises
@@ -416,9 +612,18 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `DownloadResult`. Separate video/audio downloads are merged, single files are
   remuxed only when an explicit different `container` is requested, and
   otherwise a single file is validated with FFprobe and returned unchanged
-  without requiring FFmpeg. Original downloaded files are preserved by default;
-  setting `remove_sources=True` removes them only after a new processed output
-  has been validated and published, including on merge or remux success.
+  without requiring FFmpeg. No-op validation uses a confirmed actual container
+  when available; a fallback filename suffix from an unverifiable container is
+  never passed as a fatal expected container, while explicit validation and
+  genuine structural checks remain strict. An explicit `container` request is
+  checked against the confirmed actual container: fallback or unknown
+  provenance is inspected first, a confirmed matching container remains a
+  no-op, and a differing or unverifiable actual container is remuxed to the
+  requested container rather than reported as an unchanged no-op. Original
+  downloaded files are
+  preserved by default; setting `remove_sources=True` removes them only after
+  a new processed output has been validated and published, including on merge
+  or remux success.
 - `ProcessedMedia` is an immutable result with `path`, `container`, `size_bytes`,
   `operation` (`"merge"`, `"remux"`, or `"none"`), and `source_paths`.
 - Processing is lossless and container labels reflect the actual target
@@ -434,12 +639,14 @@ parsers, and formatting helpers without writing output or depending on Rich.
   per-user ACLs. Success requires exit code zero and a non-empty, regular,
   non-symlink output inside that workspace. Before publication, FFprobe must
   confirm the actual target container and expected stream layout:
-  merged outputs require both video and audio, and remuxed outputs must
-  preserve the source's playable video and audio stream counts. Merged outputs
-  are additionally checked against the selected video resolution and stream
-  codecs, and remuxed outputs are checked against the source's duration,
+  merged outputs explicitly require both video and audio, and remuxed outputs
+  must preserve the source's measured video and audio stream counts. Merged
+  outputs are additionally compared diagnostically against the selected
+  extractor's stream-presence, video resolution, and codec metadata; remuxed
+  outputs are checked exactly against the source's measured duration,
   resolution, and codecs when reported. Publication uses an exclusive
-  placeholder and atomic `os.replace`; when the private workspace and the
+  placeholder and atomic
+  `os.replace`; when the private workspace and the
   destination are on different filesystems, a fully written exclusive staging
   file in the destination directory is identity-checked and atomically
   replace-published. On POSIX, the placeholder is created with mode `0666`
@@ -583,9 +790,10 @@ available through the library and the CLI.
   for use by the extraction, download, FFmpeg, and validation layers. The CLI
   prints expected errors to standard error and returns meaningful exit codes.
 - **Download engine (library and CLI implemented):** downloads exact selected
-  formats through yt-dlp with safe collision-free output paths, known-size
+  formats through yt-dlp with safe collision-free output paths, known exact-size
   disk-space checks, completed-file verification, FFprobe container/stream
-  validation, failure cleanup, and structured error mapping. Separate
+  validation, failure cleanup, and structured error mapping. Approximate
+  extractor size estimates are advisory. Separate
   video/audio selections produce two verified files; `mediaforge-cli download`
   merges them by default through the existing FFmpeg processing workflow
   unless `--no-process` is specified. An optional structured
@@ -602,10 +810,12 @@ available through the library and the CLI.
 - **Output validation (library and CLI implemented; integrated into download
   and processing workflows):** FFprobe inspection and verification of file
   existence, nonzero size, readable container, expected container, actual
-  video/audio streams, duration tolerance, exact resolution, codecs, and
-  optional bitrate range before success is reported. Download and processing
-  workflows pass the technical expectations available from source metadata and
-  selected formats, and validation also covers single-file no-op processing
+  video/audio streams, duration tolerance, explicit/measured resolution and
+  codecs, and optional bitrate range before success is reported. Extractor
+  stream-presence, container, resolution, and codec differences are recorded
+  diagnostically and do not fail default publication. Download and processing
+  workflows pass extractor expectations as diagnostics and source-measured
+  checks remain exact; validation also covers single-file no-op processing
   results.
 - **Rich terminal progress UX (library and CLI implemented):** an
   interactive, transient live display on standard error shows extraction
@@ -683,11 +893,12 @@ ffprobe -version
 mediaforge-cli is distributed through
 [GitHub Releases](https://github.com/taji-mohammadmahdi/mediaforge-cli/releases)
 and [PyPI](https://pypi.org/project/mediaforge-cli/). This repository contains
-the v1.0.7 release, following the v1.0.6 progress-and-quality release, the
-v1.0.5 redirected-source release, the v1.0.4 HLS timeout release, the v1.0.3 HLS
-correction release, and the v1.0.2 namespace-migration release; historical
-versions v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, and v1.0.6 remain
-available and unchanged.
+the v1.0.8 release, following the v1.0.7 fragmented-download integrity release,
+the v1.0.6 progress-and-quality release, the v1.0.5 redirected-source release,
+the v1.0.4 HLS timeout release, the v1.0.3 HLS correction release, and the
+v1.0.2 namespace-migration release; historical versions v1.0.0, v1.0.1,
+v1.0.2, v1.0.3, v1.0.4, v1.0.5, v1.0.6, and v1.0.7 remain available and
+unchanged.
 
 The canonical identity is consistent everywhere:
 
@@ -713,13 +924,14 @@ python -m pip install --upgrade pip
 python -m pip install mediaforge-cli
 ```
 
-To install the v1.0.7 release explicitly:
+To install the v1.0.8 release explicitly:
 
 ```bash
-python -m pip install "mediaforge-cli==1.0.7"
+python -m pip install "mediaforge-cli==1.0.8"
 ```
 
-The v1.0.6 progress-and-quality release remains available as
+The v1.0.7 fragmented-download integrity release remains available as
+`mediaforge-cli==1.0.7`; the v1.0.6 progress-and-quality release remains available as
 `mediaforge-cli==1.0.6`; the v1.0.5 redirected-source release remains available as
 `mediaforge-cli==1.0.5`; the v1.0.4 HLS timeout release remains available as
 `mediaforge-cli==1.0.4`; the v1.0.3 HLS correction release remains available as
@@ -739,9 +951,9 @@ then install the wheel or source distribution into a clean virtual environment:
 python3.11 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install ./dist/mediaforge_cli-1.0.7-py3-none-any.whl
+python -m pip install ./dist/mediaforge_cli-1.0.8-py3-none-any.whl
 # or install the source distribution:
-# python -m pip install ./dist/mediaforge_cli-1.0.7.tar.gz
+# python -m pip install ./dist/mediaforge_cli-1.0.8.tar.gz
 ```
 
 Install from a local checkout without building an artifact first:
@@ -874,10 +1086,10 @@ python -m twine check dist/*
 
 `python -m build` produces:
 
-- `dist/mediaforge_cli-1.0.7-py3-none-any.whl` — the pure-Python wheel
+- `dist/mediaforge_cli-1.0.8-py3-none-any.whl` — the pure-Python wheel
   containing the `mediaforge_cli` import package and `mediaforge-cli` console
   entry point, excluding tests, caches, virtual environments, and local media.
-- `dist/mediaforge_cli-1.0.7.tar.gz` — the source distribution containing the
+- `dist/mediaforge_cli-1.0.8.tar.gz` — the source distribution containing the
   package sources, tests, README, changelog, requirements, and manifest.
 
 The distribution metadata name is `mediaforge-cli`; archive filenames use the
@@ -1035,10 +1247,11 @@ Options:
   with `--no-process`.
 - `--no-process` — skip optional post-download merging/processing and leave
   the verified downloaded files as they are. Required native HLS MPEG-TS
-  container correction still runs during download so the verified file's
-  actual container matches its extension. For separate video/audio streams a
-  note explains that they were not merged. `--container` and
-  `--remove-sources` are ignored with this flag.
+  container correction still runs during download; if that required
+  correction cannot complete, the download fails rather than publishing an
+  unvalidated artifact. For separate video/audio streams a note explains that
+  they were not merged. `--container` and `--remove-sources` are ignored
+  with this flag.
 - `--remove-sources` — remove original downloaded files only after a new
   processed output has been validated and published. Validation-only no-op
   results and `--no-process` keep the original downloads.
@@ -1051,6 +1264,26 @@ Options:
 - `--process-timeout SECONDS` — positive finite timeout in seconds for FFmpeg
   and FFprobe processing operations, including native HLS container correction
   and its inspection/validation subprocesses.
+- `--duration-drift-limit SECONDS` — non-negative absolute difference in
+  seconds from an approximate metadata duration before the drift is flagged
+  as suspicious (default: 30). It affects warning severity only and does
+  not affect default download success; both shorter and longer media are
+  classified by absolute magnitude.
+- `--strict-duration-drift` — fail when an approximate metadata duration
+  differs beyond the effective duration tolerance in either direction, or
+  when the media duration cannot be verified (default: accept and report).
+  Exact references keep their documented symmetric semantics.
+- `--stream-duration-tolerance SECONDS` — non-negative tolerance in seconds
+  for the video/audio duration diagnostic (default: 1). A difference beyond it
+  is reported as a note rather than failing the download.
+- `--strict-stream-durations` — fail when video and audio durations differ
+  beyond `--stream-duration-tolerance`, or cannot be verified because
+  per-stream durations are unavailable (for example Matroska/WebM), instead
+  of recording the difference as a diagnostic. By default, merged
+  outputs still publish with a diagnostic; the strict flag applies to
+  validation-only, merged, and remuxed outputs. The `process merge` and
+  `process remux` commands accept `--stream-duration-tolerance` and
+  `--strict-stream-durations` as well.
 
 Examples:
 
@@ -1263,8 +1496,15 @@ only after a new processed file has been validated and published successfully.
 
 For a single downloaded file, `process_download(download)` validates it with
 FFprobe and returns a `"none"` result containing the existing file without
-invoking FFmpeg. An explicit different container requests a remux, for example
-`process_download(download, container="mkv", output_dir="./processed")`.
+invoking FFmpeg. A container confirmed by FFprobe is used for appropriate
+validation; a fallback suffix retained when container detection was
+unavailable does not become a fatal expected-container requirement. An
+explicit container request is checked against the confirmed actual container
+and fallback/unknown provenance is inspected first; matching suffixes are not
+treated as confirmation, and a differing or unverifiable actual container is
+remuxed to the requested container. For example,
+`process_download(download, container="mkv", output_dir="./processed")`
+remuxes when the confirmed actual container does not satisfy the request.
 Validated files can also be inspected directly:
 
 ```python
@@ -1408,8 +1648,11 @@ transcoding:
   exposes the same choice through `--container mp4|mkv` on `download` and
   `process` commands.
 - mediaforge-cli never renames a file to `.mp4` when its actual container is not
-  MP4. Output extensions are derived from the target container passed to
-  FFmpeg, and FFmpeg failure prevents publication.
+  MP4. Processed output extensions are derived from the target container passed
+  to FFmpeg, and FFmpeg failure prevents publication. Ordinary downloads
+  derive their published suffix from the container FFprobe detects in the
+  downloaded artifact whenever possible and keep the extractor/artifact fallback
+  without inventing an extension when detection is unavailable.
 - Existing files are never overwritten. Processed output names are sanitized
   and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
 - Temporary output lives inside an operation-private workspace under a trusted
@@ -1450,11 +1693,14 @@ segments need normalization into the selected `mp4`/`m4a` container also use
 MediaForge's lossless local FFmpeg remux with explicit local protocol
 whitelisting and the configured `ffmpeg`/`ffprobe` executables; the download
 API's `process_timeout` and CLI `--process-timeout` apply to its FFprobe
-inspection and FFmpeg correction subprocesses; if that
-correction cannot run, validation still fails closed on a container mismatch.
-Single-file no-op processing does not invoke FFmpeg, but it still validates
-the existing file with FFprobe. `--no-process` skips optional MediaForge
-merging/processing but does not disable required HLS container correction.
+inspection and FFmpeg correction subprocesses; if that required correction
+cannot run, the operation fails closed rather than publishing an unvalidated
+artifact. Ordinary extractor/actual container differences that leave a valid
+artifact are published under the detected container suffix and reported in
+`container_checks`. Single-file no-op processing does not invoke FFmpeg, but
+it still validates the existing file with FFprobe. `--no-process` skips
+optional MediaForge merging/processing but does not disable required HLS
+container correction.
 When a
 processing progress callback is supplied, FFprobe is also used for a
 best-effort duration probe before FFmpeg starts; if that probe fails or reports
@@ -1563,7 +1809,9 @@ no duration, processing continues and progress is shown without a percentage.
   remain unredacted for compatibility; avoid logging them directly if they
   may contain secrets.
 - **Permission or disk space errors** — ensure the output directory is writable
-  and has enough free space for the estimated media size.
+  and has enough free space for the selected formats' known exact sizes.
+  Approximate extractor size estimates are advisory rather than preflight
+  rejection thresholds.
 
 ## Project structure
 
@@ -1723,10 +1971,17 @@ Known verification limits:
 
 The existing PyPI project is
 [mediaforge-cli](https://pypi.org/project/mediaforge-cli/) and remains the
-same project for versions 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.0.5, 1.0.6, and 1.0.7.
-Version 1.0.7 fails a fragmented download whose segment cannot be retrieved,
-instead of publishing a truncated output; version 1.0.6 derives download
-progress from an authoritative denominator and widens
+same project for versions 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.0.5, 1.0.6, 1.0.7, and
+1.0.8. Version 1.0.8 hardens validation around the download-first policy:
+approximate duration drift in either direction, unknown duration, stream and
+timeline differences, and extractor metadata discrepancies are diagnostic by
+default; strict duration and stream-duration flags remain opt-in; actual
+FFprobe container detection and provenance drive publication suffixes; WebM
+compatibility checks every playable stream; explicit container requests are not
+bypassed by fallback suffixes; and CLI progress stages reflect the actual
+operation. Version 1.0.7 fails a fragmented download whose segment cannot be
+retrieved, instead of publishing a truncated output; version 1.0.6 derives
+download progress from an authoritative denominator and widens
 `--quality` to every resolution `info` reports; version 1.0.5 reports a
 redirected media source as unavailable media with the extractor's wording
 preserved, instead of surfacing it as an authentication failure;
@@ -1794,23 +2049,30 @@ tags. Verify or change that environment in the repository's
 1. Confirm the `main` commit is green in the routine CI workflow.
 2. Confirm the PyPI Trusted Publisher uses repository `mediaforge-cli`,
    workflow `publish.yml`, and environment `pypi`.
-3. Create an annotated `v1.0.7` tag on the verified commit and push only that
+3. Create an annotated `v1.0.8` tag on the verified commit and push only that
    tag (do not modify `v1.0.0`, `v1.0.1`, `v1.0.2`, `v1.0.3`, `v1.0.4`, `v1.0.5`,
-   or `v1.0.6`).
+   `v1.0.6`, or `v1.0.7`).
 4. The `publish.yml` workflow builds and verifies the distributions; approve
    the `pypi` environment deployment when prompted.
 5. Verify the PyPI project page and run
-   `python -m pip install mediaforge-cli==1.0.7` in a clean virtual
+   `python -m pip install mediaforge-cli==1.0.8` in a clean virtual
    environment, then verify `mediaforge-cli --version`, `mediaforge-cli --help`,
    and `import mediaforge_cli`.
-6. Confirm the existing `v1.0.0`, `v1.0.1`, `v1.0.2`, and `v1.0.3` tags and GitHub
-   Releases are unchanged.
+6. Confirm the existing `v1.0.0`, `v1.0.1`, `v1.0.2`, `v1.0.3`, `v1.0.4`,
+   `v1.0.5`, `v1.0.6`, and `v1.0.7` tags and GitHub Releases are unchanged.
 
 ## Release preparation
 
-mediaforge-cli v1.0.7 fails a fragmented (HLS/DASH) download whose segment
-cannot be retrieved, instead of letting yt-dlp skip the segment and publish a
-truncated output as a completed one; complete downloads are unaffected.
+mediaforge-cli v1.0.8 follows the download-first hardening roadmap: metadata
+duration and extractor discrepancies are diagnostic by default while genuine
+integrity failures remain fatal; strict duration and stream-duration checks are
+opt-in; actual FFprobe container detection and provenance govern publication
+suffixes; WebM compatibility covers every relevant playable stream; explicit
+container requests are not bypassed by fallback suffixes; and CLI progress
+stages match the operation actually performed. mediaforge-cli v1.0.7 fails a
+fragmented (HLS/DASH) download whose segment cannot be retrieved, instead of
+letting yt-dlp skip the segment and publish a truncated output as a completed
+one; complete downloads are unaffected.
 mediaforge-cli v1.0.6 reports download progress from an authoritative
 denominator (exact totals or exact fragment counters) so a revised byte estimate
 cannot move completion backwards, and accepts any resolution `info` displays as
@@ -1862,7 +2124,7 @@ Release checklist:
    environment deployment, and verify the PyPI project page. Do not reuse the
    historical `v1.0.0` or `v1.0.1` tags for a new publication.
 
-The v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, v1.0.6, and v1.0.7 releases use the stable
+The v1.0.0, v1.0.1, v1.0.2, v1.0.3, v1.0.4, v1.0.5, v1.0.6, v1.0.7, and v1.0.8 releases use the stable
 `Development Status :: 5 - Production/Stable` classifier. Routine CI does not
 publish packages, create tags, or create GitHub Releases.
 

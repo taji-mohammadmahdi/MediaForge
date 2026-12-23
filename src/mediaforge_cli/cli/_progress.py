@@ -221,6 +221,7 @@ class TerminalProgress:
                     visible=True,
                 )
             self._stage_visible = True
+            progress.refresh()
 
         self._run_ui(action)
 

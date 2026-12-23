@@ -11,9 +11,11 @@ from mediaforge_cli._redact import redact_sensitive_text
 from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
     format_size,
+    non_negative_tolerance,
     operation_label,
     positive_timeout,
     processing_container,
+    render_processed_diagnostics,
 )
 from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
@@ -22,6 +24,7 @@ from mediaforge_cli.ffmpeg import (
     merge_video_audio,
     remux_media,
 )
+from mediaforge_cli.validation import STREAM_DURATION_TOLERANCE
 
 __all__ = ["add_parser", "render_processed_media", "run_merge", "run_remux"]
 
@@ -58,6 +61,25 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="SECONDS",
         help="Timeout in seconds for FFmpeg and FFprobe operations.",
+    )
+    parser.add_argument(
+        "--stream-duration-tolerance",
+        type=non_negative_tolerance,
+        default=STREAM_DURATION_TOLERANCE,
+        metavar="SECONDS",
+        help=(
+            "Tolerance in seconds for the video/audio duration diagnostic (default: %(default)s)."
+        ),
+    )
+    parser.add_argument(
+        "--strict-stream-durations",
+        action="store_true",
+        help=(
+            "Fail when video and audio durations differ beyond the stream-duration "
+            "tolerance, or cannot be verified because per-stream durations are "
+            "unavailable (for example Matroska/WebM) (default: record the "
+            "difference as a diagnostic)."
+        ),
     )
 
 
@@ -131,6 +153,7 @@ def render_processed_media(console: Console, processed: ProcessedMedia) -> None:
     if processed.source_paths:
         sources = ", ".join(redact_sensitive_text(str(path)) for path in processed.source_paths)
         console.print(f"Sources: {escape(sources)}")
+    render_processed_diagnostics(console, processed)
 
 
 def run_merge(
@@ -148,6 +171,8 @@ def run_merge(
         "ffmpeg_executable": args.ffmpeg,
         "timeout": args.timeout,
         "ffprobe_executable": args.ffprobe,
+        "stream_duration_tolerance": args.stream_duration_tolerance,
+        "strict_stream_durations": args.strict_stream_durations,
     }
     with reporter:
         reporter.stage("Processing media")
@@ -173,6 +198,8 @@ def run_remux(
         "ffmpeg_executable": args.ffmpeg,
         "timeout": args.timeout,
         "ffprobe_executable": args.ffprobe,
+        "stream_duration_tolerance": args.stream_duration_tolerance,
+        "strict_stream_durations": args.strict_stream_durations,
     }
     with reporter:
         reporter.stage("Processing media")

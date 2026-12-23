@@ -44,12 +44,14 @@ PACKAGING_TESTS_ENABLED = os.environ.get("MEDIAFORGE_CLI_PACKAGING_TESTS") == "1
 EXPECTED_PACKAGE_MODULES = (
     "src/mediaforge_cli/__init__.py",
     "src/mediaforge_cli/__main__.py",
+    "src/mediaforge_cli/_codecs.py",
     "src/mediaforge_cli/_diagnostics.py",
     "src/mediaforge_cli/_fsutil.py",
     "src/mediaforge_cli/_network.py",
     "src/mediaforge_cli/_redact.py",
     "src/mediaforge_cli/_subprocess.py",
     "src/mediaforge_cli/downloader.py",
+    "src/mediaforge_cli/duration.py",
     "src/mediaforge_cli/errors.py",
     "src/mediaforge_cli/extraction.py",
     "src/mediaforge_cli/ffmpeg.py",
@@ -70,6 +72,7 @@ METADATA_CHECK_SCRIPT = """
 import importlib.metadata as md
 import importlib.util
 import mediaforge_cli
+import mediaforge_cli._codecs
 import mediaforge_cli._diagnostics
 import mediaforge_cli._fsutil
 import mediaforge_cli._network
@@ -83,6 +86,7 @@ import mediaforge_cli.cli.download
 import mediaforge_cli.cli.info
 import mediaforge_cli.cli.process
 import mediaforge_cli.downloader
+import mediaforge_cli.duration
 import mediaforge_cli.errors
 import mediaforge_cli.extraction
 import mediaforge_cli.ffmpeg
@@ -96,7 +100,7 @@ assert meta["Name"] == "mediaforge-cli", meta["Name"]
 assert mediaforge_cli.__version__ == meta["Version"], (
     mediaforge_cli.__version__, meta["Version"]
 )
-assert mediaforge_cli.__version__ == "1.0.7", mediaforge_cli.__version__
+assert mediaforge_cli.__version__ == "1.0.8", mediaforge_cli.__version__
 assert importlib.util.find_spec("mediaforge_cli") is not None
 assert importlib.util.find_spec("mediaforge") is None
 requirements = md.requires("mediaforge-cli") or []
@@ -217,7 +221,7 @@ class TestPackagingConfiguration:
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        assert mediaforge_cli.__version__ == "1.0.7"
+        assert mediaforge_cli.__version__ == "1.0.8"
         assert importlib.metadata.version("mediaforge-cli") == mediaforge_cli.__version__
         metadata = importlib.metadata.metadata("mediaforge-cli")
         assert metadata["Name"] == "mediaforge-cli"
@@ -365,7 +369,7 @@ class TestPackagingConfiguration:
             "pull_request:",
             "workflow_dispatch:",
             "ubuntu-latest",
-            "macos-latest",
+            "macos-15",
             "windows-latest",
             '"3.11"',
             '"3.12"',
@@ -475,7 +479,7 @@ class TestPackagingConfiguration:
             "import mediaforge_cli",
             "python -m pip install mediaforge-cli",
             "python -m pip uninstall mediaforge-cli",
-            "mediaforge-cli==1.0.7",
+            "mediaforge-cli==1.0.8",
             "| Repository name | `mediaforge-cli` |",
             "https://github.com/taji-mohammadmahdi/mediaforge-cli",
             "https://pypi.org/project/mediaforge-cli/",

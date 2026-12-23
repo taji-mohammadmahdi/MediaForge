@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -203,7 +204,11 @@ def merge_call(
     monkeypatch.setattr(
         ffmpeg_module,
         "validate_media",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: SimpleNamespace(
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+        ),
     )
     monkeypatch.setattr(
         ffmpeg_module,
@@ -296,6 +301,36 @@ def assert_mediaforge_reader_threads_finished() -> None:
     assert alive == []
 
 
+def capture_timeout_process_ready(
+    monkeypatch: pytest.MonkeyPatch,
+    pid_file: Path,
+) -> list[int]:
+    """Capture spawned PIDs and wait for the fake child's ready marker.
+
+    The fake child writes its bounded-stderr burst and then its pid file
+    before sleeping. Waiting for that marker inside the Popen wrapper
+    ensures the production timeout measures a started child that has already
+    produced stderr, instead of racing interpreter startup under load. The
+    returned process ids are the real spawned Popen ids used for cleanup
+    assertions; no timing threshold or production timeout is changed.
+    """
+    original_popen = subprocess.Popen
+    launched_pids: list[int] = []
+
+    def ready_popen(*args: Any, **kwargs: Any) -> Any:
+        process = original_popen(*args, **kwargs)
+        launched_pids.append(process.pid)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and process.poll() is None:
+            if pid_file.is_file():
+                break
+            time.sleep(0.01)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", ready_popen)
+    return launched_pids
+
+
 class TestFFmpegBoundedStderr:
     def test_small_stderr_failure_preserves_diagnostic(
         self,
@@ -363,6 +398,7 @@ class TestFFmpegBoundedStderr:
             timeout=1.5,
             pid_file=pid_file,
         )
+        launched_pids = capture_timeout_process_ready(monkeypatch, pid_file)
         started_at = time.monotonic()
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
@@ -370,6 +406,7 @@ class TestFFmpegBoundedStderr:
 
         elapsed = time.monotonic() - started_at
         error = excinfo.value
+        assert elapsed >= 1.45
         assert elapsed < 5.0
         assert error.returncode is None
         assert isinstance(error.__cause__, subprocess.TimeoutExpired)
@@ -377,10 +414,11 @@ class TestFFmpegBoundedStderr:
         assert len(error.stderr) < 200000
         assert "timed out" in str(error)
         assert list(setup.output_dir.iterdir()) == []
+        assert launched_pids
         if os.name == "posix":
-            pid = int(pid_file.read_text(encoding="ascii"))
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+            for pid in launched_pids:
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
 
     def test_unicode_stderr_preserves_characters(
         self,
@@ -539,6 +577,7 @@ class TestFFprobeBoundedStderr:
             timeout=1.5,
             pid_file=pid_file,
         )
+        launched_pids = capture_timeout_process_ready(monkeypatch, pid_file)
         started_at = time.monotonic()
 
         with pytest.raises(FFmpegExecutionError) as excinfo:
@@ -546,16 +585,18 @@ class TestFFprobeBoundedStderr:
 
         elapsed = time.monotonic() - started_at
         error = excinfo.value
+        assert elapsed >= 1.45
         assert elapsed < 5.0
         assert error.returncode is None
         assert isinstance(error.__cause__, subprocess.TimeoutExpired)
         assert error.stderr is not None
         assert len(error.stderr) < 200000
         assert "timed out" in str(error)
+        assert launched_pids
         if os.name == "posix":
-            pid = int(pid_file.read_text(encoding="ascii"))
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+            for pid in launched_pids:
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
         assert_mediaforge_reader_threads_finished()
 
     def test_unicode_stderr_failure(

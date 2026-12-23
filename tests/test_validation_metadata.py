@@ -21,9 +21,15 @@ from mediaforge_cli.errors import (
 from mediaforge_cli.extraction import MediaMetadata as ExtractionMediaMetadata
 from mediaforge_cli.validation import (
     DEFAULT_DURATION_TOLERANCE,
+    CodecCheck,
     MediaInspection,
     MediaMetadata,
     MediaStream,
+    MetadataExpectations,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
+    StreamPresenceCheck,
     ValidatedMedia,
     inspect_media,
     validate_media,
@@ -475,7 +481,7 @@ class TestDurationValidation:
             probe_payload(
                 duration=None,
                 streams=[
-                    video_stream(0, duration="10.0"),
+                    video_stream(0, duration="12.0"),
                     audio_stream(1, duration="12.0"),
                 ],
             )
@@ -483,7 +489,7 @@ class TestDurationValidation:
 
         validate_media(path, expected_duration=12.0)
 
-    def test_missing_actual_duration_fails_when_expected(
+    def test_missing_actual_duration_is_unverifiable_by_default(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
     ) -> None:
         path = make_file(tmp_path / "movie.mp4")
@@ -497,8 +503,13 @@ class TestDurationValidation:
             )
         )
 
+        result = validate_media(path, expected_duration=10.0)
+
+        assert result.duration_check is not None
+        assert result.duration_check.outcome.value == "unverifiable"
+        assert result.duration_check.accepted is True
         with pytest.raises(OutputValidationError, match="duration could not be determined"):
-            validate_media(path, expected_duration=10.0)
+            validate_media(path, expected_duration=10.0, strict_duration_drift=True)
 
     @pytest.mark.parametrize("value", [True, "12.5", object()])
     def test_rejects_non_numeric_expected_duration(
@@ -1134,12 +1145,51 @@ class TestExpectedMetadataValidation:
 
         assert result.metadata.duration == 12.5
 
-        wrong_duration = ExtractionMediaMetadata(
+        # Extracted source metadata is webpage-derived and therefore an
+        # approximate reference: a shorter page claim than the media is
+        # accepted and recorded as metadata drift rather than rejected.
+        shorter_claim = ExtractionMediaMetadata(
             source_url="https://example.com/watch?v=abc123",
             duration=8.0,
         )
+        drifted = validate_media(path, expected_metadata=shorter_claim)
+        assert drifted.duration_check is not None
+        assert drifted.duration_check.source.value == "webpage"
+        assert drifted.duration_check.exactness.value == "approximate"
+        assert drifted.duration_check.outcome.value == "accepted_metadata_drift"
+
+        # A page claim longer than the media is accepted drift by default;
+        # strict duration mode may reject it.
+        longer_claim = ExtractionMediaMetadata(
+            source_url="https://example.com/watch?v=abc123",
+            duration=16.0,
+        )
+        shorter = validate_media(path, expected_metadata=longer_claim)
+        assert shorter.duration_check is not None
+        assert shorter.duration_check.outcome.value == "accepted_metadata_drift"
+        assert shorter.duration_check.difference == pytest.approx(-3.5)
+        with pytest.raises(OutputValidationError, match="shorter than the reference"):
+            validate_media(
+                path,
+                expected_metadata=longer_claim,
+                strict_duration_drift=True,
+            )
+
+        # Validation metadata is measured technical metadata and remains exact.
         with pytest.raises(OutputValidationError, match="duration mismatch"):
-            validate_media(path, expected_metadata=wrong_duration)
+            validate_media(
+                path,
+                expected_metadata=MediaMetadata(duration=11.0),
+            )
+
+        # A compatible object with unknown provenance is treated as approximate.
+        class CustomMetadata:
+            duration = 8.0
+
+        custom = validate_media(path, expected_metadata=CustomMetadata())
+        assert custom.duration_check is not None
+        assert custom.duration_check.exactness.value == "approximate"
+        assert custom.duration_check.outcome.value == "accepted_metadata_drift"
 
     def test_explicit_arguments_override_expected_metadata(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
@@ -1242,3 +1292,851 @@ class TestTechnicalValidationCombined:
             validate_media(path, min_bitrate=2000, max_bitrate=1000)
 
         assert mock_ffprobe.commands == []
+
+
+class TestMetadataExpectationModels:
+    def test_metadata_expectations_defaults_and_validation(self) -> None:
+        empty = MetadataExpectations()
+        assert empty.source is MetadataSource.FORMAT
+        assert empty.has_resolution is False
+        assert empty.has_codecs is False
+
+        populated = MetadataExpectations(
+            width=426,
+            height=240,
+            video_codec=" vp9 ",
+            audio_codec=" aac ",
+            source="format",  # type: ignore[arg-type]
+        )
+        assert populated.video_codec == "vp9"
+        assert populated.audio_codec == "aac"
+        assert populated.source is MetadataSource.FORMAT
+        assert populated.has_resolution is True
+        assert populated.has_codecs is True
+        assert populated.video_presence_observed is True
+        assert populated.audio_presence_observed is True
+        assert populated.video_present is True
+        assert populated.audio_present is True
+
+        absent = MetadataExpectations(video_codec=" none ", audio_codec="mp4a")
+        assert absent.video_codec == "none"
+        assert absent.video_presence_observed is True
+        assert absent.video_present is False
+        assert absent.audio_presence_observed is True
+        assert absent.audio_present is True
+
+        unknown = MetadataExpectations(video_codec="unknown", audio_codec="custom")
+        assert unknown.video_presence_observed is True
+        assert unknown.video_present is None
+        assert unknown.audio_presence_observed is True
+        assert unknown.audio_present is None
+
+        missing = MetadataExpectations(width=426, height=240)
+        assert missing.video_presence_observed is False
+        assert missing.audio_presence_observed is False
+        assert missing.video_present is None
+        assert missing.audio_present is None
+
+        with pytest.raises(TypeError, match="width"):
+            MetadataExpectations(width=True)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="height"):
+            MetadataExpectations(height=0)
+        with pytest.raises(TypeError, match="video_codec"):
+            MetadataExpectations(video_codec=123)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="audio_codec"):
+            MetadataExpectations(audio_codec="   ")
+        with pytest.raises(TypeError, match="video_present"):
+            MetadataExpectations(video_present="yes")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="audio_presence_observed"):
+            MetadataExpectations(audio_presence_observed=1)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="MetadataSource"):
+            MetadataExpectations(source="invalid")  # type: ignore[arg-type]
+
+    def test_resolution_check_validation(self) -> None:
+        check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        assert check.differs is True
+        assert check.unverifiable is False
+
+        with pytest.raises(ValueError, match="expected width or height"):
+            ResolutionCheck(
+                expected_width=None,
+                expected_height=None,
+                actual_width=426,
+                actual_height=240,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.DIFFERENT,
+            )
+        with pytest.raises(TypeError, match="actual_width"):
+            ResolutionCheck(
+                expected_width=427,
+                expected_height=240,
+                actual_width=True,  # type: ignore[arg-type]
+                actual_height=240,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.DIFFERENT,
+            )
+        with pytest.raises(ValueError, match="MetadataOutcome"):
+            ResolutionCheck(
+                expected_width=427,
+                expected_height=240,
+                actual_width=426,
+                actual_height=240,
+                source=MetadataSource.FORMAT,
+                outcome="bad",  # type: ignore[arg-type]
+            )
+
+    def test_codec_check_validation(self) -> None:
+        check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        assert check.differs is False
+        assert check.unverifiable is False
+
+        with pytest.raises(ValueError, match="stream"):
+            CodecCheck(
+                stream="subtitle",
+                expected="h264",
+                actual="h264",
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(ValueError, match="expected"):
+            CodecCheck(
+                stream="video",
+                expected="   ",
+                actual="h264",
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(ValueError, match="actual"):
+            CodecCheck(
+                stream="video",
+                expected="h264",
+                actual="   ",
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(TypeError, match="actual"):
+            CodecCheck(
+                stream="video",
+                expected="h264",
+                actual=123,  # type: ignore[arg-type]
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+
+    def test_stream_presence_check_validation(self) -> None:
+        check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        assert check.differs is True
+        assert check.unverifiable is False
+
+        with pytest.raises(ValueError, match="stream"):
+            StreamPresenceCheck(
+                stream="subtitle",
+                expected_present=True,
+                actual_present=False,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.DIFFERENT,
+            )
+        with pytest.raises(TypeError, match="expected_present"):
+            StreamPresenceCheck(
+                stream="video",
+                expected_present="yes",  # type: ignore[arg-type]
+                actual_present=True,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(TypeError, match="actual_present"):
+            StreamPresenceCheck(
+                stream="video",
+                expected_present=True,
+                actual_present=1,  # type: ignore[arg-type]
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.MATCH,
+            )
+        with pytest.raises(ValueError, match="MetadataOutcome"):
+            StreamPresenceCheck(
+                stream="video",
+                expected_present=True,
+                actual_present=True,
+                source=MetadataSource.FORMAT,
+                outcome="bad",  # type: ignore[arg-type]
+            )
+
+    def test_validated_media_validates_new_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+        inspection = inspect_media(path)
+
+        with pytest.raises(TypeError, match="resolution_check"):
+            ValidatedMedia(
+                inspection=inspection,
+                resolution_check="bad",  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError, match="codec_checks"):
+            ValidatedMedia(
+                inspection=inspection,
+                codec_checks=("bad",),  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError, match="codec_checks"):
+            ValidatedMedia(
+                inspection=inspection,
+                codec_checks=[],  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError, match="stream_presence_checks"):
+            ValidatedMedia(
+                inspection=inspection,
+                stream_presence_checks=[],  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError, match="StreamPresenceCheck"):
+            ValidatedMedia(
+                inspection=inspection,
+                stream_presence_checks=("bad",),  # type: ignore[arg-type]
+            )
+
+
+class TestDiagnosticResolutionExpectations:
+    @pytest.mark.parametrize(
+        ("expected_width", "expected_height", "actual_width", "actual_height"),
+        [
+            (427, 240, 426, 240),
+            (853, 480, 852, 480),
+        ],
+    )
+    def test_extractor_dimension_differences_are_non_fatal_diagnostics(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        expected_width: int,
+        expected_height: int,
+        actual_width: int,
+        actual_height: int,
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=actual_width, height=actual_height),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                width=expected_width,
+                height=expected_height,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        check = result.resolution_check
+        assert check is not None
+        assert check.outcome is MetadataOutcome.DIFFERENT
+        assert check.differs is True
+        assert check.unverifiable is False
+        assert check.expected_width == expected_width
+        assert check.expected_height == expected_height
+        assert check.actual_width == actual_width
+        assert check.actual_height == actual_height
+        assert check.source is MetadataSource.FORMAT
+        assert result.width == actual_width
+        assert result.height == actual_height
+
+    def test_matching_extractor_dimensions_are_recorded_as_match(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(streams=[video_stream(0, width=426, height=240), audio_stream(1)])
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                width=426,
+                height=240,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        check = result.resolution_check
+        assert check is not None
+        assert check.outcome is MetadataOutcome.MATCH
+        assert check.differs is False
+        assert check.unverifiable is False
+
+    def test_missing_actual_dimensions_are_unverifiable_diagnostic(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width="N/A", height="N/A"),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                width=427,
+                height=240,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        check = result.resolution_check
+        assert check is not None
+        assert check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert check.unverifiable is True
+        assert check.differs is False
+        assert check.actual_width is None
+        assert check.actual_height is None
+
+    def test_explicit_resolution_mismatch_remains_fatal(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(streams=[video_stream(0, width=426, height=240), audio_stream(1)])
+        )
+
+        with pytest.raises(OutputValidationError, match="resolution mismatch"):
+            validate_media(path, expected_width=427)
+
+        # A diagnostic expectation does not mask an explicit mismatch.
+        with pytest.raises(OutputValidationError, match="resolution mismatch"):
+            validate_media(
+                path,
+                expected_width=427,
+                metadata_expectations=MetadataExpectations(
+                    width=426,
+                    height=240,
+                    source=MetadataSource.FORMAT,
+                ),
+            )
+
+    def test_explicit_matching_dimensions_take_precedence_over_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(streams=[video_stream(0, width=426, height=240), audio_stream(1)])
+        )
+
+        result = validate_media(
+            path,
+            expected_width=426,
+            expected_height=240,
+            metadata_expectations=MetadataExpectations(
+                width=427,
+                height=240,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        assert result.width == 426
+        assert result.height == 240
+        assert result.resolution_check is None
+
+    def test_extracted_source_metadata_dimensions_are_diagnostic_webpage_source(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(streams=[video_stream(0, width=426, height=240), audio_stream(1)])
+        )
+        source_metadata = ExtractionMediaMetadata(
+            source_url="https://example.com/watch?v=abc123",
+            title="Example",
+            duration=12.5,
+            width=427,
+            height=240,
+        )
+
+        result = validate_media(path, expected_metadata=source_metadata)
+
+        check = result.resolution_check
+        assert check is not None
+        assert check.outcome is MetadataOutcome.DIFFERENT
+        assert check.source is MetadataSource.WEBPAGE
+        assert check.expected_width == 427
+        assert check.actual_width == 426
+
+    def test_unknown_metadata_object_dimensions_are_diagnostic_unknown_source(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        class CustomMetadata:
+            width = 427
+            height = 240
+
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(streams=[video_stream(0, width=426, height=240), audio_stream(1)])
+        )
+
+        result = validate_media(path, expected_metadata=CustomMetadata())
+
+        check = result.resolution_check
+        assert check is not None
+        assert check.outcome is MetadataOutcome.DIFFERENT
+        assert check.source is MetadataSource.UNKNOWN
+
+    def test_structural_video_presence_remains_fatal_with_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "audio.m4a")
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
+
+        with pytest.raises(
+            OutputValidationError,
+            match="missing an expected video stream",
+        ):
+            validate_media(
+                path,
+                expect_video=True,
+                metadata_expectations=MetadataExpectations(
+                    width=427,
+                    height=240,
+                    source=MetadataSource.FORMAT,
+                ),
+            )
+
+    def test_no_playable_streams_remains_fatal_with_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "empty.mp4")
+        mock_ffprobe.set_payload(probe_payload(streams=[]))
+
+        with pytest.raises(InvalidMediaFormatError, match="no audio or video streams"):
+            validate_media(
+                path,
+                metadata_expectations=MetadataExpectations(
+                    width=427,
+                    height=240,
+                    source=MetadataSource.FORMAT,
+                ),
+            )
+
+
+class TestDiagnosticCodecExpectations:
+    @pytest.mark.parametrize(
+        ("expected_video", "actual_video"),
+        [
+            ("vp09.00.31.08", "vp9"),
+            ("vp09", "vp9"),
+            ("vp08.00.41.08", "vp8"),
+            ("vp08", "vp8"),
+            ("vc-1", "vc1"),
+            ("avc1.640028", "h264"),
+        ],
+    )
+    def test_extractor_codec_aliases_match_diagnostically(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        expected_video: str,
+        actual_video: str,
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name=actual_video),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec=expected_video,
+                audio_codec="mp4a.40.2",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.outcome is MetadataOutcome.MATCH
+        assert video_check.differs is False
+        assert video_check.expected == expected_video
+        assert video_check.actual == actual_video
+        assert video_check.source is MetadataSource.FORMAT
+        audio_check = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
+
+    def test_known_incompatible_codecs_are_different_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="hevc",
+                audio_codec="opus",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        audio_check = next(check for check in result.codec_checks if check.stream == "audio")
+        assert video_check.outcome is MetadataOutcome.DIFFERENT
+        assert video_check.differs is True
+        assert audio_check.outcome is MetadataOutcome.DIFFERENT
+        assert audio_check.differs is True
+
+    @pytest.mark.parametrize(
+        ("expected_video", "actual_video"),
+        [
+            ("custom", "h264"),
+            ("unknown", "h264"),
+            ("h264", "Custom"),
+        ],
+    )
+    def test_unrecognized_codec_names_are_unverifiable_diagnostics(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        expected_video: str,
+        actual_video: str,
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name=actual_video),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec=expected_video,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert video_check.unverifiable is True
+        assert video_check.differs is False
+
+    def test_missing_actual_codec_name_is_unverifiable_diagnostic(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name=None),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="h264",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert video_check.actual is None
+
+    @pytest.mark.parametrize(
+        ("expected_video", "actual_video"),
+        [
+            ("vp09.00.31.08", "vp9"),
+            ("vp08", "vp8"),
+            ("vc-1", "vc1"),
+            ("VP09.00.31.08", "VP9"),
+        ],
+    )
+    def test_explicit_equivalent_codec_aliases_pass(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        expected_video: str,
+        actual_video: str,
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name=actual_video),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(path, expected_video_codec=expected_video)
+
+        assert result.video_codec == actual_video
+
+    def test_explicit_incompatible_codec_remains_fatal(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(streams=[video_stream(0, codec_name="vp9"), audio_stream(1)])
+        )
+
+        with pytest.raises(OutputValidationError, match="video codec mismatch"):
+            validate_media(path, expected_video_codec="vp8")
+
+    def test_explicit_codec_mismatch_not_masked_by_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        with pytest.raises(OutputValidationError, match="video codec mismatch"):
+            validate_media(
+                path,
+                expected_video_codec="hevc",
+                metadata_expectations=MetadataExpectations(
+                    video_codec="h264",
+                    source=MetadataSource.FORMAT,
+                ),
+            )
+
+    def test_explicit_audio_codec_ac3_alias_passes_and_incompatible_fails(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="h264"),
+                    audio_stream(1, codec_name="ac3"),
+                ]
+            )
+        )
+
+        result = validate_media(path, expected_audio_codec="ac-3")
+        assert result.audio_codec == "ac3"
+
+        with pytest.raises(OutputValidationError, match="audio codec mismatch"):
+            validate_media(path, expected_audio_codec="opus")
+
+    def test_extractor_ac3_alias_matches_diagnostically(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="h264"),
+                    audio_stream(1, codec_name="ac3"),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="avc1",
+                audio_codec="ac-3",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        audio_codec = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_codec.outcome is MetadataOutcome.MATCH
+        audio_presence = next(
+            check for check in result.stream_presence_checks if check.stream == "audio"
+        )
+        assert audio_presence.outcome is MetadataOutcome.MATCH
+
+    @pytest.mark.parametrize("extractor_codec", ["dvh1", "dvhe"])
+    def test_dolby_vision_codec_tags_remain_unmapped_and_unverifiable(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        extractor_codec: str,
+    ) -> None:
+        path = make_file(tmp_path / "movie.mp4")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="hevc"),
+                    audio_stream(1),
+                ]
+            )
+        )
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec=extractor_codec,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        video_codec = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_codec.outcome is MetadataOutcome.UNVERIFIABLE
+        video_presence = next(
+            check for check in result.stream_presence_checks if check.stream == "video"
+        )
+        assert video_presence.outcome is MetadataOutcome.UNVERIFIABLE
+        assert video_presence.expected_present is None
+        assert video_presence.actual_present is True
+
+
+class TestDiagnosticStreamPresenceExpectations:
+    def test_extractor_presence_mismatches_are_recorded_as_diagnostics(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "video.mp4")
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0)]))
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="avc1",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.MATCH
+        assert checks["video"].expected_present is True
+        assert checks["video"].actual_present is True
+        assert checks["audio"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["audio"].expected_present is True
+        assert checks["audio"].actual_present is False
+        assert checks["audio"].source is MetadataSource.FORMAT
+
+    def test_extractor_none_records_expected_absence_diagnostic(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec="none",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["video"].expected_present is False
+        assert checks["video"].actual_present is True
+        assert checks["audio"].outcome is MetadataOutcome.MATCH
+        assert not any(check.stream == "video" for check in result.codec_checks)
+
+    @pytest.mark.parametrize("extractor_codec", ["unknown", "custom"])
+    def test_unknown_or_unrecognized_extractor_codec_is_unverifiable(
+        self,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+        extractor_codec: str,
+    ) -> None:
+        path = make_file(tmp_path / "media.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                video_codec=extractor_codec,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        check = next(check for check in result.stream_presence_checks if check.stream == "video")
+        assert check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert check.expected_present is None
+        assert check.actual_present is True
+        assert check.unverifiable is True
+        assert check.differs is False
+
+    def test_missing_extractor_codec_records_no_presence_observation(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.mp4")
+        mock_ffprobe.set_payload(probe_payload())
+
+        result = validate_media(
+            path,
+            metadata_expectations=MetadataExpectations(
+                width=426,
+                height=240,
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        assert result.stream_presence_checks == ()
+
+    def test_explicit_stream_expectation_remains_fatal_with_uncertain_observation(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.m4a")
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
+
+        with pytest.raises(OutputValidationError, match="missing an expected video stream"):
+            validate_media(
+                path,
+                expect_video=True,
+                metadata_expectations=MetadataExpectations(
+                    video_codec="unknown",
+                    source=MetadataSource.FORMAT,
+                ),
+            )
+
+    def test_explicit_absence_requirement_and_extractor_presence_stay_separate(
+        self, mock_ffprobe: FakeFFprobe, tmp_path: Path
+    ) -> None:
+        path = make_file(tmp_path / "media.m4a")
+        mock_ffprobe.set_payload(probe_payload(streams=[audio_stream(0)]))
+
+        result = validate_media(
+            path,
+            expect_video=False,
+            metadata_expectations=MetadataExpectations(
+                video_codec="avc1",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
+        )
+
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["video"].expected_present is True
+        assert checks["video"].actual_present is False
+        assert checks["audio"].outcome is MetadataOutcome.MATCH

@@ -138,7 +138,8 @@ def test_live_cli_download_with_live_progress(
     progress_text = plain(progress_stream)
     assert "Fetching media information" in progress_text
     assert "Downloading" in progress_text
-    assert "Completed" in progress_text
+    assert "Downloaded" in progress_text
+    assert "Completed" not in progress_text
     summary = plain(stdout_stream)
     assert "Downloaded files:" in summary
     downloaded = sorted(output_dir.iterdir())

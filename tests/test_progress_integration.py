@@ -162,8 +162,11 @@ def progress_ytdlp(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     validated: list[object] = []
 
-    def fake_validate(path: object, **kwargs: object) -> None:
+    def fake_validate(path: object, **kwargs: object) -> SimpleNamespace:
         validated.append(path)
+        return SimpleNamespace(
+            duration_check=None, stream_check=None, container_timeline_check=None
+        )
 
     monkeypatch.setattr(downloader_module, "validate_media", fake_validate)
     return SimpleNamespace(fake=Fake, validated=validated)
@@ -559,6 +562,9 @@ def validated() -> SimpleNamespace:
         has_audio=True,
         video_streams=(object(),),
         audio_streams=(object(),),
+        duration_check=None,
+        stream_check=None,
+        container_timeline_check=None,
     )
 
 

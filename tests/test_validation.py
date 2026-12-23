@@ -6,7 +6,7 @@ import errno
 import json
 import subprocess
 import tempfile
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -21,8 +21,10 @@ from mediaforge_cli.downloader import (
     DownloadedFile,
     download_media,
 )
+from mediaforge_cli.duration import DurationExactness, DurationReference, DurationSource
 from mediaforge_cli.errors import (
     DiskSpaceError,
+    DownloadError,
     FFmpegExecutionError,
     FFmpegNotFoundError,
     OutputValidationError,
@@ -35,8 +37,15 @@ from mediaforge_cli.formats import (
     select_formats_by_id,
 )
 from mediaforge_cli.validation import (
+    CodecCheck,
+    ContainerProvenance,
     MediaInspection,
     MediaStream,
+    MetadataExpectations,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
+    StreamPresenceCheck,
     ValidatedMedia,
     find_ffprobe,
     inspect_media,
@@ -45,6 +54,11 @@ from mediaforge_cli.validation import (
 
 VALID_URL = "https://example.com/watch?v=abc123"
 FAKE_FFPROBE = Path("/fake/tools/ffprobe")
+WEBPAGE_REFERENCE = DurationReference(
+    12.5,
+    source=DurationSource.WEBPAGE,
+    exactness=DurationExactness.APPROXIMATE,
+)
 FAKE_FFMPEG = Path("/fake/tools/ffmpeg")
 MP4_FORMAT_NAME = "mov,mp4,m4a,3gp,3g2,mj2"
 MKV_FORMAT_NAME = "matroska,webm"
@@ -193,7 +207,46 @@ class FakeDownloaderProbe:
             self.on_validate(resolved, kwargs)
         if self.error is not None:
             raise self.error
-        return None
+        suffix = resolved.suffix.lstrip(".").lower()
+        container = {
+            "mp4": "mp4",
+            "m4a": "mp4",
+            "mov": "mp4",
+            "mkv": "mkv",
+            "webm": "mkv",
+            "ts": "mpegts",
+        }.get(suffix, suffix or None)
+        if container == "mp4":
+            format_name = "mov,mp4,m4a,3gp,3g2,mj2"
+        elif container in ("mkv", "webm"):
+            format_name = "matroska,webm"
+        else:
+            format_name = container
+        if suffix in ("m4a", "m4b"):
+            has_video, has_audio = False, True
+            video_codec, audio_codec = None, "aac"
+        elif suffix == "webm":
+            has_video, has_audio = True, True
+            video_codec, audio_codec = "vp9", "opus"
+        else:
+            has_video, has_audio = True, True
+            video_codec, audio_codec = "h264", "aac"
+        return SimpleNamespace(
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=None,
+            codec_checks=(),
+            stream_presence_checks=(),
+            inspection=SimpleNamespace(
+                container=container,
+                format_name=format_name,
+                has_video=has_video,
+                has_audio=has_audio,
+                video_codec=video_codec,
+                audio_codec=audio_codec,
+            ),
+        )
 
 
 @pytest.fixture
@@ -342,6 +395,20 @@ def make_merge_download(directory: Path) -> tuple[DownloadResult, Path, Path]:
     return result, video, audio
 
 
+def inspection_with_container(
+    container: str | None,
+    format_name: str | None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        has_video=True,
+        has_audio=True,
+        video_streams=(object(),),
+        audio_streams=(object(),),
+        container=container,
+        format_name=format_name,
+    )
+
+
 class FakeWorkflow:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.find_calls: list[object] = []
@@ -365,6 +432,12 @@ class FakeWorkflow:
             video_streams=self.source_inspection.video_streams,
             audio_streams=self.source_inspection.audio_streams,
             size_bytes=len(self.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=None,
+            codec_checks=(),
+            stream_presence_checks=(),
         )
         monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", self._find)
         monkeypatch.setattr(ffmpeg_module.subprocess, "run", self._run)
@@ -1118,8 +1191,11 @@ class TestValidateMedia:
         path = make_file(tmp_path / "media.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(OutputValidationError, match="unexpected video stream"):
+        with pytest.raises(OutputValidationError) as excinfo:
             validate_media(path, expect_video=False)
+
+        assert str(excinfo.value) == (f"Output media contains an unexpected video stream: {path}")
+        assert "is contains" not in str(excinfo.value)
 
     def test_rejects_missing_expected_audio(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
@@ -1134,8 +1210,11 @@ class TestValidateMedia:
         path = make_file(tmp_path / "media.mp4")
         mock_ffprobe.set_payload(probe_payload())
 
-        with pytest.raises(OutputValidationError, match="unexpected audio stream"):
+        with pytest.raises(OutputValidationError) as excinfo:
             validate_media(path, expect_audio=False)
+
+        assert str(excinfo.value) == (f"Output media contains an unexpected audio stream: {path}")
+        assert "is contains" not in str(excinfo.value)
 
     def test_audio_only_with_cover_art_satisfies_no_video_expectation(
         self, mock_ffprobe: FakeFFprobe, tmp_path: Path
@@ -1275,14 +1354,15 @@ class TestDownloaderValidationIntegration:
                 [
                     (
                         "mp4",
-                        True,
-                        True,
                         {
-                            "expected_duration": 12.5,
-                            "expected_width": 64,
-                            "expected_height": 48,
-                            "expected_video_codec": "avc1",
-                            "expected_audio_codec": "mp4a",
+                            "duration_reference": WEBPAGE_REFERENCE,
+                            "metadata_expectations": MetadataExpectations(
+                                width=64,
+                                height=48,
+                                video_codec="avc1",
+                                audio_codec="mp4a",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     )
                 ],
@@ -1293,12 +1373,13 @@ class TestDownloaderValidationIntegration:
                 [
                     (
                         "m4a",
-                        False,
-                        True,
                         {
-                            "expected_duration": 12.5,
-                            "expected_video_codec": "none",
-                            "expected_audio_codec": "mp4a",
+                            "duration_reference": WEBPAGE_REFERENCE,
+                            "metadata_expectations": MetadataExpectations(
+                                video_codec="none",
+                                audio_codec="mp4a",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     )
                 ],
@@ -1312,24 +1393,26 @@ class TestDownloaderValidationIntegration:
                 [
                     (
                         "mp4",
-                        True,
-                        False,
                         {
-                            "expected_duration": 12.5,
-                            "expected_width": 64,
-                            "expected_height": 48,
-                            "expected_video_codec": "avc1",
-                            "expected_audio_codec": "none",
+                            "duration_reference": WEBPAGE_REFERENCE,
+                            "metadata_expectations": MetadataExpectations(
+                                width=64,
+                                height=48,
+                                video_codec="avc1",
+                                audio_codec="none",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     ),
                     (
                         "m4a",
-                        False,
-                        True,
                         {
-                            "expected_duration": 12.5,
-                            "expected_video_codec": "none",
-                            "expected_audio_codec": "mp4a",
+                            "duration_reference": WEBPAGE_REFERENCE,
+                            "metadata_expectations": MetadataExpectations(
+                                video_codec="none",
+                                audio_codec="mp4a",
+                                source=MetadataSource.FORMAT,
+                            ),
                         },
                     ),
                 ],
@@ -1343,7 +1426,7 @@ class TestDownloaderValidationIntegration:
         tmp_path: Path,
         spec: str,
         files: dict[str, tuple[bytes, str]],
-        expected_calls: list[tuple[str, bool, bool, dict[str, Any]]],
+        expected_calls: list[tuple[str, dict[str, Any]]],
     ) -> None:
         fake_download(files)
         extraction = make_extraction()
@@ -1364,7 +1447,7 @@ class TestDownloaderValidationIntegration:
         for call, expected, output_path in zip(
             downloader_probe.calls, expected_calls, result.paths
         ):
-            container, expect_video, expect_audio, technical = expected
+            container, technical = expected
             validation_path = call["path"]
             assert validation_path.name == output_path.name
             assert validation_path.parent.parent.parent == output_dir.resolve()
@@ -1372,14 +1455,77 @@ class TestDownloaderValidationIntegration:
             assert validation_path.parent.parent.name.startswith(".mediaforge-cli-download-")
             assert call["existed"] is True
             expected_kwargs = {
-                "expected_container": container,
-                "expect_video": expect_video,
-                "expect_audio": expect_audio,
                 "ffprobe_executable": FAKE_FFPROBE,
+                "duration_drift_limit": 30.0,
+                "strict_duration_drift": False,
+                "stream_duration_tolerance": 1.0,
+                "strict_stream_durations": False,
             }
             expected_kwargs.update(technical)
             assert call["kwargs"] == expected_kwargs
+            assert "expect_video" not in call["kwargs"]
+            assert "expect_audio" not in call["kwargs"]
             assert output_path.is_file()
+
+    def test_downloader_forwards_strict_duration_and_stream_options(
+        self,
+        downloader_probe: FakeDownloaderProbe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "18")
+
+        result = download_media(
+            extraction,
+            selection,
+            output_dir=tmp_path / "downloads",
+            duration_drift_limit=12.5,
+            strict_duration_drift=True,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
+        )
+
+        assert result.completed is True
+        assert len(downloader_probe.calls) == 1
+        kwargs = downloader_probe.calls[0]["kwargs"]
+        assert kwargs["duration_drift_limit"] == 12.5
+        assert kwargs["strict_duration_drift"] is True
+        assert kwargs["stream_duration_tolerance"] == 2.5
+        assert kwargs["strict_stream_durations"] is True
+        assert kwargs["duration_reference"] == WEBPAGE_REFERENCE
+        assert result.duration_references == (WEBPAGE_REFERENCE,)
+
+    def test_downloader_records_selected_duration_reference(
+        self,
+        downloader_probe: FakeDownloaderProbe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        metadata = replace(make_extraction().metadata, duration=100.0)
+        formats = (
+            MediaFormat(
+                format_id="18",
+                ext="mp4",
+                vcodec="avc1",
+                acodec="mp4a",
+                duration=12.5,
+            ),
+        )
+        extraction = ExtractionResult(metadata=metadata, formats=formats)
+        selection = select_formats_by_id(extraction.formats, "18")
+        expected_reference = DurationReference(
+            12.5,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        assert downloader_probe.calls[0]["kwargs"]["duration_reference"] == expected_reference
+        assert result.duration_references == (expected_reference,)
 
     def test_downloader_uses_unconstrained_expectations_for_unknown_codecs(
         self,
@@ -1418,22 +1564,33 @@ class TestDownloaderValidationIntegration:
         assert result.completed is True
         assert [call["kwargs"] for call in downloader_probe.calls] == [
             {
-                "expected_container": "mp4",
-                "expect_video": True,
-                "expect_audio": None,
                 "ffprobe_executable": FAKE_FFPROBE,
-                "expected_duration": 12.5,
-                "expected_video_codec": "avc1",
+                "duration_drift_limit": 30.0,
+                "strict_duration_drift": False,
+                "stream_duration_tolerance": 1.0,
+                "strict_stream_durations": False,
+                "duration_reference": WEBPAGE_REFERENCE,
+                "metadata_expectations": MetadataExpectations(
+                    video_codec="avc1",
+                    source=MetadataSource.FORMAT,
+                ),
             },
             {
-                "expected_container": None,
-                "expect_video": None,
-                "expect_audio": True,
                 "ffprobe_executable": FAKE_FFPROBE,
-                "expected_duration": 12.5,
-                "expected_audio_codec": "mp4a",
+                "duration_drift_limit": 30.0,
+                "strict_duration_drift": False,
+                "stream_duration_tolerance": 1.0,
+                "strict_stream_durations": False,
+                "duration_reference": WEBPAGE_REFERENCE,
+                "metadata_expectations": MetadataExpectations(
+                    audio_codec="mp4a",
+                    source=MetadataSource.FORMAT,
+                ),
             },
         ]
+        for call in downloader_probe.calls:
+            assert "expect_video" not in call["kwargs"]
+            assert "expect_audio" not in call["kwargs"]
 
     def test_missing_ffprobe_fails_before_download_or_output_preparation(
         self,
@@ -1612,10 +1769,15 @@ class TestFFmpegValidationIntegration:
             "expect_audio": True,
             "ffprobe_executable": custom_probe,
             "timeout": 7.5,
-            "expected_width": 64,
-            "expected_height": 48,
-            "expected_video_codec": "avc1",
-            "expected_audio_codec": "mp4a",
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
+            "metadata_expectations": MetadataExpectations(
+                width=64,
+                height=48,
+                video_codec="avc1",
+                audio_codec="mp4a",
+                source=MetadataSource.FORMAT,
+            ),
         }
         assert workflow.inspect_calls == []
         assert processed.path == output_dir.resolve() / f"Talk.{expected_container}"
@@ -1623,6 +1785,28 @@ class TestFFmpegValidationIntegration:
         assert [entry.name for entry in output_dir.iterdir()] == [processed.path.name]
         assert video.read_bytes() == b"video source bytes"
         assert audio.read_bytes() == b"audio source bytes"
+
+    def test_merge_validation_remains_fatal_when_required_stream_is_missing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+    ) -> None:
+        temp_path = make_file(tmp_path / "merged.mp4", b"merged media bytes")
+        mock_ffprobe.set_payload(probe_payload(streams=[video_stream(0, width=64, height=48)]))
+        monkeypatch.setattr(ffmpeg_module, "validate_media", validation_module.validate_media)
+        selection = select_formats_by_id(make_extraction().formats, "137+140")
+
+        with pytest.raises(OutputValidationError, match="missing an expected audio stream"):
+            ffmpeg_module._validate_temp_output(
+                temp_path=temp_path,
+                container="mp4",
+                operation="merge",
+                source_paths=(temp_path,),
+                ffprobe_executable=None,
+                timeout=None,
+                selection=selection,
+            )
 
     def test_merge_validation_failure_removes_temporary_output_and_preserves_sources(
         self, workflow: FakeWorkflow, tmp_path: Path
@@ -1684,6 +1868,9 @@ class TestFFmpegValidationIntegration:
             video_streams=(),
             audio_streams=(object(),),
             size_bytes=len(workflow.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
         )
 
         processed = remux_media(
@@ -1714,6 +1901,8 @@ class TestFFmpegValidationIntegration:
             "expect_audio": True,
             "ffprobe_executable": custom_probe,
             "timeout": 3.25,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
         assert processed.path == output_dir.resolve() / "Archive.mkv"
         assert processed.path.read_bytes() == workflow.content
@@ -1763,8 +1952,6 @@ class TestFFmpegValidationIntegration:
             "spec",
             "filename",
             "expected_container",
-            "expect_video",
-            "expect_audio",
             "expected_technical",
         ),
         [
@@ -1772,40 +1959,43 @@ class TestFFmpegValidationIntegration:
                 "18",
                 "Video.mp4",
                 "mp4",
-                True,
-                True,
                 {
-                    "expected_duration": 12.5,
-                    "expected_width": 64,
-                    "expected_height": 48,
-                    "expected_video_codec": "avc1",
-                    "expected_audio_codec": "mp4a",
+                    "duration_reference": WEBPAGE_REFERENCE,
+                    "metadata_expectations": MetadataExpectations(
+                        width=64,
+                        height=48,
+                        video_codec="avc1",
+                        audio_codec="mp4a",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
             (
                 "140",
                 "Audio.m4a",
                 "m4a",
-                False,
-                True,
                 {
-                    "expected_duration": 12.5,
-                    "expected_video_codec": "none",
-                    "expected_audio_codec": "mp4a",
+                    "duration_reference": WEBPAGE_REFERENCE,
+                    "metadata_expectations": MetadataExpectations(
+                        video_codec="none",
+                        audio_codec="mp4a",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
             (
                 "137",
                 "VideoOnly.mp4",
                 "mp4",
-                True,
-                False,
                 {
-                    "expected_duration": 12.5,
-                    "expected_width": 64,
-                    "expected_height": 48,
-                    "expected_video_codec": "avc1",
-                    "expected_audio_codec": "none",
+                    "duration_reference": WEBPAGE_REFERENCE,
+                    "metadata_expectations": MetadataExpectations(
+                        width=64,
+                        height=48,
+                        video_codec="avc1",
+                        audio_codec="none",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
         ],
@@ -1817,8 +2007,6 @@ class TestFFmpegValidationIntegration:
         spec: str,
         filename: str,
         expected_container: str,
-        expect_video: bool,
-        expect_audio: bool,
         expected_technical: dict[str, Any],
     ) -> None:
         result, source = make_single_download(tmp_path / "downloads", filename, spec)
@@ -1836,13 +2024,17 @@ class TestFFmpegValidationIntegration:
         assert workflow.inspect_calls == []
         expected_kwargs = {
             "expected_container": expected_container,
-            "expect_video": expect_video,
-            "expect_audio": expect_audio,
             "ffprobe_executable": custom_probe,
             "timeout": 4.5,
+            "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
         expected_kwargs.update(expected_technical)
         assert workflow.validate_calls == [(source, expected_kwargs)]
+        assert "expect_video" not in workflow.validate_calls[0][1]
+        assert "expect_audio" not in workflow.validate_calls[0][1]
         assert processed.path == source
         assert processed.container == expected_container
         assert processed.operation == "none"
@@ -1850,12 +2042,312 @@ class TestFFmpegValidationIntegration:
         assert processed.source_paths == (source,)
         assert source.read_bytes() == b"downloaded source bytes"
 
+    def test_process_download_noop_uses_confirmed_actual_container(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Misnamed.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container="mkv",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+
+        processed = process_download(result)
+
+        assert workflow.validate_calls[0][1]["expected_container"] == "mkv"
+        assert processed.operation == "none"
+        assert processed.path == source
+        assert processed.container == "mkv"
+
+    @pytest.mark.parametrize(
+        ("provenance", "filename"),
+        [
+            (ContainerProvenance.FALLBACK, "FallbackSuffix.mp4"),
+            (ContainerProvenance.UNKNOWN, "UnknownContainer.mp4"),
+        ],
+        ids=["fallback-suffix", "unknown-container"],
+    )
+    def test_process_download_noop_does_not_make_fallback_suffix_fatal(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+        provenance: ContainerProvenance,
+        filename: str,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", filename, "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=provenance,
+                ),
+            ),
+        )
+
+        processed = process_download(result)
+
+        assert workflow.validate_calls[0][1]["expected_container"] is None
+        assert processed.operation == "none"
+        assert processed.path == source
+
+    def test_process_download_explicit_target_remuxes_fallback_suffix_actual_mkv(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container("mkv", "matroska,webm")
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Fallback.mp4"
+        assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_explicit_target_remuxes_unknown_provenance_differing_actual(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Unknown.mkv", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.UNKNOWN,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(
+            "mp4",
+            "mov,mp4,m4a,3gp,3g2,mj2",
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mkv", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mkv"
+        assert processed.path == output_dir.resolve() / "Unknown.mkv"
+        assert any(call[1]["expected_container"] == "mkv" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_confirmed_matching_target_is_noop_without_processing(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Downloaded.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container="mp4",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+
+        processed = process_download(
+            result,
+            container="mp4",
+            output_dir=tmp_path / "processed",
+        )
+
+        assert workflow.find_calls == []
+        assert workflow.commands == []
+        assert workflow.inspect_calls == []
+        assert processed.operation == "none"
+        assert processed.container == "mp4"
+        assert processed.path == source
+        assert workflow.validate_calls[0][1]["expected_container"] == "mp4"
+
+    def test_process_download_confirmed_differing_target_remuxes(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Confirmed.mkv", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container="mkv",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container("mkv", "matroska,webm")
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Confirmed.mp4"
+        assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_fallback_actual_matching_target_noops_after_inspection(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(
+            "mp4",
+            "mov,mp4,m4a,3gp,3g2,mj2",
+        )
+
+        processed = process_download(
+            result,
+            container="mp4",
+            output_dir=tmp_path / "processed",
+        )
+
+        assert workflow.commands == []
+        assert workflow.inspect_calls
+        assert processed.operation == "none"
+        assert processed.container == "mp4"
+        assert processed.path == source
+        assert workflow.validate_calls[0][1]["expected_container"] == "mp4"
+
+    @pytest.mark.parametrize(
+        ("container", "format_name"),
+        [(None, None), ("weird-container", "weird-container")],
+        ids=["missing-container", "unrecognized-container"],
+    )
+    def test_process_download_unverifiable_actual_container_honors_explicit_target(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+        container: str | None,
+        format_name: str | None,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(container, format_name)
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Fallback.mp4"
+        assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_unverifiable_actual_inspection_failure_preserves_source(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.inspection_error = OutputValidationError("actual container could not be inspected")
+        output_dir = tmp_path / "processed"
+
+        with pytest.raises(OutputValidationError, match="actual container could not be inspected"):
+            process_download(result, container="mp4", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert workflow.commands == []
+        assert source.read_bytes() == b"downloaded source bytes"
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+
+    def test_process_download_unverifiable_actual_remux_failure_is_surfaced_safely(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(None, None)
+        workflow.validation_error = OutputValidationError("remuxed output invalid")
+        output_dir = tmp_path / "processed"
+
+        with pytest.raises(OutputValidationError, match="remuxed output invalid"):
+            process_download(result, container="mp4", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert len(workflow.commands) == 1
+        assert source.read_bytes() == b"downloaded source bytes"
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+
     @pytest.mark.parametrize(
         (
             "selected",
             "filename",
-            "expected_video",
-            "expected_audio",
             "expected_technical",
         ),
         [
@@ -1867,11 +2359,12 @@ class TestFFmpegValidationIntegration:
                     acodec=None,
                 ),
                 "Video.mp4",
-                True,
-                None,
                 {
-                    "expected_duration": 12.5,
-                    "expected_video_codec": "avc1",
+                    "duration_reference": WEBPAGE_REFERENCE,
+                    "metadata_expectations": MetadataExpectations(
+                        video_codec="avc1",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
             (
@@ -1882,11 +2375,12 @@ class TestFFmpegValidationIntegration:
                     acodec="mp4a",
                 ),
                 "Audio.m4a",
-                None,
-                True,
                 {
-                    "expected_duration": 12.5,
-                    "expected_audio_codec": "mp4a",
+                    "duration_reference": WEBPAGE_REFERENCE,
+                    "metadata_expectations": MetadataExpectations(
+                        audio_codec="mp4a",
+                        source=MetadataSource.FORMAT,
+                    ),
                 },
             ),
         ],
@@ -1898,8 +2392,6 @@ class TestFFmpegValidationIntegration:
         tmp_path: Path,
         selected: MediaFormat,
         filename: str,
-        expected_video: bool | None,
-        expected_audio: bool | None,
         expected_technical: dict[str, Any],
     ) -> None:
         selection = select_formats_by_id((selected,), selected.format_id)
@@ -1923,13 +2415,200 @@ class TestFFmpegValidationIntegration:
         assert processed.operation == "none"
         expected_kwargs = {
             "expected_container": selected.ext,
-            "expect_video": expected_video,
-            "expect_audio": expected_audio,
             "ffprobe_executable": None,
             "timeout": None,
+            "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
         expected_kwargs.update(expected_technical)
         assert workflow.validate_calls == [(source, expected_kwargs)]
+
+    def test_download_result_rejects_invalid_duration_references(self, tmp_path: Path) -> None:
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        downloaded = DownloadedFile(
+            format=selection.formats[0],
+            path=source,
+            size_bytes=source.stat().st_size,
+        )
+
+        with pytest.raises(DownloadError, match="duration_references must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                duration_references=[WEBPAGE_REFERENCE],  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="must contain DurationReference instances"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                duration_references=("not-a-reference",),  # type: ignore[arg-type]
+            )
+
+    def test_download_result_rejects_invalid_metadata_diagnostics(self, tmp_path: Path) -> None:
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        downloaded = DownloadedFile(
+            format=selection.formats[0],
+            path=source,
+            size_bytes=source.stat().st_size,
+        )
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+
+        with pytest.raises(DownloadError, match="resolution_checks must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                resolution_checks=[resolution_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="must contain ResolutionCheck instances"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                resolution_checks=("bad",),  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="codec_checks must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                codec_checks=[codec_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="must contain CodecCheck instances"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                codec_checks=("bad",),  # type: ignore[arg-type]
+            )
+        with pytest.raises(DownloadError, match="stream_presence_checks must be a tuple"):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                stream_presence_checks=[presence_check],  # type: ignore[arg-type]
+            )
+        with pytest.raises(
+            DownloadError,
+            match="must contain StreamPresenceCheck instances",
+        ):
+            DownloadResult(
+                metadata=extraction.metadata,
+                selection=selection,
+                output_dir=directory.resolve(),
+                files=(downloaded,),
+                stream_presence_checks=("bad",),  # type: ignore[arg-type]
+            )
+
+    def test_process_download_noop_reuses_selected_duration_reference(
+        self, workflow: FakeWorkflow, tmp_path: Path
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Video.mp4", "18")
+        reference = DurationReference(
+            12.5,
+            source=DurationSource.CALLER,
+            exactness=DurationExactness.EXACT,
+        )
+        result = replace(result, duration_references=(reference,))
+
+        processed = process_download(
+            result,
+            strict_duration_drift=True,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
+        )
+
+        kwargs = workflow.validate_calls[0][1]
+        assert kwargs["duration_reference"] is reference
+        assert kwargs["strict_duration_drift"] is True
+        assert kwargs["stream_duration_tolerance"] == 2.5
+        assert kwargs["strict_stream_durations"] is True
+        assert processed.operation == "none"
+        assert processed.path == source
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    @pytest.mark.parametrize("claimed_duration", [100.0, None])
+    def test_process_download_noop_prefers_format_duration_over_webpage_metadata(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+        claimed_duration: float | None,
+    ) -> None:
+        extraction = make_extraction()
+        metadata = replace(extraction.metadata, duration=claimed_duration)
+        formats = (
+            MediaFormat(
+                format_id="18",
+                ext="mp4",
+                vcodec="avc1",
+                acodec="mp4a",
+                duration=12.5,
+            ),
+        )
+        selection = select_formats_by_id(formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        result = DownloadResult(
+            metadata=metadata,
+            selection=selection,
+            output_dir=directory.resolve(),
+            files=(
+                DownloadedFile(
+                    format=formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                ),
+            ),
+        )
+
+        processed = process_download(result, strict_duration_drift=True)
+
+        expected_reference = DurationReference(
+            12.5,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+        assert workflow.validate_calls[0][1]["duration_reference"] == expected_reference
+        assert workflow.validate_calls[0][1]["strict_duration_drift"] is True
+        assert processed.operation == "none"
 
     def test_process_download_noop_validation_failure_preserves_source(
         self, workflow: FakeWorkflow, tmp_path: Path
@@ -2009,3 +2688,535 @@ class TestFFmpegValidationIntegration:
         assert source.read_bytes() == b"downloaded source bytes"
         assert output_dir.exists()
         assert list(output_dir.iterdir()) == []
+
+
+class TestExtractorMetadataDiagnosticsIntegration:
+    @staticmethod
+    def _format_extraction(
+        *,
+        width: int | None = 427,
+        height: int | None = 240,
+        vcodec: str | None = "avc1",
+        acodec: str | None = "mp4a",
+        format_id: str = "18",
+    ) -> ExtractionResult:
+        base = make_extraction()
+        fmt = MediaFormat(
+            format_id=format_id,
+            ext="mp4",
+            width=width,
+            height=height,
+            vcodec=vcodec,
+            acodec=acodec,
+        )
+        return ExtractionResult(metadata=base.metadata, formats=(fmt,))
+
+    @staticmethod
+    def _enable_real_validation(
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+    ) -> None:
+        monkeypatch.setattr(downloader_module, "find_ffprobe", mock_ffprobe.find)
+        monkeypatch.setattr(downloader_module, "validate_media", validation_module.validate_media)
+
+    @pytest.mark.parametrize(
+        (
+            "expected_width",
+            "expected_height",
+            "actual_width",
+            "actual_height",
+            "outcome",
+        ),
+        [
+            (427, 240, 426, 240, MetadataOutcome.DIFFERENT),
+            (853, 480, 852, 480, MetadataOutcome.DIFFERENT),
+            (426, 240, 426, 240, MetadataOutcome.MATCH),
+        ],
+    )
+    def test_downloader_publishes_with_resolution_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+        expected_width: int,
+        expected_height: int,
+        actual_width: int,
+        actual_height: int,
+        outcome: MetadataOutcome,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=expected_width,
+            height=expected_height,
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=actual_width, height=actual_height),
+                    audio_stream(1),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert [entry.name for entry in output_dir.iterdir()] == [result.primary_path.name]
+        assert len(result.resolution_checks) == 1
+        check = result.resolution_checks[0]
+        assert check.outcome is outcome
+        assert check.source is MetadataSource.FORMAT
+        assert check.expected_width == expected_width
+        assert check.expected_height == expected_height
+        assert check.actual_width == actual_width
+        assert check.actual_height == actual_height
+
+    @pytest.mark.parametrize(
+        ("expected_video", "actual_video", "outcome"),
+        [
+            ("vp09.00.31.08", "vp9", MetadataOutcome.MATCH),
+            ("vp08.00.41.08", "vp8", MetadataOutcome.MATCH),
+            ("vc-1", "vc1", MetadataOutcome.MATCH),
+            ("hevc", "h264", MetadataOutcome.DIFFERENT),
+            ("custom", "h264", MetadataOutcome.UNVERIFIABLE),
+            ("avc1", None, MetadataOutcome.UNVERIFIABLE),
+        ],
+    )
+    def test_downloader_publishes_with_codec_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+        expected_video: str,
+        actual_video: str | None,
+        outcome: MetadataOutcome,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=426,
+            height=240,
+            vcodec=expected_video,
+            acodec="mp4a",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name=actual_video, width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.outcome is outcome
+        assert video_check.source is MetadataSource.FORMAT
+        assert video_check.expected == expected_video
+        assert video_check.actual == actual_video
+        audio_check = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
+
+    @pytest.mark.parametrize(
+        (
+            "extractor_vcodec",
+            "extractor_acodec",
+            "actual_layout",
+            "video_outcome",
+            "video_expected",
+            "video_actual",
+            "audio_outcome",
+            "audio_expected",
+            "audio_actual",
+        ),
+        [
+            (
+                "avc1",
+                "mp4a",
+                "video-only",
+                MetadataOutcome.MATCH,
+                True,
+                True,
+                MetadataOutcome.DIFFERENT,
+                True,
+                False,
+            ),
+            (
+                "avc1",
+                "mp4a",
+                "audio-only",
+                MetadataOutcome.DIFFERENT,
+                True,
+                False,
+                MetadataOutcome.MATCH,
+                True,
+                True,
+            ),
+            (
+                "avc1",
+                "none",
+                "muxed",
+                MetadataOutcome.MATCH,
+                True,
+                True,
+                MetadataOutcome.DIFFERENT,
+                False,
+                True,
+            ),
+            (
+                "none",
+                "mp4a",
+                "muxed",
+                MetadataOutcome.DIFFERENT,
+                False,
+                True,
+                MetadataOutcome.MATCH,
+                True,
+                True,
+            ),
+        ],
+        ids=[
+            "muxed-metadata-actual-video-only",
+            "muxed-metadata-actual-audio-only",
+            "video-only-metadata-actual-muxed",
+            "audio-only-metadata-actual-muxed",
+        ],
+    )
+    def test_downloader_publishes_with_extractor_stream_presence_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+        extractor_vcodec: str,
+        extractor_acodec: str,
+        actual_layout: str,
+        video_outcome: MetadataOutcome,
+        video_expected: bool,
+        video_actual: bool,
+        audio_outcome: MetadataOutcome,
+        audio_expected: bool,
+        audio_actual: bool,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=426,
+            height=240,
+            vcodec=extractor_vcodec,
+            acodec=extractor_acodec,
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        if actual_layout == "video-only":
+            streams = [video_stream(0, width=426, height=240)]
+        elif actual_layout == "audio-only":
+            streams = [audio_stream(0, codec_name="aac")]
+        else:
+            streams = [
+                video_stream(0, width=426, height=240),
+                audio_stream(1, codec_name="aac"),
+            ]
+        mock_ffprobe.set_payload(probe_payload(streams=streams))
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert [entry.name for entry in output_dir.iterdir()] == [result.primary_path.name]
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is video_outcome
+        assert checks["video"].expected_present is video_expected
+        assert checks["video"].actual_present is video_actual
+        assert checks["video"].source is MetadataSource.FORMAT
+        assert checks["audio"].outcome is audio_outcome
+        assert checks["audio"].expected_present is audio_expected
+        assert checks["audio"].actual_present is audio_actual
+        assert checks["audio"].source is MetadataSource.FORMAT
+
+    def test_downloader_unknown_extractor_codec_presence_is_unverifiable_and_publishes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=426,
+            height=240,
+            vcodec="unknown",
+            acodec="unknown",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert len(result.stream_presence_checks) == 2
+        for check in result.stream_presence_checks:
+            assert check.expected_present is None
+            assert check.actual_present is True
+            assert check.outcome is MetadataOutcome.UNVERIFIABLE
+            assert check.source is MetadataSource.FORMAT
+
+    def test_downloader_unrecognized_extractor_codec_publishes_with_diagnostic(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=426,
+            height=240,
+            vcodec="weirdvideo",
+            acodec="mp4a",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert [entry.name for entry in output_dir.iterdir()] == [result.primary_path.name]
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.expected == "weirdvideo"
+        assert video_check.actual == "h264"
+        assert video_check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert video_check.source is MetadataSource.FORMAT
+        audio_check = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
+
+    def test_downloader_missing_extractor_codec_metadata_invents_no_presence_requirement(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=None,
+            height=None,
+            vcodec=None,
+            acodec=None,
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert result.stream_presence_checks == ()
+
+    def test_process_download_noop_records_extractor_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        tmp_path: Path,
+    ) -> None:
+        extraction = self._format_extraction(
+            width=427,
+            height=240,
+            vcodec="vp09.00.31.08",
+            acodec="mp4a.40.2",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        directory = tmp_path / "downloads"
+        source = make_file(directory / "Video.mp4", b"downloaded source bytes")
+        result = DownloadResult(
+            metadata=extraction.metadata,
+            selection=selection,
+            output_dir=directory.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                ),
+            ),
+        )
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, codec_name="vp9", width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        monkeypatch.setattr(ffmpeg_module, "validate_media", validation_module.validate_media)
+
+        processed = process_download(result)
+
+        assert processed.operation == "none"
+        assert processed.path == source
+        assert processed.resolution_check is not None
+        assert processed.resolution_check.outcome is MetadataOutcome.DIFFERENT
+        assert processed.resolution_check.source is MetadataSource.FORMAT
+        video_check = next(check for check in processed.codec_checks if check.stream == "video")
+        assert video_check.outcome is MetadataOutcome.MATCH
+        audio_check = next(check for check in processed.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
+        presence = {check.stream: check for check in processed.stream_presence_checks}
+        assert presence["video"].outcome is MetadataOutcome.MATCH
+        assert presence["video"].expected_present is True
+        assert presence["video"].actual_present is True
+        assert presence["audio"].outcome is MetadataOutcome.MATCH
+        assert presence["audio"].expected_present is True
+        assert presence["audio"].actual_present is True
+
+    def test_merge_propagates_extractor_diagnostics_to_processed_media(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        workflow.validated_media = SimpleNamespace(
+            has_video=True,
+            has_audio=True,
+            video_streams=workflow.source_inspection.video_streams,
+            audio_streams=workflow.source_inspection.audio_streams,
+            size_bytes=len(workflow.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
+        )
+        extraction = make_extraction()
+        selection = select_formats_by_id(extraction.formats, "137+140")
+        video = make_file(tmp_path / "source" / "Talk.f137.mp4", b"video source bytes")
+        audio = make_file(tmp_path / "source" / "Talk.f140.m4a", b"audio source bytes")
+        output_dir = tmp_path / "output"
+
+        processed = merge_video_audio(
+            video,
+            audio,
+            selection=selection,
+            output_dir=output_dir,
+        )
+
+        assert processed.resolution_check is resolution_check
+        assert processed.codec_checks == (codec_check,)
+        assert processed.stream_presence_checks == (presence_check,)
+        kwargs = workflow.validate_calls[0][1]
+        assert kwargs["metadata_expectations"] == MetadataExpectations(
+            width=64,
+            height=48,
+            video_codec="avc1",
+            audio_codec="mp4a",
+            source=MetadataSource.FORMAT,
+        )
+
+    def test_remux_preserves_source_measured_exact_expectations(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        source = make_file(tmp_path / "source" / "Archive.mp4", b"source bytes")
+        output_dir = tmp_path / "output"
+        workflow.source_inspection = SimpleNamespace(
+            has_video=True,
+            has_audio=True,
+            video_streams=(object(),),
+            audio_streams=(object(),),
+            duration=4.0,
+            width=64,
+            height=48,
+            video_codec="h264",
+            audio_codec="aac",
+        )
+        workflow.validated_media = SimpleNamespace(
+            has_video=True,
+            has_audio=True,
+            video_streams=workflow.source_inspection.video_streams,
+            audio_streams=workflow.source_inspection.audio_streams,
+            size_bytes=len(workflow.content),
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            resolution_check=None,
+            codec_checks=(),
+        )
+
+        processed = remux_media(
+            source,
+            container="mkv",
+            output_dir=output_dir,
+        )
+
+        kwargs = workflow.validate_calls[0][1]
+        assert kwargs["expected_duration"] == 4.0
+        assert kwargs["expected_width"] == 64
+        assert kwargs["expected_height"] == 48
+        assert kwargs["expected_video_codec"] == "h264"
+        assert kwargs["expected_audio_codec"] == "aac"
+        assert "metadata_expectations" not in kwargs
+        assert processed.operation == "remux"
+        assert processed.path.is_file()

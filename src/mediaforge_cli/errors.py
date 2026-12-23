@@ -29,6 +29,7 @@ __all__ = [
     "InvalidMediaFormatError",
     "InvalidQualityError",
     "InvalidURLError",
+    "MediaCompletenessError",
     "MediaForgeError",
     "MediaNotFoundError",
     "MediaUnavailableError",
@@ -169,6 +170,18 @@ class InvalidMediaFormatError(OutputValidationError, FFmpegExecutionError):
     :class:`FFmpegExecutionError` so FFprobe process failures caused by
     corrupt or invalid media keep the existing command, returncode, and
     stderr context and remain catchable as :class:`FFmpegExecutionError`.
+    """
+
+
+class MediaCompletenessError(OutputValidationError):
+    """Raised when a valid output's completeness cannot be verified.
+
+    A decodable file whose duration FFprobe cannot report is not a bad media
+    format and not a duration mismatch: the file may be perfectly playable,
+    but duration-based completeness cannot be established. This error type
+    keeps that outcome distinct from :class:`InvalidMediaFormatError` (the
+    media itself is invalid) and from an ordinary duration mismatch (the
+    media was measured and disagreed with the reference).
     """
 
 

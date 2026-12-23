@@ -34,6 +34,7 @@ from typing import Any
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
+from mediaforge_cli._codecs import canonical_codec
 from mediaforge_cli._diagnostics import (
     NETWORK_PATTERNS as _NETWORK_PATTERNS,
     REDIRECT_DETAIL as _REDIRECT_DETAIL,
@@ -41,8 +42,6 @@ from mediaforge_cli._diagnostics import (
     add_cleanup_notes as _add_cleanup_notes,
     clean_message as _clean_message,
     cleanup_error_text as _cleanup_error_text,
-    codec_expectation as _codec_expectation,
-    codec_name_expectation as _codec_name_expectation,
     collect_messages as _collect_messages,
     iter_exception_chain as _iter_exception_chain,
     validate_timeout as _validate_timeout,
@@ -81,6 +80,15 @@ from mediaforge_cli.extraction import (
     validate_media_url,
     validate_socket_timeout,
 )
+from mediaforge_cli.duration import (
+    DEFAULT_METADATA_DRIFT_LIMIT,
+    ContainerTimelineCheck,
+    DurationCheck,
+    DurationExactness,
+    DurationReference,
+    DurationSource,
+    StreamDurationCheck,
+)
 from mediaforge_cli.filenames import (
     DEFAULT_FILENAME_STEM,
     MAX_FILENAME_BYTES,
@@ -91,7 +99,24 @@ from mediaforge_cli.filenames import (
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.progress import DownloadProgressCallback, parse_ytdlp_progress
-from mediaforge_cli.validation import find_ffprobe, inspect_media, validate_media
+from mediaforge_cli.validation import (
+    STREAM_DURATION_TOLERANCE,
+    CodecCheck,
+    ContainerCheck,
+    ContainerProvenance,
+    MetadataSource,
+    ResolutionCheck,
+    StreamPresenceCheck,
+    _container_label_recognized,
+    _container_labels_compatible,
+    _container_metadata_outcome,
+    _format_metadata_expectations,
+    _inspection_container_label,
+    _validate_duration_tolerance,
+    find_ffprobe,
+    inspect_media,
+    validate_media,
+)
 
 __all__ = [
     "DownloadResult",
@@ -104,6 +129,30 @@ _UNKNOWN_EXTENSION_RESERVE_BYTES = 16
 _SEPARATE_STEM_RESERVE_BYTES = 64
 _FORMAT_TOKEN_MAX_BYTES = 40
 _WORKSPACE_PREFIX = ".mediaforge-cli-download-"
+
+_DETECTED_CONTAINER_EXTENSIONS: dict[str, str] = {
+    "mp4": "mp4",
+    "m4v": "mp4",
+    "m4b": "mp4",
+    "mov": "mov",
+    "m4a": "m4a",
+    "mkv": "mkv",
+    "matroska": "mkv",
+    "webm": "webm",
+    "mpegts": "ts",
+    "ts": "ts",
+    "m2ts": "m2ts",
+    "mts": "mts",
+    "mp3": "mp3",
+    "aac": "aac",
+    "ogg": "ogg",
+    "oga": "oga",
+    "ogv": "ogv",
+    "flac": "flac",
+    "wav": "wav",
+    "flv": "flv",
+    "avi": "avi",
+}
 
 _URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
@@ -211,6 +260,27 @@ _UNSUPPORTED_URL_PATTERNS = (
     "no extractor found",
 )
 
+_CONTAINER_IDENTIFIER_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+def _normalize_downloaded_container(value: str) -> str | None:
+    """Normalize a downloaded-file container identifier safely.
+
+    Leading dots and surrounding whitespace are tolerated for compatibility
+    with extension-like inputs such as ``".mp4"``. Dot-only, path-like,
+    whitespace-containing, and otherwise non-identifier values return
+    ``None`` instead of being normalized into empty or ambiguous evidence.
+    """
+    cleaned = value.strip().lower()
+    if not cleaned or "/" in cleaned or "\\" in cleaned:
+        return None
+    normalized = cleaned.lstrip(".")
+    if not normalized or not normalized.isascii() or not normalized[0].isalnum():
+        return None
+    if any(character not in _CONTAINER_IDENTIFIER_CHARS for character in normalized):
+        return None
+    return normalized
+
 
 @dataclass(frozen=True, slots=True)
 class DownloadedFile:
@@ -220,11 +290,18 @@ class DownloadedFile:
         format: The selected format that was downloaded into the file.
         path: Absolute path to the verified output file.
         size_bytes: Actual size of the downloaded file in bytes.
+        container: Actual container label confirmed by FFprobe, when the
+            published output container is confirmed.
+        container_provenance: How the published container was established.
+            ``None`` preserves the legacy behavior for manually constructed
+            results whose provenance is unspecified.
     """
 
     format: MediaFormat
     path: Path
     size_bytes: int
+    container: str | None = None
+    container_provenance: ContainerProvenance | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.format, MediaFormat):
@@ -239,6 +316,28 @@ class DownloadedFile:
             or self.size_bytes <= 0
         ):
             raise DownloadError("Downloaded file size_bytes must be a positive integer")
+        if self.container is not None:
+            if not isinstance(self.container, str):
+                raise DownloadError("Downloaded file container must be a string or None")
+            normalized_container = _normalize_downloaded_container(self.container)
+            if normalized_container is None:
+                raise DownloadError(
+                    "Downloaded file container must be a valid container identifier or None"
+                )
+            if normalized_container != self.container:
+                object.__setattr__(self, "container", normalized_container)
+        if self.container_provenance is not None:
+            if not isinstance(self.container_provenance, ContainerProvenance):
+                raise DownloadError(
+                    "Downloaded file container_provenance must be a ContainerProvenance or None"
+                )
+            if (
+                self.container_provenance is ContainerProvenance.CONFIRMED
+                and self.container is None
+            ):
+                raise DownloadError(
+                    "A confirmed downloaded-file container requires a container label"
+                )
 
     @property
     def is_video(self) -> bool:
@@ -265,6 +364,42 @@ class DownloadResult:
         output_dir: Absolute destination directory containing the outputs.
         files: Verified downloaded files in selection order (video, then audio).
         completed: Whether the download operation completed successfully.
+        duration_checks: Duration comparisons performed for the downloaded
+            files, in selection order. Under the default policy an
+            approximate reference difference is accepted and reported as
+            metadata drift; exact references and strict duration mode
+            mismatches raise before a result is returned.
+        stream_checks: Video/audio duration diagnostics recorded for the
+            downloaded files, in selection order. A check whose outcome is
+            :attr:`StreamDurationOutcome.DIFFERENT` records that the file's
+            streams differ in duration; it is informational unless strict
+            stream-duration validation was requested.
+        container_timeline_checks: Container-duration versus stream-timeline
+            diagnostics recorded for the downloaded files, in selection
+            order. Discrepancies are diagnostic by default and do not
+            prevent publication.
+        duration_references: Exact duration references selected for the
+            downloaded files, in selection order. Preserved so no-op
+            processing revalidates against the same reference provenance
+            instead of reconstructing a different metadata reference.
+        resolution_checks: Diagnostic comparisons of extractor-derived
+            expected dimensions with actual FFprobe dimensions, in selection
+            order. Differences or unavailable evidence never fail a default
+            download; explicit and source-measured validation remain fatal
+            in their own paths.
+        codec_checks: Diagnostic comparisons of extractor-derived codec
+            names with actual FFprobe codec names, in selection order.
+            Equivalent aliases are normalized; differences or unverifiable
+            extractor codec evidence never fail a default download.
+        stream_presence_checks: Diagnostic comparisons of extractor-derived
+            video/audio stream presence with actual FFprobe stream presence,
+            in selection order. Differences or uncertain extractor codec
+            evidence never fail a default download.
+        container_checks: Diagnostic comparisons of extractor container
+            metadata (``format.ext``) with the container detected from each
+            downloaded artifact by FFprobe, in selection order. A
+            disagreement or unavailable actual container never fails a
+            default download; it is reported instead.
     """
 
     metadata: MediaMetadata
@@ -272,6 +407,14 @@ class DownloadResult:
     output_dir: Path
     files: tuple[DownloadedFile, ...]
     completed: bool = True
+    duration_checks: tuple[DurationCheck, ...] = ()
+    stream_checks: tuple[StreamDurationCheck, ...] = ()
+    container_timeline_checks: tuple[ContainerTimelineCheck, ...] = ()
+    duration_references: tuple[DurationReference, ...] = ()
+    resolution_checks: tuple[ResolutionCheck, ...] = ()
+    codec_checks: tuple[CodecCheck, ...] = ()
+    stream_presence_checks: tuple[StreamPresenceCheck, ...] = ()
+    container_checks: tuple[ContainerCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, MediaMetadata):
@@ -293,6 +436,64 @@ class DownloadResult:
                 )
         if not isinstance(self.completed, bool):
             raise DownloadError("Download result completed must be a boolean")
+        if not isinstance(self.duration_checks, tuple):
+            raise DownloadError("Download result duration_checks must be a tuple")
+        for check in self.duration_checks:
+            if not isinstance(check, DurationCheck):
+                raise DownloadError(
+                    "Download result duration_checks must contain DurationCheck instances"
+                )
+        if not isinstance(self.stream_checks, tuple):
+            raise DownloadError("Download result stream_checks must be a tuple")
+        for check in self.stream_checks:
+            if not isinstance(check, StreamDurationCheck):
+                raise DownloadError(
+                    "Download result stream_checks must contain StreamDurationCheck instances"
+                )
+        if not isinstance(self.container_timeline_checks, tuple):
+            raise DownloadError("Download result container_timeline_checks must be a tuple")
+        for check in self.container_timeline_checks:
+            if not isinstance(check, ContainerTimelineCheck):
+                raise DownloadError(
+                    "Download result container_timeline_checks must contain "
+                    "ContainerTimelineCheck instances"
+                )
+        if not isinstance(self.duration_references, tuple):
+            raise DownloadError("Download result duration_references must be a tuple")
+        for reference in self.duration_references:
+            if not isinstance(reference, DurationReference):
+                raise DownloadError(
+                    "Download result duration_references must contain DurationReference instances"
+                )
+        if not isinstance(self.resolution_checks, tuple):
+            raise DownloadError("Download result resolution_checks must be a tuple")
+        for check in self.resolution_checks:
+            if not isinstance(check, ResolutionCheck):
+                raise DownloadError(
+                    "Download result resolution_checks must contain ResolutionCheck instances"
+                )
+        if not isinstance(self.codec_checks, tuple):
+            raise DownloadError("Download result codec_checks must be a tuple")
+        for check in self.codec_checks:
+            if not isinstance(check, CodecCheck):
+                raise DownloadError(
+                    "Download result codec_checks must contain CodecCheck instances"
+                )
+        if not isinstance(self.stream_presence_checks, tuple):
+            raise DownloadError("Download result stream_presence_checks must be a tuple")
+        for check in self.stream_presence_checks:
+            if not isinstance(check, StreamPresenceCheck):
+                raise DownloadError(
+                    "Download result stream_presence_checks must contain "
+                    "StreamPresenceCheck instances"
+                )
+        if not isinstance(self.container_checks, tuple):
+            raise DownloadError("Download result container_checks must be a tuple")
+        for check in self.container_checks:
+            if not isinstance(check, ContainerCheck):
+                raise DownloadError(
+                    "Download result container_checks must contain ContainerCheck instances"
+                )
 
     @property
     def paths(self) -> tuple[Path, ...]:
@@ -345,6 +546,13 @@ class _DownloadPlan:
     artifact_prefix: str
     final_stem: str
     extension: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PublicationResolution:
+    extension: str | None
+    container: str | None
+    provenance: ContainerProvenance
 
 
 class _SilentLogger:
@@ -535,11 +743,18 @@ def _prepare_output_directory(directory: Path) -> None:
 
 
 def _check_disk_space(directory: Path, selection: FormatSelection) -> None:
+    """Reject only when known exact selected sizes exceed free space.
+
+    ``MediaFormat.filesize`` is a known exact byte count and remains a hard
+    preflight requirement. ``filesize_approx`` is an extractor estimate, so
+    an approximate-only selection is not treated as proof that a download
+    cannot fit; filesystem out-of-space errors during the transfer are still
+    classified as ``DiskSpaceError``.
+    """
     required = 0
     for fmt in selection.formats:
-        estimated = fmt.estimated_size
-        if estimated is not None:
-            required += estimated
+        if fmt.filesize is not None:
+            required += fmt.filesize
     if required <= 0:
         return
 
@@ -654,6 +869,16 @@ def _build_download_options(
         # the download instead, so an incomplete output is never reported as a
         # complete one.
         "skip_unavailable_fragments": False,
+        # yt-dlp's API defaults leave both retry counters at 0 (its CLI uses 10),
+        # so a single transient failure fails the whole download. ``retries``
+        # covers HTTP transfer failures, including a body shorter than its
+        # Content-Length, which is resumed with a Range request where the server
+        # supports it; ``fragment_retries`` covers per-fragment errors such as a
+        # temporary HTTP error. Both match yt-dlp's own CLI defaults, and a
+        # fragment that keeps failing still fails the download once the retries
+        # are exhausted.
+        "retries": 10,
+        "fragment_retries": 10,
         # Keep yt-dlp post-download fixups disabled: MediaForge performs the
         # HLS MPEG-TS container correction itself with explicit local protocol
         # restrictions and configured executable paths.
@@ -1102,24 +1327,278 @@ def _reserve_destination_path(
     )
 
 
+def _source_file_extension(path: Path) -> str | None:
+    raw_extension = path.suffix.lstrip(".")
+    if not raw_extension:
+        return None
+    try:
+        return normalize_extension(raw_extension)
+    except FilenameError:
+        return None
+
+
+_WEBM_VIDEO_CODECS = frozenset({"vp8", "vp9", "av1"})
+_WEBM_AUDIO_CODECS = frozenset({"vorbis", "opus"})
+
+
+def _inspection_stream_presence(inspection: object, stream: str) -> bool | None:
+    direct = getattr(inspection, f"has_{stream}", None)
+    if isinstance(direct, bool):
+        return direct
+    typed = getattr(inspection, f"{stream}_streams", None)
+    if isinstance(typed, tuple):
+        return bool(typed)
+    streams = getattr(inspection, "streams", None)
+    if isinstance(streams, tuple):
+        for item in streams:
+            if stream == "video":
+                is_stream = getattr(item, "is_video", None)
+                if isinstance(is_stream, bool):
+                    if is_stream:
+                        return True
+                elif getattr(item, "codec_type", None) == "video":
+                    return True
+            else:
+                is_stream = getattr(item, "is_audio", None)
+                if isinstance(is_stream, bool):
+                    if is_stream:
+                        return True
+                elif getattr(item, "codec_type", None) == "audio":
+                    return True
+        return False
+    return None
+
+
+def _stream_codec_name(item: object) -> str | None:
+    codec = getattr(item, "codec_name", None)
+    if isinstance(codec, str) and codec.strip():
+        return codec
+    return None
+
+
+def _inspection_stream_is_relevant(
+    item: object,
+    stream: str,
+    *,
+    typed: bool,
+) -> bool:
+    if stream == "video":
+        if getattr(item, "attached_pic", False) is True:
+            return False
+        is_stream = getattr(item, "is_video", None)
+        if isinstance(is_stream, bool):
+            return is_stream
+    else:
+        is_stream = getattr(item, "is_audio", None)
+        if isinstance(is_stream, bool):
+            return is_stream
+    codec_type = getattr(item, "codec_type", None)
+    if isinstance(codec_type, str) and codec_type.strip():
+        return codec_type.strip().lower() == stream
+    return typed
+
+
+def _inspection_stream_codecs(
+    inspection: object,
+    stream: str,
+) -> tuple[str | None, ...] | None:
+    """Return all relevant stream codecs, or ``None`` when not represented.
+
+    Per-stream collections take precedence over raw stream lists so every
+    playable stream is checked. Raw collections are filtered to the requested
+    media type and exclude non-playable attached artwork.
+    """
+    typed_streams = getattr(inspection, f"{stream}_streams", None)
+    if isinstance(typed_streams, tuple):
+        return tuple(
+            _stream_codec_name(item)
+            for item in typed_streams
+            if _inspection_stream_is_relevant(item, stream, typed=True)
+        )
+    streams = getattr(inspection, "streams", None)
+    if isinstance(streams, tuple):
+        return tuple(
+            _stream_codec_name(item)
+            for item in streams
+            if _inspection_stream_is_relevant(item, stream, typed=False)
+        )
+    return None
+
+
+def _inspection_primary_codec(inspection: object, stream: str) -> str | None:
+    value = getattr(inspection, f"{stream}_codec", None)
+    if isinstance(value, str) and value.strip():
+        return value
+    primary = getattr(inspection, f"primary_{stream}_stream", None)
+    if primary is not None:
+        codec = getattr(primary, "codec_name", None)
+        if isinstance(codec, str) and codec.strip():
+            return codec
+    return None
+
+
+def _inspection_audio_only(inspection: object) -> bool:
+    return (
+        _inspection_stream_presence(inspection, "video") is False
+        and _inspection_stream_presence(inspection, "audio") is True
+    )
+
+
+def _inspection_webm_compatible(inspection: object) -> bool:
+    """Whether every relevant stream uses a WebM-compatible codec.
+
+    Missing, unknown, or unverifiable stream information is treated
+    conservatively so an unconfirmed layout is never published as WebM.
+    """
+    has_video = _inspection_stream_presence(inspection, "video")
+    has_audio = _inspection_stream_presence(inspection, "audio")
+    if has_video is None or has_audio is None or (not has_video and not has_audio):
+        return False
+    for stream, present, allowed in (
+        ("video", has_video, _WEBM_VIDEO_CODECS),
+        ("audio", has_audio, _WEBM_AUDIO_CODECS),
+    ):
+        codecs = _inspection_stream_codecs(inspection, stream)
+        if codecs is None:
+            if not present:
+                continue
+            primary = _inspection_primary_codec(inspection, stream)
+            if primary is None or canonical_codec(primary) not in allowed:
+                return False
+            continue
+        if not codecs:
+            if present:
+                return False
+            continue
+        for codec in codecs:
+            if codec is None or canonical_codec(codec) not in allowed:
+                return False
+    return True
+
+
+def _download_publication_resolution(
+    plan: _DownloadPlan,
+    inspection: object | None,
+    source: Path,
+) -> _PublicationResolution:
+    """Choose a safe destination suffix and record container provenance.
+
+    Extractor ``format.ext`` is metadata, not proof of the downloaded
+    container. When FFprobe reliably identifies a recognized actual container,
+    that container and the inspected stream layout determine the published
+    suffix. A fallback extractor or artifact suffix is used only when the
+    actual container cannot be reliably established, and the returned
+    provenance prevents that fallback from becoming a fatal no-op container
+    expectation.
+    """
+    expected = plan.extension
+    source_extension = _source_file_extension(source)
+    fallback_extension = expected if expected is not None else source_extension
+    actual = _inspection_container_label(inspection)
+
+    if actual is None or not _container_label_recognized(actual):
+        if fallback_extension is not None:
+            return _PublicationResolution(
+                extension=fallback_extension,
+                container=None,
+                provenance=ContainerProvenance.FALLBACK,
+            )
+        return _PublicationResolution(
+            extension=None,
+            container=None,
+            provenance=ContainerProvenance.UNKNOWN,
+        )
+
+    canonical_extension = _DETECTED_CONTAINER_EXTENSIONS.get(actual)
+    if canonical_extension is None:
+        if fallback_extension is not None and _container_labels_compatible(
+            fallback_extension, actual
+        ):
+            return _PublicationResolution(
+                extension=fallback_extension,
+                container=actual,
+                provenance=ContainerProvenance.CONFIRMED,
+            )
+        return _PublicationResolution(
+            extension=None,
+            container=actual,
+            provenance=ContainerProvenance.CONFIRMED,
+        )
+
+    if _container_labels_compatible(actual, "mp4"):
+        # Actual MP4-family media containing video must not be published as
+        # .m4a. Audio-only MP4 media may keep the specialized .m4a suffix
+        # when the extractor or artifact indicated it.
+        if _inspection_audio_only(inspection):
+            if (
+                expected == "m4a"
+                or (expected is None and source_extension == "m4a")
+                or actual == "m4a"
+            ):
+                return _PublicationResolution(
+                    extension="m4a",
+                    container=actual,
+                    provenance=ContainerProvenance.CONFIRMED,
+                )
+        return _PublicationResolution(
+            extension="mp4",
+            container=actual,
+            provenance=ContainerProvenance.CONFIRMED,
+        )
+
+    if _container_labels_compatible(actual, "mkv"):
+        desired = expected if expected is not None else source_extension
+        if actual == "webm":
+            video_presence = _inspection_stream_presence(inspection, "video")
+            audio_presence = _inspection_stream_presence(inspection, "audio")
+            if (video_presence is None and audio_presence is None) or (
+                _inspection_webm_compatible(inspection)
+            ):
+                return _PublicationResolution(
+                    extension="webm",
+                    container=actual,
+                    provenance=ContainerProvenance.CONFIRMED,
+                )
+            return _PublicationResolution(
+                extension="mkv",
+                container=actual,
+                provenance=ContainerProvenance.CONFIRMED,
+            )
+        if desired == "webm" and _inspection_webm_compatible(inspection):
+            return _PublicationResolution(
+                extension="webm",
+                container=actual,
+                provenance=ContainerProvenance.CONFIRMED,
+            )
+        return _PublicationResolution(
+            extension="mkv",
+            container=actual,
+            provenance=ContainerProvenance.CONFIRMED,
+        )
+
+    return _PublicationResolution(
+        extension=canonical_extension,
+        container=actual,
+        provenance=ContainerProvenance.CONFIRMED,
+    )
+
+
 def _publish_one_download(
     downloaded: DownloadedFile,
     plan: _DownloadPlan,
     directory: Path,
     published: list[Path],
+    *,
+    resolution: _PublicationResolution,
+    unknown_extension: bool,
 ) -> DownloadedFile:
     source = downloaded.path
-    if plan.extension is None:
-        extension = normalize_extension(source.suffix)
-        unknown_extension = True
-    else:
-        extension = plan.extension
-        unknown_extension = False
+    extension = resolution.extension
     candidate = _reserve_destination_path(
         directory,
         plan.final_stem,
-        extension,
-        unknown_extension=unknown_extension,
+        extension or "",
+        unknown_extension=unknown_extension or not extension,
     )
     try:
         os.replace(source, candidate)
@@ -1133,6 +1612,8 @@ def _publish_one_download(
         format=downloaded.format,
         path=candidate,
         size_bytes=downloaded.size_bytes,
+        container=resolution.container,
+        container_provenance=resolution.provenance,
     )
 
 
@@ -1141,27 +1622,68 @@ def _publish_downloads(
     plans: tuple[_DownloadPlan, ...],
     directory: Path,
     published: list[Path],
+    *,
+    resolutions: tuple[_PublicationResolution, ...],
+    unknown_extensions: tuple[bool, ...],
 ) -> list[DownloadedFile]:
     return [
-        _publish_one_download(item, plan, directory, published)
-        for item, plan in zip(downloaded_files, plans, strict=True)
+        _publish_one_download(
+            item,
+            plan,
+            directory,
+            published,
+            resolution=resolution,
+            unknown_extension=unknown_extension,
+        )
+        for item, plan, resolution, unknown_extension in zip(
+            downloaded_files,
+            plans,
+            resolutions,
+            unknown_extensions,
+            strict=True,
+        )
     ]
+
+
+def _duration_reference(
+    metadata: MediaMetadata,
+    fmt: MediaFormat,
+) -> DurationReference | None:
+    """Choose the duration reference available for a format.
+
+    A duration reported on the selected format is treated as approximate.
+    yt-dlp does not define ``duration`` as a standard format field, and the
+    extractors that populate it copy item-level webpage or API metadata onto
+    the format rather than measuring the rendition, so it cannot be assumed
+    exact. The extractor's item-level duration is also approximate. When
+    neither is available no duration expectation is applied at all. Callers
+    with a verified exact rendition duration can pass
+    :class:`~mediaforge_cli.duration.DurationReference` directly to
+    :func:`~mediaforge_cli.validation.validate_media`.
+    """
+    if fmt.duration is not None:
+        return DurationReference(
+            fmt.duration,
+            source=DurationSource.FORMAT,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+    if metadata.duration is not None:
+        return DurationReference(
+            metadata.duration,
+            source=DurationSource.WEBPAGE,
+            exactness=DurationExactness.APPROXIMATE,
+        )
+    return None
 
 
 def _format_validation_expectations(metadata: MediaMetadata, fmt: MediaFormat) -> dict[str, Any]:
     expectations: dict[str, Any] = {}
-    if metadata.duration is not None:
-        expectations["expected_duration"] = metadata.duration
-    if fmt.width is not None:
-        expectations["expected_width"] = fmt.width
-    if fmt.height is not None:
-        expectations["expected_height"] = fmt.height
-    video_codec = _codec_name_expectation(fmt.vcodec)
-    if video_codec is not None:
-        expectations["expected_video_codec"] = video_codec
-    audio_codec = _codec_name_expectation(fmt.acodec)
-    if audio_codec is not None:
-        expectations["expected_audio_codec"] = audio_codec
+    reference = _duration_reference(metadata, fmt)
+    if reference is not None:
+        expectations["duration_reference"] = reference
+    metadata_expectations = _format_metadata_expectations(fmt)
+    if metadata_expectations is not None:
+        expectations["metadata_expectations"] = metadata_expectations
     return expectations
 
 
@@ -1228,6 +1750,10 @@ def download_media(
     ffmpeg_executable: str | os.PathLike[str] | None = None,
     process_timeout: float | None = None,
     proxy: str | None = None,
+    duration_drift_limit: float = DEFAULT_METADATA_DRIFT_LIMIT,
+    strict_duration_drift: bool = False,
+    stream_duration_tolerance: float = STREAM_DURATION_TOLERANCE,
+    strict_stream_durations: bool = False,
 ) -> DownloadResult:
     """Download the selected formats using yt-dlp and validate the outputs.
 
@@ -1260,11 +1786,22 @@ def download_media(
     :class:`DownloadResult` paths are final published paths.
 
     Every output is verified both as a filesystem artifact and with FFprobe
-    before the result is returned; expected audio/video streams and any known
-    format container are checked against the actual media. If any stream
-    fails, validation fails, or an output is missing, empty, partial, or
-    belongs to an unexpected format, the operation raises a domain error and
-    removes artifacts created by this call.
+    before the result is returned. At least one playable audio/video stream
+    and structural media integrity remain mandatory. The selected format's
+    extractor-derived codec names, dimensions, and stream presence are
+    compared with final FFprobe output as non-fatal diagnostics; a
+    mismatching extractor description does not reject a usable output.
+    Likewise, extractor ``format.ext`` is metadata rather than proof of the
+    downloaded container: the actual container detected by FFprobe determines
+    the safe published suffix whenever possible, and extractor/actual
+    container differences are recorded in ``container_checks``. If the
+    actual container cannot be verified, the extractor or downloaded-file
+    extension is retained conservatively without inventing a container, and
+    the check is recorded as unverifiable. Explicit container requirements
+    in :func:`validate_media`, merge/remux validation, and source-measured
+    remux checks remain strict and fatal. If any structural validation fails
+    or an output is missing, empty, partial, or unusable, the operation
+    raises a domain error and removes artifacts created by this call.
 
     Args:
         extraction: Extraction result containing metadata and formats.
@@ -1299,9 +1836,32 @@ def download_media(
             An explicit proxy is trusted infrastructure; target hostnames are
             still pre-validated, but proxy-side DNS/connection is outside
             socket pinning.
+        duration_drift_limit: Non-negative absolute difference limit in
+            seconds for approximate duration references such as webpage
+            metadata. Defaults to
+            :data:`~mediaforge_cli.duration.DEFAULT_METADATA_DRIFT_LIMIT`;
+            absolute differences above it are recorded as suspicious drift
+            with a warning instead of ordinary drift. It affects diagnostic
+            severity only under default settings.
+        strict_duration_drift: When ``True``, approximate duration
+            differences beyond the configured tolerance raise symmetrically
+            for shorter and longer media. Defaults to ``False`` because
+            duration differences alone are not proof of corruption.
+        stream_duration_tolerance: Non-negative tolerance in seconds for the
+            video/audio duration diagnostic. Defaults to one second.
+        strict_stream_durations: When ``True``, an audio/video duration
+            difference beyond ``stream_duration_tolerance`` raises instead of
+            being recorded as a diagnostic. Defaults to ``False`` because
+            legitimate audio tails and multi-track media can differ.
 
     Returns:
         A :class:`DownloadResult` describing verified downloaded files.
+        Accepted metadata drift, stream-duration diagnostics,
+        container-timeline diagnostics, extractor-derived stream-presence,
+        resolution, and codec comparisons, and extractor/actual container
+        comparisons are recorded in ``duration_checks``, ``stream_checks``,
+        ``container_timeline_checks``, ``stream_presence_checks``,
+        ``resolution_checks``, ``codec_checks``, and ``container_checks``.
 
     Raises:
         TypeError: If an argument has an invalid type.
@@ -1312,16 +1872,19 @@ def download_media(
             extraction result or the downloader reports a missing format.
         PermissionDeniedError: If the destination, output files, or FFprobe
             cannot be accessed or executed.
-        DiskSpaceError: If the known selected size exceeds free space or the
-            filesystem reports an out-of-space error.
+        DiskSpaceError: If the known exact selected size exceeds free space or
+            the filesystem reports an out-of-space error. Approximate
+            extractor size estimates do not block a download by themselves.
         FFmpegNotFoundError: If FFprobe cannot be located or started, or if
             FFmpeg cannot be located or started for required HLS container
             correction.
         FFmpegExecutionError: If FFprobe validation or the HLS container
             correction exits unsuccessfully or times out.
         OutputValidationError: If a downloaded file is not valid media or
-            does not satisfy its expected container, stream layout,
-            duration, resolution, or codec expectations.
+            fails an explicit duration, resolution, or source-measured
+            expectation. Extractor-derived stream-presence, resolution,
+            codec, and container differences are recorded as diagnostics
+            and do not raise by default.
         InterruptedDownloadError: If a download is cancelled, incomplete,
             empty, or leaves partial sidecars.
         AuthenticationRequiredError: If the source requires authentication.
@@ -1351,6 +1914,18 @@ def download_media(
     if ffmpeg_executable is not None and not isinstance(ffmpeg_executable, (str, os.PathLike)):
         raise TypeError("ffmpeg_executable must be a string, path-like object, or None")
     validated_process_timeout = _validate_timeout(process_timeout)
+    validated_drift_limit = _validate_duration_tolerance(
+        duration_drift_limit,
+        "duration_drift_limit",
+    )
+    if not isinstance(strict_duration_drift, bool):
+        raise TypeError("strict_duration_drift must be a boolean")
+    validated_stream_tolerance = _validate_duration_tolerance(
+        stream_duration_tolerance,
+        "stream_duration_tolerance",
+    )
+    if not isinstance(strict_stream_durations, bool):
+        raise TypeError("strict_stream_durations must be a boolean")
     ffprobe_path = find_ffprobe(ffprobe_executable)
 
     _prepare_output_directory(directory)
@@ -1365,6 +1940,16 @@ def download_media(
             validated_stem,
         )
         downloaded: list[DownloadedFile] = []
+        duration_checks: list[DurationCheck] = []
+        stream_checks: list[StreamDurationCheck] = []
+        container_timeline_checks: list[ContainerTimelineCheck] = []
+        duration_references: list[DurationReference] = []
+        resolution_checks: list[ResolutionCheck] = []
+        codec_checks: list[CodecCheck] = []
+        stream_presence_checks: list[StreamPresenceCheck] = []
+        container_checks: list[ContainerCheck] = []
+        publication_resolutions: list[_PublicationResolution] = []
+        unknown_extensions: list[bool] = []
         for plan in plans:
             info = _execute_download(
                 url,
@@ -1377,7 +1962,6 @@ def download_media(
             _validate_download_info(info, plan)
             output_path = _resolve_downloaded_path(info, plan)
             downloaded_file = _verify_downloaded_file(output_path, plan)
-            expected_container = (plan.format.ext or "").strip().lower().lstrip(".") or None
             if _needs_hls_container_fixup(plan.format):
                 source_inspection = inspect_media(
                     downloaded_file.path,
@@ -1404,16 +1988,76 @@ def download_media(
                     downloaded_file = _verify_downloaded_file(corrected.path, plan)
             downloaded.append(downloaded_file)
             validation_kwargs: dict[str, Any] = {
-                "expected_container": expected_container,
-                "expect_video": _codec_expectation(plan.format.vcodec),
-                "expect_audio": _codec_expectation(plan.format.acodec),
                 "ffprobe_executable": ffprobe_path,
+                "duration_drift_limit": validated_drift_limit,
+                "strict_duration_drift": strict_duration_drift,
+                "stream_duration_tolerance": validated_stream_tolerance,
+                "strict_stream_durations": strict_stream_durations,
                 **_format_validation_expectations(extraction.metadata, plan.format),
             }
             if validated_process_timeout is not None:
                 validation_kwargs["timeout"] = validated_process_timeout
-            validate_media(downloaded_file.path, **validation_kwargs)
-        final_files = _publish_downloads(downloaded, plans, directory, published)
+            validated = validate_media(downloaded_file.path, **validation_kwargs)
+            if validated.duration_check is not None:
+                duration_checks.append(validated.duration_check)
+            reference = validation_kwargs.get("duration_reference")
+            if isinstance(reference, DurationReference):
+                duration_references.append(reference)
+            if validated.stream_check is not None:
+                stream_checks.append(validated.stream_check)
+            if validated.container_timeline_check is not None:
+                container_timeline_checks.append(validated.container_timeline_check)
+            resolution_check = getattr(validated, "resolution_check", None)
+            if isinstance(resolution_check, ResolutionCheck):
+                resolution_checks.append(resolution_check)
+            for codec_check in getattr(validated, "codec_checks", ()):
+                if isinstance(codec_check, CodecCheck):
+                    codec_checks.append(codec_check)
+            for presence_check in getattr(validated, "stream_presence_checks", ()):
+                if isinstance(presence_check, StreamPresenceCheck):
+                    stream_presence_checks.append(presence_check)
+
+            inspection = getattr(validated, "inspection", None)
+            if _inspection_container_label(inspection) is None:
+                try:
+                    inspected = inspect_media(
+                        downloaded_file.path,
+                        ffprobe_executable=ffprobe_path,
+                        timeout=validated_process_timeout,
+                    )
+                except MediaForgeError:
+                    inspected = None
+                if inspected is not None:
+                    inspection = inspected
+
+            expected_container = (plan.format.ext or "").strip().lower().lstrip(".") or None
+            if expected_container is not None:
+                container_checks.append(
+                    ContainerCheck(
+                        expected=expected_container,
+                        actual=_inspection_container_label(inspection),
+                        source=MetadataSource.FORMAT,
+                        outcome=_container_metadata_outcome(
+                            expected_container,
+                            inspection,
+                        ),
+                    )
+                )
+            resolution = _download_publication_resolution(
+                plan,
+                inspection,
+                downloaded_file.path,
+            )
+            publication_resolutions.append(resolution)
+            unknown_extensions.append(plan.extension is None or resolution.extension is None)
+        final_files = _publish_downloads(
+            downloaded,
+            plans,
+            directory,
+            published,
+            resolutions=tuple(publication_resolutions),
+            unknown_extensions=tuple(unknown_extensions),
+        )
     except BaseException as exc:
         if os.name == "nt":
             _release_exception_frames(exc)
@@ -1441,4 +2085,12 @@ def download_media(
         output_dir=directory,
         files=tuple(final_files),
         completed=True,
+        duration_checks=tuple(duration_checks),
+        stream_checks=tuple(stream_checks),
+        container_timeline_checks=tuple(container_timeline_checks),
+        duration_references=tuple(duration_references),
+        resolution_checks=tuple(resolution_checks),
+        codec_checks=tuple(codec_checks),
+        stream_presence_checks=tuple(stream_presence_checks),
+        container_checks=tuple(container_checks),
     )

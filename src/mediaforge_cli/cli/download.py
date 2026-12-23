@@ -11,27 +11,42 @@ from mediaforge_cli._redact import redact_sensitive_text
 from mediaforge_cli.cli._common import (
     EXIT_SUCCESS,
     format_size,
+    non_negative_tolerance,
     operation_label,
     positive_timeout,
     processing_container,
     proxy_url,
+    render_codec_check,
+    render_container_check,
+    render_container_timeline_check,
+    render_duration_check,
+    render_processed_diagnostics,
+    render_resolution_check,
+    render_stream_check,
+    render_stream_presence_check,
 )
 from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
 from mediaforge_cli.downloader import DownloadResult, download_media
-from mediaforge_cli.errors import InvalidQualityError
+from mediaforge_cli.duration import DEFAULT_METADATA_DRIFT_LIMIT
+from mediaforge_cli.errors import InvalidQualityError, MediaForgeError
 from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     extract_media,
 )
-from mediaforge_cli.ffmpeg import ProcessedMedia, process_download
+from mediaforge_cli.ffmpeg import (
+    ProcessedMedia,
+    _planned_download_operation,
+    process_download,
+)
 from mediaforge_cli.formats import (
     Quality,
     parse_quality,
     select_format,
     select_formats_by_id,
 )
+from mediaforge_cli.validation import STREAM_DURATION_TOLERANCE
 
 __all__ = ["add_parser", "render_download_result", "run"]
 
@@ -160,6 +175,45 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
             "Timeout in seconds for FFmpeg/FFprobe processing and native HLS container correction."
         ),
     )
+    parser.add_argument(
+        "--duration-drift-limit",
+        type=non_negative_tolerance,
+        default=DEFAULT_METADATA_DRIFT_LIMIT,
+        metavar="SECONDS",
+        help=(
+            "Absolute difference in seconds from an approximate metadata "
+            "duration before the drift is flagged as suspicious (default: "
+            "%(default)s)."
+        ),
+    )
+    parser.add_argument(
+        "--strict-duration-drift",
+        action="store_true",
+        help=(
+            "Fail when an approximate metadata duration differs beyond the "
+            "effective duration tolerance in either direction, or when the media "
+            "duration cannot be verified (default: accept and report)."
+        ),
+    )
+    parser.add_argument(
+        "--stream-duration-tolerance",
+        type=non_negative_tolerance,
+        default=STREAM_DURATION_TOLERANCE,
+        metavar="SECONDS",
+        help=(
+            "Tolerance in seconds for the video/audio duration diagnostic (default: %(default)s)."
+        ),
+    )
+    parser.add_argument(
+        "--strict-stream-durations",
+        action="store_true",
+        help=(
+            "Fail when video and audio durations differ beyond the stream-duration "
+            "tolerance, or cannot be verified because per-stream durations are "
+            "unavailable (for example Matroska/WebM) (default: record the "
+            "difference as a diagnostic)."
+        ),
+    )
     parser.set_defaults(handler=run)
 
 
@@ -168,6 +222,48 @@ def _render_files(console: Console, download: DownloadResult) -> None:
     for item in download.files:
         display_path = redact_sensitive_text(str(item.path))
         console.print(f"  {escape(display_path)} ({format_size(item.size_bytes)})")
+
+
+def _render_duration_notes(console: Console, download: DownloadResult) -> None:
+    """Report accepted duration differences without implying a failure."""
+    for check in download.duration_checks:
+        render_duration_check(console, check)
+
+
+def _render_stream_notes(console: Console, download: DownloadResult) -> None:
+    """Report accepted video/audio duration differences as diagnostics."""
+    for check in download.stream_checks:
+        render_stream_check(console, check)
+
+
+def _render_container_timeline_notes(console: Console, download: DownloadResult) -> None:
+    """Report accepted container/stream timeline representation differences."""
+    for check in download.container_timeline_checks:
+        render_container_timeline_check(console, check)
+
+
+def _render_stream_presence_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived stream-presence comparisons as diagnostics."""
+    for check in getattr(download, "stream_presence_checks", ()):
+        render_stream_presence_check(console, check)
+
+
+def _render_container_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived container comparisons as diagnostics."""
+    for check in getattr(download, "container_checks", ()):
+        render_container_check(console, check)
+
+
+def _render_resolution_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived resolution comparisons as diagnostics."""
+    for check in getattr(download, "resolution_checks", ()):
+        render_resolution_check(console, check)
+
+
+def _render_codec_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived codec comparisons as diagnostics."""
+    for check in getattr(download, "codec_checks", ()):
+        render_codec_check(console, check)
 
 
 def render_download_result(
@@ -186,6 +282,13 @@ def render_download_result(
         f"[bold]Format:[/bold] {escape(redact_sensitive_text(download.selection.format_spec))}"
     )
     _render_files(console, download)
+    _render_duration_notes(console, download)
+    _render_stream_notes(console, download)
+    _render_container_timeline_notes(console, download)
+    _render_container_notes(console, download)
+    _render_stream_presence_notes(console, download)
+    _render_resolution_notes(console, download)
+    _render_codec_notes(console, download)
     if processed is not None:
         label = operation_label(processed.operation)
         console.print(
@@ -194,6 +297,16 @@ def render_download_result(
             f"({processed.operation}, "
             f"{escape(redact_sensitive_text(processed.container or 'unknown'))}, "
             f"{format_size(processed.size_bytes)})"
+        )
+        render_processed_diagnostics(
+            console,
+            processed,
+            exclude_duration=download.duration_checks,
+            exclude_stream=download.stream_checks,
+            exclude_timeline=download.container_timeline_checks,
+            exclude_resolution=getattr(download, "resolution_checks", ()),
+            exclude_codecs=getattr(download, "codec_checks", ()),
+            exclude_presence=getattr(download, "stream_presence_checks", ()),
         )
     elif download.needs_merge and process_skipped:
         console.print(
@@ -234,6 +347,10 @@ def run(
             "ffprobe_executable": args.ffprobe,
             "ffmpeg_executable": args.ffmpeg,
             "process_timeout": args.process_timeout,
+            "duration_drift_limit": args.duration_drift_limit,
+            "strict_duration_drift": args.strict_duration_drift,
+            "stream_duration_tolerance": args.stream_duration_tolerance,
+            "strict_stream_durations": args.strict_stream_durations,
         }
         if proxy is not None:
             download_kwargs["proxy"] = proxy
@@ -246,11 +363,21 @@ def run(
             download.needs_merge or args.container is not None
         )
         if should_process:
-            current_container = download.primary_path.suffix.lstrip(".").lower() or None
-            if download.needs_merge or args.container != current_container:
-                reporter.stage("Processing media")
-            else:
+            try:
+                planned_operation = _planned_download_operation(
+                    download,
+                    container=args.container,
+                    ffprobe_executable=args.ffprobe,
+                    timeout=args.process_timeout,
+                )
+            except MediaForgeError:
+                # Stage selection is presentation-only; let process_download
+                # surface the real failure inside the active progress context.
+                planned_operation = "remux"
+            if planned_operation == "none":
                 reporter.stage("Validating output")
+            else:
+                reporter.stage("Processing media")
             process_kwargs: dict[str, object] = {
                 "container": args.container,
                 "output_dir": download.output_dir,
@@ -259,6 +386,10 @@ def run(
                 "ffmpeg_executable": args.ffmpeg,
                 "timeout": args.process_timeout,
                 "ffprobe_executable": args.ffprobe,
+                "duration_drift_limit": args.duration_drift_limit,
+                "strict_duration_drift": args.strict_duration_drift,
+                "stream_duration_tolerance": args.stream_duration_tolerance,
+                "strict_stream_durations": args.strict_stream_durations,
             }
             if reporter.enabled:
                 process_kwargs["progress_callback"] = reporter.processing_progress

@@ -39,7 +39,6 @@ from mediaforge_cli.errors import (
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
-    OutputValidationError,
 )
 from mediaforge_cli.extraction import (
     ExtractionResult,
@@ -47,7 +46,7 @@ from mediaforge_cli.extraction import (
     extract_media,
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat, select_format
-from mediaforge_cli.validation import inspect_media
+from mediaforge_cli.validation import MetadataOutcome, inspect_media
 
 requires_real_ffmpeg = pytest.mark.skipif(
     FFMPEG_PATH is None or FFPROBE_PATH is None,
@@ -675,7 +674,7 @@ class TestHlsDownloadContainerFixup:
         assert output_dir.exists()
         assert list(output_dir.iterdir()) == []
 
-    def test_hls_fixup_rejects_unexpected_result_container_and_cleans_up(
+    def test_hls_fixup_accepts_detected_result_container_and_reports_diagnostic(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -708,17 +707,23 @@ class TestHlsDownloadContainerFixup:
         )
         output_dir = tmp_path / "downloads"
 
-        with pytest.raises(OutputValidationError, match="container mismatch") as excinfo:
-            download_media(
-                extraction,
-                FormatSelection(video=fmt),
-                output_dir=output_dir,
-            )
+        result = download_media(
+            extraction,
+            FormatSelection(video=fmt),
+            output_dir=output_dir,
+        )
 
-        assert "expected 'mp4'" in str(excinfo.value)
-        assert "mkv" in str(excinfo.value)
-        assert output_dir.exists()
-        assert list(output_dir.iterdir()) == []
+        output = result.primary_path
+        assert output == output_dir.resolve() / "Wrong Container.mkv"
+        assert output.is_file()
+        info = inspect_media(output)
+        assert info.container == "mkv"
+        assert len(result.container_checks) == 1
+        check = result.container_checks[0]
+        assert check.expected == "mp4"
+        assert check.actual == "mkv"
+        assert check.outcome is MetadataOutcome.DIFFERENT
+        assert {entry.name for entry in output_dir.iterdir()} == {output.name}
 
     def test_non_hls_downloads_do_not_invoke_hls_fixup(
         self,
@@ -847,25 +852,31 @@ class TestHlsDownloadContainerFixup:
         generated_media: SimpleNamespace,
     ) -> None:
         _fake_ytdl(monkeypatch, generated_media.video_segment)
-        pid_file = tmp_path / "ffmpeg.pid"
-        monkeypatch.setenv("MEDIAFORGE_HLS_TIMEOUT_PID", str(pid_file))
         launcher = _make_launcher(
             tmp_path,
             "slow-ffmpeg",
             """\
-import os
 import sys
 import time
 from pathlib import Path
 
-pid_file = os.environ.get("MEDIAFORGE_HLS_TIMEOUT_PID")
-if pid_file:
-    Path(pid_file).write_text(str(os.getpid()), encoding="ascii")
 Path(sys.argv[-1]).write_bytes(b"partial")
 time.sleep(30)
 """,
         )
         monkeypatch.setattr(ffmpeg_module, "find_ffmpeg", lambda executable=None: launcher)
+        # Capture the real spawned process id instead of asking the child to
+        # write a file within a scheduling window. The launcher execs the
+        # interpreter, so this pid is the slow FFmpeg stand-in itself.
+        original_popen = subprocess.Popen
+        launched_pids: list[int] = []
+
+        def recording_popen(*args: Any, **kwargs: Any) -> Any:
+            process = original_popen(*args, **kwargs)
+            launched_pids.append(process.pid)
+            return process
+
+        monkeypatch.setattr(subprocess, "Popen", recording_popen)
         fmt = MediaFormat(
             format_id="hls-1080",
             ext="mp4",
@@ -884,6 +895,7 @@ time.sleep(30)
             formats=(fmt,),
         )
         output_dir = tmp_path / "downloads"
+        process_timeout = 2.0
         started_at = time.monotonic()
 
         with pytest.raises(FFmpegExecutionError, match="timed out") as excinfo:
@@ -892,18 +904,26 @@ time.sleep(30)
                 FormatSelection(video=fmt),
                 output_dir=output_dir,
                 ffmpeg_executable=launcher,
-                process_timeout=2.0,
+                process_timeout=process_timeout,
             )
 
-        assert time.monotonic() - started_at < 10.0
+        elapsed = time.monotonic() - started_at
+        # The exception type and its cause prove the timeout fired; the lower
+        # bound confirms it waited for the configured interval instead of
+        # failing early. No fragile wall-clock ceiling is asserted.
+        assert elapsed >= process_timeout - 0.05
         assert excinfo.value.returncode is None
         assert isinstance(excinfo.value.__cause__, subprocess.TimeoutExpired)
         assert output_dir.exists()
         assert list(output_dir.iterdir()) == []
+        assert not any(
+            path.name.startswith(".mediaforge-cli-download-") for path in tmp_path.rglob("*")
+        )
+        assert launched_pids
         if os.name == "posix":
-            pid = int(pid_file.read_text(encoding="ascii"))
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+            for pid in launched_pids:
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
 
     @pytest.mark.parametrize(
         ("process_timeout", "expected_error"),

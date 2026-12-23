@@ -398,6 +398,37 @@ class TestInteractiveDownloadCommand:
         summary = plain(out_stream)
         assert "Validated:" in summary
 
+    def test_single_file_without_container_has_no_processing_stage(
+        self,
+        interactive_download_api: SimpleNamespace,
+        tmp_path: Path,
+    ) -> None:
+        console, out_stream = make_console()
+        progress_console, progress_stream = make_terminal_console()
+
+        code = run_parsed(
+            [
+                "download",
+                VALID_URL,
+                "--format",
+                "18",
+                "--output",
+                str(tmp_path),
+            ],
+            console,
+            progress_console,
+        )
+
+        assert code == 0
+        interactive_download_api.process.assert_not_called()
+        progress_output = plain(progress_stream)
+        assert "Fetching media information" in progress_output
+        assert "Downloading f18" in progress_output
+        assert "Processing media" not in progress_output
+        assert "Validating output" not in progress_output
+        summary = plain(out_stream)
+        assert "Downloaded files:" in summary
+
     def test_non_interactive_console_omits_callback_and_progress(
         self,
         interactive_download_api: SimpleNamespace,

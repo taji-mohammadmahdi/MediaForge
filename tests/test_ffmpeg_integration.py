@@ -30,6 +30,9 @@ from mediaforge_cli.ffmpeg import (
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.validation import (
+    ContainerProvenance,
+    MetadataOutcome,
+    MetadataSource,
     find_ffprobe,
     inspect_media,
     validate_media,
@@ -707,6 +710,218 @@ class TestRealFFmpegIntegration:
         assert source.exists()
         assert list(downloads.iterdir()) == [source]
 
+    def test_real_process_download_noop_accepts_fallback_suffix_with_actual_mkv(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Fallback.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+
+        processed = process_download(result, remove_sources=True)
+
+        assert processed.path == source
+        assert processed.operation == "none"
+        assert source.exists()
+        assert inspect_media(source).container == "mkv"
+        assert list(downloads.iterdir()) == [source]
+
+    def test_real_process_download_legacy_provenance_misleading_suffix_fails_validation(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Legacy.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        with pytest.raises(OutputValidationError, match="container mismatch"):
+            process_download(result, container="mp4", output_dir=output_dir)
+
+        assert source.exists()
+        assert inspect_media(source).container == "mkv"
+        assert list(downloads.iterdir()) == [source]
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+
+    def test_real_process_download_fallback_suffix_explicit_mp4_remuxes_mkv(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Fallback.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Fallback.mp4"
+        assert inspect_media(processed.path).container == "mp4"
+        assert inspect_media(source).container == "mkv"
+        assert source.exists()
+        assert list(output_dir.iterdir()) == [processed.path]
+
+    def test_real_process_download_confirmed_matching_mp4_is_noop(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mp4,
+            downloads / "Recording.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container="mp4",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert processed.operation == "none"
+        assert processed.container == "mp4"
+        assert processed.path == source
+        assert source.exists()
+        assert list(downloads.iterdir()) == [source]
+        assert not output_dir.exists()
+
+    def test_real_process_download_confirmed_differing_mkv_remuxes_mp4(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Recording.mkv",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container="mkv",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Recording.mp4"
+        assert inspect_media(processed.path).container == "mp4"
+        assert inspect_media(source).container == "mkv"
+        assert source.exists()
+
+    def test_real_process_download_unknown_provenance_remuxes_when_actual_differs(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mp4,
+            downloads / "Recording.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container=None,
+                    container_provenance=ContainerProvenance.UNKNOWN,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mkv", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.container == "mkv"
+        assert processed.path == output_dir.resolve() / "Recording.mkv"
+        assert inspect_media(processed.path).container == "mkv"
+        assert inspect_media(source).container == "mp4"
+        assert source.exists()
+
     def test_real_download_validation_accepts_generated_media(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -749,7 +964,212 @@ class TestRealFFmpegIntegration:
         assert validation.has_video is True
         assert validation.has_audio is True
 
-    def test_real_download_validation_rejects_wrong_stream_layout_and_cleans_up(
+    def test_real_download_video_mp4_with_extractor_m4a_publishes_mp4(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.muxed_mp4.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="m4a",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Video With M4A Metadata",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "Video With M4A Metadata.mp4"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mp4"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_audio_only_mp4_with_extractor_m4a_retains_m4a(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.aac_audio.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        audio_format = MediaFormat(
+            format_id="140",
+            ext="m4a",
+            vcodec="none",
+            acodec="mp4a",
+            abr=64,
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Audio With M4A Metadata",
+                id="abc123",
+            ),
+            formats=(audio_format,),
+        )
+        selection = FormatSelection(audio=audio_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "Audio With M4A Metadata.m4a"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mp4"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_matroska_with_extractor_webm_publishes_mkv(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.muxed_mkv.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="webm",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Matroska With WebM Metadata",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "Matroska With WebM Metadata.mkv"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mkv"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_webm_with_webm_compatible_layout_retains_webm(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        if real_media.vp9_video is None:
+            pytest.skip("FFmpeg encoder libvpx-vp9 is required for a real WebM fixture")
+        content = real_media.vp9_video.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="251",
+            ext="webm",
+            width=64,
+            height=48,
+            vcodec="vp9",
+            acodec="none",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="WebM With WebM Metadata",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "WebM With WebM Metadata.webm"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mkv"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_incompatible_multistream_webm_publishes_mkv(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        if real_media.vp9_video is None or real_media.opus_audio is None:
+            pytest.skip("FFmpeg encoders libvpx-vp9 and libopus are required for WebM")
+        fixture = tmp_path / "incompatible-multistream.mkv"
+        run_real_ffmpeg(
+            [
+                "-i",
+                str(real_media.vp9_video),
+                "-i",
+                str(real_media.opus_audio),
+                "-i",
+                str(real_media.h264_video),
+                "-i",
+                str(real_media.aac_audio),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "2:v:0",
+                "-map",
+                "3:a:0",
+                "-c",
+                "copy",
+                "-f",
+                "matroska",
+                str(fixture),
+            ]
+        )
+        content = fixture.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="webm",
+            width=64,
+            height=48,
+            vcodec="vp9",
+            acodec="opus",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Multi Stream WebM",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        expected_path = output_dir.resolve() / "Multi Stream WebM.mkv"
+        assert result.primary_path == expected_path
+        assert result.files[0].container == "mkv"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+        assert not expected_path.with_suffix(".webm").exists()
+        info = inspect_media(expected_path)
+        assert len(info.video_streams) == 2
+        assert len(info.audio_streams) == 2
+        assert {stream.codec_name for stream in info.video_streams} == {"vp9", "h264"}
+        assert {stream.codec_name for stream in info.audio_streams} == {"opus", "aac"}
+
+    def test_real_download_with_extractor_stream_difference_publishes_with_diagnostic(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -768,7 +1188,7 @@ class TestRealFFmpegIntegration:
         extraction = ExtractionResult(
             metadata=MediaMetadata(
                 source_url="https://example.com/watch?v=abc123",
-                title="Missing Video",
+                title="Extractor Stream Difference",
                 id="abc123",
             ),
             formats=(video_format,),
@@ -776,11 +1196,22 @@ class TestRealFFmpegIntegration:
         selection = FormatSelection(video=video_format)
         output_dir = tmp_path / "downloads"
 
-        with pytest.raises(OutputValidationError, match="missing an expected video stream"):
-            download_media(extraction, selection, output_dir=output_dir)
+        result = download_media(extraction, selection, output_dir=output_dir)
 
-        assert output_dir.exists()
-        assert list(output_dir.iterdir()) == []
+        expected_path = output_dir.resolve() / "Extractor Stream Difference.mp4"
+        assert result.completed is True
+        assert result.paths == (expected_path,)
+        assert expected_path.read_bytes() == content
+        assert [entry.name for entry in output_dir.iterdir()] == [expected_path.name]
+        checks = {check.stream: check for check in result.stream_presence_checks}
+        assert checks["video"].outcome is MetadataOutcome.DIFFERENT
+        assert checks["video"].expected_present is True
+        assert checks["video"].actual_present is False
+        assert checks["video"].source is MetadataSource.FORMAT
+        assert checks["audio"].outcome is MetadataOutcome.MATCH
+        assert checks["audio"].expected_present is True
+        assert checks["audio"].actual_present is True
+        assert checks["audio"].source is MetadataSource.FORMAT
 
     def test_real_download_validation_rejects_invalid_media_and_cleans_up(
         self,

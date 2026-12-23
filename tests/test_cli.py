@@ -25,6 +25,7 @@ from mediaforge_cli.cli._common import (
     processing_container,
 )
 from mediaforge_cli.downloader import DownloadedFile, DownloadResult
+from mediaforge_cli.duration import StreamDurationCheck, StreamDurationOutcome
 from mediaforge_cli.errors import (
     AuthenticationRequiredError,
     DiskSpaceError,
@@ -49,7 +50,15 @@ from mediaforge_cli.extraction import (
     MediaMetadata,
 )
 from mediaforge_cli.ffmpeg import ProcessedMedia
-from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.formats import FormatSelection, MediaFormat, select_formats_by_id
+from mediaforge_cli.validation import (
+    CodecCheck,
+    ContainerCheck,
+    MetadataOutcome,
+    MetadataSource,
+    ResolutionCheck,
+    StreamPresenceCheck,
+)
 
 VALID_URL = "https://example.com/watch?v=abc123"
 VALID_FFMPEG = "/custom/tools/ffmpeg"
@@ -370,8 +379,17 @@ class TestParserRegistration:
             "--ffmpeg",
             "--ffprobe",
             "--process-timeout",
+            "--duration-drift-limit",
+            "--stream-duration-tolerance",
+            "--strict-stream-durations",
+            "--strict-duration-drift",
         ):
             assert option in output
+        normalized = " ".join(output.split())
+        assert "effective duration tolerance in either direction" in normalized
+        assert "cannot be verified" in normalized
+        assert "cannot be verified because per-stream durations are unavailable" in normalized
+        assert "Matroska/WebM" in normalized
 
     def test_process_help_lists_operations(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):
@@ -394,8 +412,13 @@ class TestParserRegistration:
             "--ffmpeg",
             "--ffprobe",
             "--timeout",
+            "--stream-duration-tolerance",
+            "--strict-stream-durations",
         ):
             assert option in output
+        normalized = " ".join(output.split())
+        assert "cannot be verified because per-stream durations are unavailable" in normalized
+        assert "Matroska/WebM" in normalized
 
     def test_parser_registers_info_command(self) -> None:
         args = build_parser().parse_args(["info", VALID_URL])
@@ -810,6 +833,31 @@ class TestInfoRendering:
         assert "Formats: none" in output
         assert "Available formats" not in output
 
+    def test_renders_muxed_normalized_format_with_audio_ext_none(self) -> None:
+        console, stream = make_console()
+        result = ExtractionResult(
+            metadata=MediaMetadata(source_url=VALID_URL, title="Muxed"),
+            formats=(
+                MediaFormat.from_ytdlp(
+                    {
+                        "format_id": "hls-720",
+                        "ext": "mp4",
+                        "vcodec": "avc1.64001f",
+                        "acodec": "mp4a.40.2",
+                        "video_ext": "mp4",
+                        "audio_ext": "none",
+                        "resolution": "720x576",
+                    }
+                ),
+            ),
+        )
+
+        info_command.render_media_info(result, console)
+        output = stream.getvalue()
+
+        assert "hls-720" in output
+        assert "video+audio" in output
+
     def test_escapes_markup_in_metadata_and_format_values(self) -> None:
         console, stream = make_console()
         result = ExtractionResult(
@@ -971,6 +1019,10 @@ class TestDownloadCommand:
             "ffprobe_executable": None,
             "ffmpeg_executable": None,
             "process_timeout": None,
+            "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
 
         download_api.process.assert_called_once()
@@ -984,6 +1036,10 @@ class TestDownloadCommand:
             "ffmpeg_executable": None,
             "timeout": None,
             "ffprobe_executable": None,
+            "duration_drift_limit": 30.0,
+            "strict_duration_drift": False,
+            "stream_duration_tolerance": 1.0,
+            "strict_stream_durations": False,
         }
 
         captured = capsys.readouterr()
@@ -1118,6 +1174,12 @@ class TestDownloadCommand:
                     VALID_FFPROBE,
                     "--process-timeout",
                     "9",
+                    "--duration-drift-limit",
+                    "45",
+                    "--stream-duration-tolerance",
+                    "2.5",
+                    "--strict-stream-durations",
+                    "--strict-duration-drift",
                 ]
             )
             == 0
@@ -1132,6 +1194,10 @@ class TestDownloadCommand:
             "ffprobe_executable": VALID_FFPROBE,
             "ffmpeg_executable": VALID_FFMPEG,
             "process_timeout": 9.0,
+            "duration_drift_limit": 45.0,
+            "strict_duration_drift": True,
+            "stream_duration_tolerance": 2.5,
+            "strict_stream_durations": True,
         }
         assert download_api.process.call_args.kwargs == {
             "container": "mkv",
@@ -1141,6 +1207,10 @@ class TestDownloadCommand:
             "ffmpeg_executable": VALID_FFMPEG,
             "timeout": 9.0,
             "ffprobe_executable": VALID_FFPROBE,
+            "duration_drift_limit": 45.0,
+            "strict_duration_drift": True,
+            "stream_duration_tolerance": 2.5,
+            "strict_stream_durations": True,
         }
 
         captured = capsys.readouterr()
@@ -1361,6 +1431,208 @@ class TestDownloadCommand:
         assert "Error:" in captured.err
         assert "FFmpeg failed with exit code 1" in captured.err
 
+    def test_strict_duration_drift_failure_reports_error_and_skips_processing(
+        self,
+        download_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        download_api.download.side_effect = OutputValidationError(
+            "Output media duration mismatch for /tmp/video.mp4: expected 10 seconds; "
+            "the media is 20 seconds longer than the reference"
+        )
+
+        assert (
+            main(
+                [
+                    "download",
+                    VALID_URL,
+                    "--output",
+                    str(tmp_path),
+                    "--strict-duration-drift",
+                ]
+            )
+            == 1
+        )
+
+        assert download_api.download.call_args.kwargs["strict_duration_drift"] is True
+        download_api.process.assert_not_called()
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Error:" in captured.err
+        assert "duration mismatch" in captured.err
+
+    def test_download_renders_processed_stream_diagnostic(
+        self,
+        download_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        extraction = download_api.extraction
+        selection = select_formats_by_id(extraction.formats, "137+140")
+        download = make_download_result(extraction, selection, tmp_path)
+        check = StreamDurationCheck(
+            video_duration=None,
+            audio_duration=None,
+            audio_stream_count=1,
+            difference=None,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.UNVERIFIABLE,
+        )
+        download_api.download.return_value = download
+        download_api.process.side_effect = None
+        download_api.process.return_value = ProcessedMedia(
+            path=(tmp_path / "Example Video.mp4").resolve(),
+            container="mp4",
+            size_bytes=4096,
+            operation="merge",
+            source_paths=download.paths,
+            stream_check=check,
+        )
+
+        assert main(["download", VALID_URL, "--output", str(tmp_path)]) == 0
+
+        captured = capsys.readouterr()
+        assert "Merged:" in captured.out
+        assert "Note:" in captured.out
+        assert "processed output" in captured.out
+        assert "per-stream duration evidence" in captured.out
+        assert "Error:" not in captured.out
+        assert "failed" not in captured.out.lower()
+        assert captured.err == ""
+
+    def test_download_renders_metadata_diagnostics_without_failing(
+        self,
+        download_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        extraction = download_api.extraction
+        selection = select_formats_by_id(extraction.formats, "18")
+        base = make_download_result(extraction, selection, tmp_path)
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="vp09.00.31.08",
+            actual="vp9",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.MATCH,
+        )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        download = DownloadResult(
+            metadata=base.metadata,
+            selection=base.selection,
+            output_dir=base.output_dir,
+            files=base.files,
+            resolution_checks=(resolution_check,),
+            codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
+        )
+        download_api.download.side_effect = None
+        download_api.download.return_value = download
+
+        assert (
+            main(
+                [
+                    "download",
+                    VALID_URL,
+                    "--quality",
+                    "720p",
+                    "--output",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+
+        download_api.process.assert_not_called()
+        captured = capsys.readouterr()
+        normalized = " ".join(captured.out.split())
+        assert "media resolution (426x240) differs from format metadata (427x240)" in normalized
+        assert "audio stream is absent (FFprobe)" in normalized
+        assert "format metadata indicated it was present" in normalized
+        assert "not proof of media corruption" in normalized
+        assert "Note:" in captured.out
+        assert "Error:" not in captured.out
+        assert "failed" not in captured.out.lower()
+        assert captured.err == ""
+
+    def test_download_renders_container_diagnostics_without_failing(
+        self,
+        download_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        extraction = download_api.extraction
+        selection = select_formats_by_id(extraction.formats, "18")
+        base = make_download_result(extraction, selection, tmp_path)
+        mismatch = ContainerCheck(
+            expected="mp4",
+            actual="mkv",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        unverifiable = ContainerCheck(
+            expected="webm",
+            actual=None,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.UNVERIFIABLE,
+        )
+        download = DownloadResult(
+            metadata=base.metadata,
+            selection=base.selection,
+            output_dir=base.output_dir,
+            files=base.files,
+            container_checks=(mismatch, unverifiable),
+        )
+        download_api.download.side_effect = None
+        download_api.download.return_value = download
+
+        assert (
+            main(
+                [
+                    "download",
+                    VALID_URL,
+                    "--quality",
+                    "720p",
+                    "--output",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+
+        download_api.process.assert_not_called()
+        captured = capsys.readouterr()
+        normalized = " ".join(captured.out.split())
+        assert "downloaded output container 'mkv' differs from format metadata container 'mp4'" in (
+            normalized
+        )
+        assert "kept and named from the detected container" in normalized
+        assert "not proof of media corruption" in normalized
+        assert (
+            "downloaded output container could not be verified against format metadata "
+            "container 'webm'" in normalized
+        )
+        assert "FFprobe container detection was unavailable" in normalized
+        assert "was kept without inventing an extension" in normalized
+        assert "Error:" not in captured.out
+        assert "failed" not in captured.out.lower()
+        assert captured.err == ""
+
     def test_interrupted_download_returns_130(
         self,
         download_api: SimpleNamespace,
@@ -1427,6 +1699,9 @@ class TestProcessCommand:
                     VALID_FFPROBE,
                     "--timeout",
                     "15",
+                    "--stream-duration-tolerance",
+                    "2.5",
+                    "--strict-stream-durations",
                 ]
             )
             == 0
@@ -1441,6 +1716,8 @@ class TestProcessCommand:
             ffmpeg_executable=VALID_FFMPEG,
             timeout=15.0,
             ffprobe_executable=VALID_FFPROBE,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
         )
         captured = capsys.readouterr()
         assert "Merged:" in captured.out
@@ -1466,6 +1743,8 @@ class TestProcessCommand:
             ffmpeg_executable=None,
             timeout=None,
             ffprobe_executable=None,
+            stream_duration_tolerance=1.0,
+            strict_stream_durations=False,
         )
         captured = capsys.readouterr()
         assert "Merged:" in captured.out
@@ -1495,6 +1774,9 @@ class TestProcessCommand:
                     VALID_FFPROBE,
                     "--timeout",
                     "15",
+                    "--stream-duration-tolerance",
+                    "2.5",
+                    "--strict-stream-durations",
                 ]
             )
             == 0
@@ -1508,6 +1790,8 @@ class TestProcessCommand:
             ffmpeg_executable=VALID_FFMPEG,
             timeout=15.0,
             ffprobe_executable=VALID_FFPROBE,
+            stream_duration_tolerance=2.5,
+            strict_stream_durations=True,
         )
         captured = capsys.readouterr()
         assert "Remuxed:" in captured.out
@@ -1549,6 +1833,134 @@ class TestProcessCommand:
         assert "Operation: none" in captured.out
         assert "Container: mp4" in captured.out
         assert captured.err == ""
+
+    def test_merge_renders_processed_stream_diagnostic_and_succeeds(
+        self,
+        process_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        check = StreamDurationCheck(
+            video_duration=5.0,
+            audio_duration=9.0,
+            audio_stream_count=1,
+            difference=4.0,
+            tolerance=1.0,
+            outcome=StreamDurationOutcome.DIFFERENT,
+        )
+        process_api.merge.return_value = ProcessedMedia(
+            path=(tmp_path / "Merged.mp4").resolve(),
+            container="mp4",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(
+                (tmp_path / "video.mp4").resolve(),
+                (tmp_path / "audio.m4a").resolve(),
+            ),
+            stream_check=check,
+        )
+
+        assert main(["process", "merge", "video.mp4", "audio.m4a"]) == 0
+
+        captured = capsys.readouterr()
+        assert "Merged:" in captured.out
+        assert "Note:" in captured.out
+        assert "processed output video duration" in captured.out
+        assert "Error:" not in captured.out
+        assert captured.err == ""
+
+    def test_merge_renders_resolution_and_codec_diagnostics_without_failing(
+        self,
+        process_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        resolution_check = ResolutionCheck(
+            expected_width=427,
+            expected_height=240,
+            actual_width=426,
+            actual_height=240,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        codec_check = CodecCheck(
+            stream="video",
+            expected="hevc",
+            actual="h264",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        presence_check = StreamPresenceCheck(
+            stream="audio",
+            expected_present=True,
+            actual_present=False,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        process_api.merge.return_value = ProcessedMedia(
+            path=(tmp_path / "Merged.mp4").resolve(),
+            container="mp4",
+            size_bytes=2048,
+            operation="merge",
+            source_paths=(
+                (tmp_path / "video.mp4").resolve(),
+                (tmp_path / "audio.m4a").resolve(),
+            ),
+            resolution_check=resolution_check,
+            codec_checks=(codec_check,),
+            stream_presence_checks=(presence_check,),
+        )
+
+        assert main(["process", "merge", "video.mp4", "audio.m4a"]) == 0
+
+        captured = capsys.readouterr()
+        normalized = " ".join(captured.out.split())
+        assert "processed output resolution (426x240) differs from format metadata (427x240)" in (
+            normalized
+        )
+        assert (
+            "processed output video codec ('h264') differs from format metadata codec 'hevc'"
+            in normalized
+        )
+        assert (
+            "processed output audio stream is absent (FFprobe) while format metadata "
+            "indicated it was present" in normalized
+        )
+        assert (
+            "processed output was kept because this is a metadata expectation, "
+            "not proof of media corruption" in normalized
+        )
+        assert "Error:" not in captured.out
+        assert captured.err == ""
+
+    def test_merge_strict_stream_duration_failure_returns_error(
+        self,
+        process_api: SimpleNamespace,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        process_api.merge.side_effect = OutputValidationError(
+            "Output media audio and video stream durations could not be verified for "
+            "/tmp/Merged.mkv: FFprobe did not report per-stream duration evidence "
+            "(strict stream-duration validation requested)"
+        )
+
+        assert (
+            main(
+                [
+                    "process",
+                    "merge",
+                    "video.mp4",
+                    "audio.m4a",
+                    "--strict-stream-durations",
+                ]
+            )
+            == 1
+        )
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Error:" in captured.err
+        assert "per-stream duration evidence" in captured.err
 
     @pytest.mark.parametrize("operation", ["merge", "remux"])
     @pytest.mark.parametrize(

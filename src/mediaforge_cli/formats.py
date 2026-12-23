@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from mediaforge_cli._codecs import is_recognized_codec
 from mediaforge_cli._diagnostics import (
     coerce_optional_text as _coerce_text,
     coerce_positive_float as _coerce_positive_float,
@@ -32,6 +33,8 @@ __all__ = [
     "Quality",
     "QualityLimit",
     "QualityRequest",
+    "StreamLayout",
+    "StreamPresence",
     "parse_formats",
     "parse_quality",
     "select_format",
@@ -58,6 +61,127 @@ def _codec_present(codec: str | None) -> bool:
     return codec.strip().lower() not in ("", "none")
 
 
+class StreamPresence(StrEnum):
+    """Provenance-aware presence evidence for one media stream type.
+
+    Attributes:
+        PRESENT: Reliable extractor or normalized metadata evidence reports
+            the stream as present.
+        ABSENT: Reliable evidence explicitly reports the stream as absent.
+        UNKNOWN: Evidence is missing, uncertain, or conflicting. This is not
+            proof that the stream is absent.
+    """
+
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNKNOWN = "unknown"
+
+
+class StreamLayout(StrEnum):
+    """Confirmed or unknown stream layout of a media format.
+
+    Attributes:
+        VIDEO_ONLY: Both stream presences are confirmed and only video is
+            present.
+        AUDIO_ONLY: Both stream presences are confirmed and only audio is
+            present.
+        MUXED: Video and audio are both confirmed present.
+        UNKNOWN: Any required presence evidence is missing, uncertain, or
+            conflicting, including formats with both streams explicitly
+            absent or with contradictory metadata.
+    """
+
+    VIDEO_ONLY = "video_only"
+    AUDIO_ONLY = "audio_only"
+    MUXED = "muxed"
+    UNKNOWN = "unknown"
+
+
+def _codec_stream_presence(codec: str | None) -> StreamPresence:
+    if codec is None:
+        return StreamPresence.UNKNOWN
+    token = codec.strip().lower()
+    if not token:
+        return StreamPresence.UNKNOWN
+    if token == "none":
+        return StreamPresence.ABSENT
+    if token == "unknown":
+        return StreamPresence.UNKNOWN
+    if not is_recognized_codec(codec):
+        return StreamPresence.UNKNOWN
+    return StreamPresence.PRESENT
+
+
+def _combine_stream_presence(
+    evidence: Iterable[StreamPresence],
+) -> StreamPresence:
+    confirmed = {item for item in evidence if item is not StreamPresence.UNKNOWN}
+    if not confirmed:
+        return StreamPresence.UNKNOWN
+    if len(confirmed) == 1:
+        return next(iter(confirmed))
+    # Contradictory evidence is preserved as uncertainty rather than guessed.
+    return StreamPresence.UNKNOWN
+
+
+def _normalize_stream_extension(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lower().lstrip(".")
+    return cleaned or None
+
+
+def _normalize_stream_resolution(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = " ".join(value.strip().lower().split())
+    return cleaned or None
+
+
+def _stream_presence_from_format(fmt: MediaFormat, stream: str) -> StreamPresence:
+    is_video = stream == "video"
+    codec = fmt.vcodec if is_video else fmt.acodec
+    video_ext = _normalize_stream_extension(fmt.video_ext)
+    audio_ext = _normalize_stream_extension(fmt.audio_ext)
+    resolution = _normalize_stream_resolution(fmt.resolution)
+    codec_presence = _codec_stream_presence(codec)
+    evidence = [codec_presence]
+
+    # Explicit normalized layout labels are independent corroboration.
+    if resolution == "audio only":
+        evidence.append(StreamPresence.ABSENT if is_video else StreamPresence.PRESENT)
+    elif resolution == "video only":
+        evidence.append(StreamPresence.PRESENT if is_video else StreamPresence.ABSENT)
+
+    if is_video:
+        if video_ext is not None:
+            if video_ext == "none":
+                # video_ext="none" corroborates or contradicts reported codec
+                # evidence, but does not turn missing/unrecognized codecs
+                # into a confident absence.
+                if codec_presence in (StreamPresence.PRESENT, StreamPresence.ABSENT):
+                    evidence.append(StreamPresence.ABSENT)
+            elif codec_presence in (StreamPresence.PRESENT, StreamPresence.ABSENT):
+                evidence.append(StreamPresence.PRESENT)
+    elif audio_ext not in (None, "none"):
+        # audio_ext is an audio-only-file indicator. yt-dlp sets it to the
+        # extension only for vcodec="none" formats. A positive value can
+        # corroborate HLS alternate audio, but it must not override an
+        # unrecognized codec unless normalized layout independently agrees.
+        if (
+            fmt.vcodec == "none"
+            or video_ext == "none"
+            or resolution == "audio only"
+            or codec_presence in (StreamPresence.PRESENT, StreamPresence.ABSENT)
+        ):
+            evidence.append(StreamPresence.PRESENT)
+    # audio_ext="none" deliberately contributes no absence evidence:
+    # yt-dlp sets it for every format with vcodec != "none", including
+    # ordinary muxed video+audio formats.
+
+    return _combine_stream_presence(evidence)
+
+
 @dataclass(frozen=True, slots=True)
 class MediaFormat:
     """Normalized representation of a single media format.
@@ -65,6 +189,21 @@ class MediaFormat:
     Instances are usually created from raw yt-dlp format dictionaries with
     :meth:`from_ytdlp`, but can also be constructed directly with normalized
     field values. Numeric fields, when provided, must be positive.
+
+    ``duration`` is the duration yt-dlp reports on this format dictionary,
+    when the extractor provides one. yt-dlp does not define ``duration`` as a
+    standard format field and most extractors report it only for the media
+    item as a whole; extractors that do populate it commonly copy webpage or
+    API metadata onto the format rather than measuring the rendition.
+    MediaForge therefore treats a format-level duration as an approximate
+    reference. Callers with a verified exact rendition duration can pass a
+    :class:`~mediaforge_cli.duration.DurationReference` explicitly.
+
+    ``video_ext``, ``audio_ext``, and ``resolution`` preserve yt-dlp's
+    normalized stream-layout metadata. They corroborate explicit codec
+    fields and can identify HLS alternate-audio renditions whose ``acodec``
+    is missing, while formats with insufficient evidence remain
+    :attr:`StreamLayout.UNKNOWN`.
     """
 
     format_id: str
@@ -82,6 +221,10 @@ class MediaFormat:
     filesize_approx: int | None = None
     protocol: str | None = None
     format_note: str | None = None
+    duration: float | None = None
+    video_ext: str | None = None
+    audio_ext: str | None = None
+    resolution: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.format_id, str):
@@ -98,10 +241,23 @@ class MediaFormat:
             "acodec",
             "protocol",
             "format_note",
+            "video_ext",
+            "audio_ext",
+            "resolution",
         ):
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, str):
                 raise InvalidFormatError(f"{field_name} must be a string or None")
+        for field_name in ("video_ext", "audio_ext"):
+            value = getattr(self, field_name)
+            if value is not None:
+                normalized = _normalize_stream_extension(value)
+                if normalized != value:
+                    object.__setattr__(self, field_name, normalized)
+        if self.resolution is not None:
+            normalized_resolution = _normalize_stream_resolution(self.resolution)
+            if normalized_resolution != self.resolution:
+                object.__setattr__(self, "resolution", normalized_resolution)
         note = self.format_note
         if isinstance(note, str):
             redacted_note = redact_sensitive_text(note)
@@ -127,7 +283,7 @@ class MediaFormat:
             elif value <= 0:
                 raise InvalidFormatError(f"{field_name} must be a positive integer or None")
 
-        for field_name in ("fps", "tbr", "vbr", "abr"):
+        for field_name in ("fps", "tbr", "vbr", "abr", "duration"):
             value = getattr(self, field_name)
             if value is None:
                 continue
@@ -189,16 +345,73 @@ class MediaFormat:
             filesize_approx=_coerce_positive_int(data.get("filesize_approx")),
             protocol=_coerce_text(data.get("protocol")),
             format_note=_coerce_text(data.get("format_note")),
+            duration=_coerce_positive_float(data.get("duration")),
+            video_ext=_coerce_text(data.get("video_ext")),
+            audio_ext=_coerce_text(data.get("audio_ext")),
+            resolution=_coerce_text(data.get("resolution")),
+        )
+
+    @property
+    def video_presence(self) -> StreamPresence:
+        """Provenance-aware evidence for whether a video stream exists."""
+        return _stream_presence_from_format(self, "video")
+
+    @property
+    def audio_presence(self) -> StreamPresence:
+        """Provenance-aware evidence for whether an audio stream exists."""
+        return _stream_presence_from_format(self, "audio")
+
+    @property
+    def stream_layout(self) -> StreamLayout:
+        """Confirmed stream layout, or ``UNKNOWN`` when evidence is uncertain."""
+        video = self.video_presence
+        audio = self.audio_presence
+        if video is StreamPresence.PRESENT and audio is StreamPresence.ABSENT:
+            return StreamLayout.VIDEO_ONLY
+        if video is StreamPresence.ABSENT and audio is StreamPresence.PRESENT:
+            return StreamLayout.AUDIO_ONLY
+        if video is StreamPresence.PRESENT and audio is StreamPresence.PRESENT:
+            return StreamLayout.MUXED
+        return StreamLayout.UNKNOWN
+
+    @property
+    def has_playable_stream(self) -> bool:
+        """Whether at least one stream is not explicitly absent."""
+        return not (
+            self.video_presence is StreamPresence.ABSENT
+            and self.audio_presence is StreamPresence.ABSENT
         )
 
     @property
     def has_video(self) -> bool:
-        """Whether the format contains a video stream."""
+        """Whether video is reliably present, with legacy codec compatibility.
+
+        The provenance-aware classification is available through
+        :attr:`video_presence` and :attr:`stream_layout`. For compatibility
+        with existing codec-only callers, a literal unknown non-``"none"``
+        codec string remains truthy here.
+        """
+        presence = self.video_presence
+        if presence is StreamPresence.PRESENT:
+            return True
+        if presence is StreamPresence.ABSENT:
+            return False
         return _codec_present(self.vcodec)
 
     @property
     def has_audio(self) -> bool:
-        """Whether the format contains an audio stream."""
+        """Whether audio is reliably present, with legacy codec compatibility.
+
+        The provenance-aware classification is available through
+        :attr:`audio_presence` and :attr:`stream_layout`. This property also
+        recognizes HLS alternate-audio renditions identified by normalized
+        metadata even when ``acodec`` is missing.
+        """
+        presence = self.audio_presence
+        if presence is StreamPresence.PRESENT:
+            return True
+        if presence is StreamPresence.ABSENT:
+            return False
         return _codec_present(self.acodec)
 
     @property
@@ -215,21 +428,59 @@ class MediaFormat:
             return f"{self.width}x{self.height}"
         if self.height is not None:
             return f"{self.height}p"
-        if self.has_video:
-            return "unknown"
-        if self.has_audio:
+        if self.stream_layout is StreamLayout.AUDIO_ONLY:
             return "audio only"
         return "unknown"
 
 
 def _has_unknown_streams(fmt: MediaFormat) -> bool:
-    """Whether both stream codecs are unreported rather than explicitly absent.
+    """Whether a format is selectable only as an unknown single format.
 
-    A format reported by yt-dlp without codec metadata (for example a direct
-    media URL handled by the generic extractor) cannot be classified as video,
-    audio, or muxed, but it is still a selectable single format.
+    A format whose stream evidence is missing, uncertain, or conflicting is
+    kept selectable when at least one stream is not explicitly absent. A
+    format whose video and audio are both explicitly absent is unusable.
     """
-    return fmt.vcodec is None and fmt.acodec is None
+    return fmt.stream_layout is StreamLayout.UNKNOWN and fmt.has_playable_stream
+
+
+def _has_reported_video(fmt: MediaFormat) -> bool:
+    """Whether selection can treat the format as having video evidence.
+
+    Classification remains :attr:`StreamLayout.UNKNOWN` for a literal
+    ``"unknown"`` or unrecognized codec string, but selection preserves the
+    prior permissive behavior of treating an explicitly reported non-``"none"``
+    codec field as usable. Unknown metadata is never silently reclassified as
+    confirmed; actual FFprobe validation and merge/remux structural checks
+    remain authoritative for the downloaded artifact.
+    """
+    if fmt.video_presence is StreamPresence.PRESENT:
+        return True
+    return fmt.video_presence is StreamPresence.UNKNOWN and _codec_present(fmt.vcodec)
+
+
+def _has_reported_audio(fmt: MediaFormat) -> bool:
+    """Whether selection can treat the format as having audio evidence."""
+    if fmt.audio_presence is StreamPresence.PRESENT:
+        return True
+    return fmt.audio_presence is StreamPresence.UNKNOWN and _codec_present(fmt.acodec)
+
+
+def _can_select_as_audio_only(fmt: MediaFormat) -> bool:
+    """Whether a format has reliable audio and no reported video stream."""
+    return _has_reported_audio(fmt) and not _has_reported_video(fmt)
+
+
+def _is_confirmed_video(fmt: MediaFormat) -> bool:
+    """Whether selection can treat the format as a video component.
+
+    This includes the permissive compatibility fallback for formats whose
+    codec name is recognized as a codec string only by being explicitly
+    reported as non-``"none"``. Such formats keep an ``UNKNOWN`` stream
+    layout; downstream FFprobe validation detects an actual layout mismatch
+    and merge/remux operations remain structurally strict, so selection does
+    not need to reject them up front.
+    """
+    return _has_reported_video(fmt)
 
 
 class Quality(StrEnum):
@@ -347,11 +598,16 @@ def parse_quality(value: QualityRequest | str) -> QualityRequest:
 class FormatSelection:
     """A selected video stream, audio stream, or video/audio pair.
 
-    A selection with ``audio=None`` and a video format that already contains
-    audio, or whose stream metadata is entirely unknown, represents a
-    directly downloadable single format. A selection with both ``video`` and
-    ``audio`` represents separate streams that must be merged, and ``video``
-    is guaranteed to be video-only.
+    A selection with ``audio=None`` and a video format that is muxed,
+    confirmed video-only, or whose stream metadata is unknown/unverifiable
+    represents a directly downloadable single format. A selection with both
+    ``video`` and ``audio`` represents separate streams that must be merged;
+    the audio format is reliably audio-only and the video format has reported
+    video evidence without reported audio. A format with an unrecognized or
+    literal ``"unknown"`` non-``"none"`` codec string remains classified as
+    ``UNKNOWN`` but can still serve as the video component for selection
+    compatibility; actual FFprobe validation and merge/remux checks remain
+    authoritative.
     """
 
     video: MediaFormat | None = None
@@ -364,20 +620,25 @@ class FormatSelection:
             raise InvalidFormatError("audio must be a MediaFormat or None")
         if self.video is None and self.audio is None:
             raise InvalidFormatError("FormatSelection requires at least one selected format")
-        if (
-            self.video is not None
-            and not self.video.has_video
-            and not _has_unknown_streams(self.video)
-        ):
-            raise InvalidFormatError("Selected video format must contain a video stream")
+        if self.video is not None:
+            if self.video.stream_layout is StreamLayout.AUDIO_ONLY:
+                raise InvalidFormatError("Selected video format must contain a video stream")
+            if not self.video.has_playable_stream:
+                raise InvalidFormatError("Selected video format must contain a video stream")
         if self.audio is not None:
-            if not self.audio.has_audio or self.audio.has_video:
+            if not _can_select_as_audio_only(self.audio):
                 raise InvalidFormatError("Selected audio format must be an audio-only format")
-            if self.video is not None and self.video.has_audio:
-                raise InvalidFormatError(
-                    "A video format containing audio cannot be combined with "
-                    "a separate audio format"
-                )
+            if self.video is not None:
+                if _has_reported_audio(self.video):
+                    raise InvalidFormatError(
+                        "A video format containing audio cannot be combined with "
+                        "a separate audio format"
+                    )
+                if not _is_confirmed_video(self.video):
+                    raise InvalidFormatError(
+                        "A separate audio format requires a video format with "
+                        "confirmed video presence"
+                    )
 
     @property
     def formats(self) -> tuple[MediaFormat, ...]:
@@ -479,14 +740,16 @@ def select_format(
     The requested quality is treated as a maximum video height. Formats with an
     unknown height are excluded when a height cap is active so that the cap is
     never silently exceeded. When a video-only stream is chosen and audio-only
-    streams exist, the best audio-only stream is selected for merging. If no
-    audio-only stream exists but a muxed stream satisfies the constraint, the
-    best muxed stream is preferred so that the output retains audio. Audio-only
-    sources are selected when the source has no video formats at all. When a
-    source has neither classified video nor audio-only formats, a single
-    format whose video and audio codecs are both unreported (for example a
-    direct media URL handled by yt-dlp's generic extractor) is selected as a
-    directly downloadable format, subject to the height cap.
+    streams exist, the best audio-only stream is selected for merging. Reliable
+    HLS alternate-audio renditions count as audio-only streams, while formats
+    with insufficient evidence remain unknown/unverifiable. If no audio-only
+    stream exists but a muxed stream satisfies the constraint, the best muxed
+    stream is preferred so that the output retains audio. Audio-only sources
+    are selected when the source has no video formats at all. When a source
+    has neither classified video nor audio-only formats, a single unknown
+    format (for example a direct media URL handled by yt-dlp's generic
+    extractor) is selected as a directly downloadable format, subject to the
+    height cap.
 
     Args:
         formats: Available normalized media formats.
@@ -506,8 +769,8 @@ def select_format(
         raise FormatUnavailableError("No media formats are available for selection")
 
     max_height = parsed_quality.max_height
-    video_formats = [fmt for fmt in available if fmt.has_video]
-    audio_only_formats = [fmt for fmt in available if fmt.has_audio and not fmt.has_video]
+    video_formats = [fmt for fmt in available if _is_confirmed_video(fmt)]
+    audio_only_formats = [fmt for fmt in available if _can_select_as_audio_only(fmt)]
     eligible_video = [
         fmt
         for fmt in video_formats
@@ -516,14 +779,14 @@ def select_format(
 
     if eligible_video:
         best_video = max(eligible_video, key=_video_score)
-        if best_video.has_audio:
+        if _has_reported_audio(best_video):
             return FormatSelection(video=best_video)
 
         if audio_only_formats:
             best_audio = max(audio_only_formats, key=_audio_score)
             return FormatSelection(video=best_video, audio=best_audio)
 
-        muxed_video = [fmt for fmt in eligible_video if fmt.has_audio]
+        muxed_video = [fmt for fmt in eligible_video if _has_reported_audio(fmt)]
         if muxed_video:
             return FormatSelection(video=max(muxed_video, key=_video_score))
         return FormatSelection(video=best_video)
@@ -603,10 +866,10 @@ def select_formats_by_id(
     selected = [formats_by_id[part] for part in parts]
     if len(selected) == 1:
         fmt = selected[0]
-        if fmt.has_video:
-            return FormatSelection(video=fmt)
-        if fmt.has_audio:
+        if _can_select_as_audio_only(fmt):
             return FormatSelection(audio=fmt)
+        if _is_confirmed_video(fmt):
+            return FormatSelection(video=fmt)
         if _has_unknown_streams(fmt):
             return FormatSelection(video=fmt)
         raise InvalidFormatError(
@@ -618,8 +881,8 @@ def select_formats_by_id(
             "Format specification may combine at most one video and one audio format"
         )
 
-    video_formats = [fmt for fmt in selected if fmt.has_video]
-    audio_formats = [fmt for fmt in selected if fmt.has_audio and not fmt.has_video]
+    video_formats = [fmt for fmt in selected if _is_confirmed_video(fmt)]
+    audio_formats = [fmt for fmt in selected if _can_select_as_audio_only(fmt)]
     if len(video_formats) != 1 or len(audio_formats) != 1:
         raise InvalidFormatError(
             "A two-part format specification must contain one video format "
@@ -628,7 +891,7 @@ def select_formats_by_id(
 
     video = video_formats[0]
     audio = audio_formats[0]
-    if video.has_audio:
+    if _has_reported_audio(video):
         raise InvalidFormatError(
             f"Video format {video.format_id!r} already includes audio and "
             "cannot be combined with another audio format"

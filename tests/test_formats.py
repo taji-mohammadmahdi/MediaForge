@@ -17,6 +17,8 @@ from mediaforge_cli.formats import (
     MediaFormat,
     Quality,
     QualityLimit,
+    StreamLayout,
+    StreamPresence,
     parse_formats,
     parse_quality,
     select_format,
@@ -750,6 +752,394 @@ class TestFormatIntegration:
         explicit = select_formats_by_id(parsed, "137+140")
         assert explicit.format_ids == ("137", "140")
         assert explicit.needs_merge is True
+
+
+class TestProvenanceAwareStreamClassification:
+    @staticmethod
+    def hls_audio_format(
+        format_id: str = "default-audio-group-stream_5",
+        *,
+        acodec: str | None = None,
+        resolution: str | None = "audio only",
+    ) -> MediaFormat:
+        raw = {
+            "format_id": format_id,
+            "ext": "mp4",
+            "vcodec": "none",
+            "acodec": acodec,
+            "video_ext": "none",
+            "audio_ext": "mp4",
+            "protocol": "m3u8_native",
+            "format_note": "stream_5",
+        }
+        if resolution is not None:
+            raw["resolution"] = resolution
+        return MediaFormat.from_ytdlp(raw)
+
+    @staticmethod
+    def hls_video_format(format_id: str = "1410") -> MediaFormat:
+        return MediaFormat.from_ytdlp(
+            {
+                "format_id": format_id,
+                "ext": "mp4",
+                "width": 640,
+                "height": 480,
+                "vcodec": "avc1.4d401f",
+                "acodec": "none",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+                "resolution": "640x480",
+                "protocol": "m3u8_native",
+            }
+        )
+
+    def test_hls_audio_rendition_with_missing_codec_uses_normalized_evidence(self) -> None:
+        fmt = self.hls_audio_format()
+
+        assert fmt.vcodec == "none"
+        assert fmt.acodec is None
+        assert fmt.video_ext == "none"
+        assert fmt.audio_ext == "mp4"
+        assert fmt.video_presence is StreamPresence.ABSENT
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.stream_layout is StreamLayout.AUDIO_ONLY
+        assert fmt.has_video is False
+        assert fmt.has_audio is True
+        assert fmt.resolution_label == "audio only"
+
+    def test_hls_audio_rendition_with_explicit_audio_codec_is_audio_only(self) -> None:
+        fmt = self.hls_audio_format(acodec="mp4a.40.2", resolution=None)
+
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.video_presence is StreamPresence.ABSENT
+        assert fmt.stream_layout is StreamLayout.AUDIO_ONLY
+
+    def test_video_only_hls_rendition_is_confirmed_video_only(self) -> None:
+        fmt = self.hls_video_format()
+
+        assert fmt.video_presence is StreamPresence.PRESENT
+        assert fmt.audio_presence is StreamPresence.ABSENT
+        assert fmt.stream_layout is StreamLayout.VIDEO_ONLY
+        assert fmt.has_video is True
+        assert fmt.has_audio is False
+
+    def test_ordinary_audio_only_format_is_confirmed_audio_only(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "140",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a",
+                "video_ext": "none",
+                "audio_ext": "m4a",
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.ABSENT
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.stream_layout is StreamLayout.AUDIO_ONLY
+
+    def test_muxed_audio_video_format_is_confirmed_muxed(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "hls-720",
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": "mp4a.40.2",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+                "resolution": "720x576",
+            }
+        )
+
+        assert fmt.stream_layout is StreamLayout.MUXED
+        assert fmt.video_presence is StreamPresence.PRESENT
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.has_video is True
+        assert fmt.has_audio is True
+
+        selection = select_format([fmt], "best")
+        assert selection.format_ids == ("hls-720",)
+        assert selection.needs_merge is False
+        by_id = select_formats_by_id([fmt], "hls-720")
+        assert by_id.format_ids == ("hls-720",)
+
+    def test_missing_audio_codec_with_audio_ext_none_remains_unknown(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "video-audio-unknown",
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": None,
+                "video_ext": "mp4",
+                "audio_ext": "none",
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.PRESENT
+        assert fmt.audio_presence is StreamPresence.UNKNOWN
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            {"format_id": "missing", "video_ext": "mp4", "audio_ext": "none"},
+            {
+                "format_id": "empty",
+                "vcodec": "",
+                "acodec": "",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+            },
+            {
+                "format_id": "unrecognized",
+                "vcodec": "weirdvideo",
+                "acodec": "weirdaudio",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+            },
+        ],
+        ids=["missing", "empty", "unrecognized"],
+    )
+    def test_missing_empty_and_unrecognized_codecs_remain_unknown(
+        self,
+        raw: dict[str, Any],
+    ) -> None:
+        fmt = MediaFormat.from_ytdlp(raw)
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.UNKNOWN
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+
+    def test_contradictory_codec_and_extension_metadata_remains_unknown(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "contradictory",
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": "mp4a.40.2",
+                "video_ext": "none",
+                "audio_ext": "mp4",
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+
+    def test_unrecognized_codec_selection_stays_permissive_with_unknown_layout(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "weird-video",
+                "ext": "webm",
+                "vcodec": "weirdvideo",
+                "acodec": "aac",
+                "height": 720,
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+        assert fmt.has_video is True
+        assert fmt.has_audio is True
+
+        selection = select_format([fmt], "best")
+        assert selection.video is fmt
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+        by_id = select_formats_by_id([fmt], fmt.format_id)
+        assert by_id.video is fmt
+        assert by_id.audio is None
+
+    def test_unrecognized_video_codec_can_be_selected_as_compatibility_component(self) -> None:
+        video = MediaFormat.from_ytdlp(
+            {
+                "format_id": "weird-video",
+                "ext": "webm",
+                "vcodec": "weirdvideo",
+                "acodec": "none",
+            }
+        )
+        audio = MediaFormat.from_ytdlp(
+            {
+                "format_id": "140",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a",
+            }
+        )
+
+        assert video.video_presence is StreamPresence.UNKNOWN
+        assert video.stream_layout is StreamLayout.UNKNOWN
+
+        selection = select_formats_by_id([video, audio], "weird-video+140")
+        assert selection.video is video
+        assert selection.audio is audio
+        assert selection.needs_merge is True
+
+    def test_unknown_generic_format_preserves_uncertainty(self) -> None:
+        # yt-dlp synthesizes video_ext for generic URL formats whose codecs
+        # are both unknown; that heuristic must not become confirmed
+        # video-only or muxed metadata.
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "mp4",
+                "ext": "mp4",
+                "vcodec": None,
+                "acodec": None,
+                "video_ext": "mp4",
+                "audio_ext": "none",
+                "protocol": "https",
+                "format": "mp4 - unknown",
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.UNKNOWN
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+
+        selection = select_format([fmt], "best")
+        assert selection.video is fmt
+        assert selection.audio is None
+        assert selection.is_audio_only is False
+        assert selection.needs_merge is False
+
+        by_id = select_formats_by_id([fmt], "mp4")
+        assert by_id.video is fmt
+        assert by_id.audio is None
+
+    def test_audio_group_looking_id_without_evidence_stays_unknown(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "default-audio-group-stream_5",
+                "ext": "mp4",
+                "vcodec": "none",
+                "acodec": None,
+                "protocol": "m3u8_native",
+                "format_note": "stream_5",
+            }
+        )
+        video = self.hls_video_format()
+
+        assert fmt.video_presence is StreamPresence.ABSENT
+        assert fmt.audio_presence is StreamPresence.UNKNOWN
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+        assert fmt.has_audio is False
+
+        single = select_formats_by_id([fmt], fmt.format_id)
+        assert single.video is fmt
+        assert single.audio is None
+        assert single.is_audio_only is False
+
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(
+                [video, fmt],
+                f"{video.format_id}+{fmt.format_id}",
+            )
+
+    def test_invalid_two_part_selection_combinations_are_rejected(self) -> None:
+        video = self.hls_video_format()
+        audio = self.hls_audio_format("default-audio-group-stream_5")
+        other_audio = self.hls_audio_format(
+            "default-audio-group-stream_6",
+            acodec="mp4a.40.2",
+        )
+        muxed_format = muxed("18", height=360)
+        unknown = MediaFormat(format_id="unknown")
+
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(
+                [audio, other_audio],
+                f"{audio.format_id}+{other_audio.format_id}",
+            )
+        with pytest.raises(InvalidFormatError, match="already includes audio"):
+            select_formats_by_id(
+                [muxed_format, audio],
+                f"{muxed_format.format_id}+{audio.format_id}",
+            )
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(
+                [unknown, audio],
+                f"{unknown.format_id}+{audio.format_id}",
+            )
+        with pytest.raises(InvalidFormatError):
+            select_formats_by_id(
+                [video, muxed_format],
+                f"{video.format_id}+{muxed_format.format_id}",
+            )
+
+    def test_selects_video_plus_reliably_identified_alternate_audio(self) -> None:
+        video = self.hls_video_format()
+        alternate_audio = self.hls_audio_format("default-audio-group-stream_5")
+        other_audio = self.hls_audio_format(
+            "default-audio-group-stream_6",
+            acodec="mp4a.40.2",
+        )
+
+        selection = select_formats_by_id(
+            [video, alternate_audio, other_audio],
+            f"{video.format_id}+{alternate_audio.format_id}",
+        )
+
+        assert selection.video is video
+        assert selection.audio is alternate_audio
+        assert selection.needs_merge is True
+        assert selection.format_spec == ("1410+default-audio-group-stream_5")
+
+        quality_selection = select_format(
+            [video, alternate_audio, other_audio],
+            "480p",
+        )
+        assert quality_selection.video is video
+        assert quality_selection.audio is alternate_audio
+        assert quality_selection.needs_merge is True
+
+    def test_unrelated_unknown_formats_are_not_misclassified_as_audio_only(self) -> None:
+        first = MediaFormat.from_ytdlp(
+            {
+                "format_id": "direct-a",
+                "ext": "mp4",
+                "vcodec": None,
+                "acodec": None,
+            }
+        )
+        second = MediaFormat.from_ytdlp(
+            {
+                "format_id": "direct-b",
+                "ext": "webm",
+                "vcodec": None,
+                "acodec": None,
+            }
+        )
+
+        assert first.stream_layout is StreamLayout.UNKNOWN
+        assert second.stream_layout is StreamLayout.UNKNOWN
+        selection = select_format([first, second], "best")
+
+        assert selection.video is first
+        assert selection.audio is None
+        assert selection.is_audio_only is False
+        assert selection.needs_merge is False
+
+    def test_merge_input_selection_validation_remains_enforced(self) -> None:
+        video = self.hls_video_format()
+        alternate_audio = self.hls_audio_format("default-audio-group-stream_5")
+        muxed_format = muxed("18", height=360)
+        unknown = MediaFormat(format_id="unknown")
+
+        valid = FormatSelection(video=video, audio=alternate_audio)
+        assert valid.needs_merge is True
+
+        with pytest.raises(InvalidFormatError, match="containing audio"):
+            FormatSelection(video=muxed_format, audio=alternate_audio)
+        with pytest.raises(InvalidFormatError, match="confirmed video presence"):
+            FormatSelection(video=unknown, audio=alternate_audio)
+        with pytest.raises(InvalidFormatError, match="audio-only"):
+            FormatSelection(video=video, audio=unknown)
+        with pytest.raises(InvalidFormatError, match="video stream"):
+            FormatSelection(video=alternate_audio)
 
 
 def test_public_api_is_exposed() -> None:

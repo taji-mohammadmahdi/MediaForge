@@ -4,10 +4,27 @@ All notable changes to mediaforge-cli are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.0.8] - 2026-12-24
 
 ### Fixed
 
+- **Download-first validation keeps usable media discoverable and publishable.**
+  Approximate duration drift in either direction, unknown duration, audio/video
+  stream-duration differences, container/stream timeline discrepancies,
+  extractor-derived resolution/codec/stream-presence/container differences, and
+  approximate filesize estimates are diagnostic by default instead of fatal
+  metadata expectations. Strict duration and stream-duration validation remain
+  opt-in through `--strict-duration-drift` and `--strict-stream-durations`, while
+  corruption, incomplete fragments, missing structurally required streams,
+  failed FFmpeg operations, and incomplete publication remain fatal.
+- **CLI processing progress stages now reflect the actual operation.**
+  `download` no longer guesses a validation-only path from the filename suffix:
+  merge and remux operations report the processing stage, while confirmed
+  matching containers and fallback/unknown artifacts whose inspected actual
+  container satisfies an explicit target report validation. Stage updates
+  render immediately so the correct stage is visible before processing progress
+  replaces it, and `ProcessedMedia.container` documentation now matches
+  confirmed/inspected/legacy no-op reporting.
 - **WebM compatibility now checks every relevant playable stream.** The
   published suffix decision previously inspected only the primary video/audio
   codec, so a Matroska artifact with primary VP9/Opus streams plus a secondary
@@ -267,6 +284,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Testing
 
+- Added real-media CLI progress-stage coverage for fallback remux, confirmed
+  matching no-op, and fallback/unknown inspected matching no-op; legacy
+  `container_provenance=None` misleading-suffix validation failure;
+  unverifiable actual-container failure cleanup; and an FFmpeg-generated
+  multi-stream WebM fixture confirming `.mkv` publication for incompatible
+  VP9/Opus plus H.264/AAC layouts.
 - Added realistic `MediaFormat.from_ytdlp` coverage for muxed H.264+AAC
   formats with `audio_ext="none"`, missing audio codecs, explicit
   video-only/audio-only and HLS alternate-audio metadata, missing/empty/

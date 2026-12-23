@@ -927,6 +927,58 @@ class TestProvenanceAwareStreamClassification:
         assert fmt.audio_presence is StreamPresence.PRESENT
         assert fmt.stream_layout is StreamLayout.UNKNOWN
 
+    def test_unrecognized_codec_selection_stays_permissive_with_unknown_layout(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "weird-video",
+                "ext": "webm",
+                "vcodec": "weirdvideo",
+                "acodec": "aac",
+                "height": 720,
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+        assert fmt.has_video is True
+        assert fmt.has_audio is True
+
+        selection = select_format([fmt], "best")
+        assert selection.video is fmt
+        assert selection.audio is None
+        assert selection.needs_merge is False
+
+        by_id = select_formats_by_id([fmt], fmt.format_id)
+        assert by_id.video is fmt
+        assert by_id.audio is None
+
+    def test_unrecognized_video_codec_can_be_selected_as_compatibility_component(self) -> None:
+        video = MediaFormat.from_ytdlp(
+            {
+                "format_id": "weird-video",
+                "ext": "webm",
+                "vcodec": "weirdvideo",
+                "acodec": "none",
+            }
+        )
+        audio = MediaFormat.from_ytdlp(
+            {
+                "format_id": "140",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a",
+            }
+        )
+
+        assert video.video_presence is StreamPresence.UNKNOWN
+        assert video.stream_layout is StreamLayout.UNKNOWN
+
+        selection = select_formats_by_id([video, audio], "weird-video+140")
+        assert selection.video is video
+        assert selection.audio is audio
+        assert selection.needs_merge is True
+
     def test_unknown_generic_format_preserves_uncertainty(self) -> None:
         # yt-dlp synthesizes video_ext for generic URL formats whose codecs
         # are both unknown; that heuristic must not become confirmed

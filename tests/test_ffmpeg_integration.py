@@ -744,6 +744,151 @@ class TestRealFFmpegIntegration:
         assert inspect_media(source).container == "mkv"
         assert list(downloads.iterdir()) == [source]
 
+    def test_real_process_download_fallback_suffix_explicit_mp4_remuxes_mkv(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Fallback.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Fallback.mp4"
+        assert inspect_media(processed.path).container == "mp4"
+        assert inspect_media(source).container == "mkv"
+        assert source.exists()
+        assert list(output_dir.iterdir()) == [processed.path]
+
+    def test_real_process_download_confirmed_matching_mp4_is_noop(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mp4,
+            downloads / "Recording.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container="mp4",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert processed.operation == "none"
+        assert processed.container == "mp4"
+        assert processed.path == source
+        assert source.exists()
+        assert list(downloads.iterdir()) == [source]
+        assert not output_dir.exists()
+
+    def test_real_process_download_confirmed_differing_mkv_remuxes_mp4(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Recording.mkv",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container="mkv",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Recording.mp4"
+        assert inspect_media(processed.path).container == "mp4"
+        assert inspect_media(source).container == "mkv"
+        assert source.exists()
+
+    def test_real_process_download_unknown_provenance_remuxes_when_actual_differs(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mp4,
+            downloads / "Recording.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container=None,
+                    container_provenance=ContainerProvenance.UNKNOWN,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mkv", output_dir=output_dir)
+
+        assert processed.operation == "remux"
+        assert processed.container == "mkv"
+        assert processed.path == output_dir.resolve() / "Recording.mkv"
+        assert inspect_media(processed.path).container == "mkv"
+        assert inspect_media(source).container == "mp4"
+        assert source.exists()
+
     def test_real_download_validation_accepts_generated_media(
         self,
         monkeypatch: pytest.MonkeyPatch,

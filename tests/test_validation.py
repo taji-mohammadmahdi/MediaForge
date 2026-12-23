@@ -395,6 +395,20 @@ def make_merge_download(directory: Path) -> tuple[DownloadResult, Path, Path]:
     return result, video, audio
 
 
+def inspection_with_container(
+    container: str | None,
+    format_name: str | None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        has_video=True,
+        has_audio=True,
+        video_streams=(object(),),
+        audio_streams=(object(),),
+        container=container,
+        format_name=format_name,
+    )
+
+
 class FakeWorkflow:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.find_calls: list[object] = []
@@ -2050,6 +2064,7 @@ class TestFFmpegValidationIntegration:
         assert workflow.validate_calls[0][1]["expected_container"] == "mkv"
         assert processed.operation == "none"
         assert processed.path == source
+        assert processed.container == "mkv"
 
     @pytest.mark.parametrize(
         ("provenance", "filename"),
@@ -2083,6 +2098,195 @@ class TestFFmpegValidationIntegration:
         assert workflow.validate_calls[0][1]["expected_container"] is None
         assert processed.operation == "none"
         assert processed.path == source
+
+    def test_process_download_explicit_target_remuxes_fallback_suffix_actual_mkv(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container("mkv", "matroska,webm")
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Fallback.mp4"
+        assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_explicit_target_remuxes_unknown_provenance_differing_actual(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Unknown.mkv", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.UNKNOWN,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(
+            "mp4",
+            "mov,mp4,m4a,3gp,3g2,mj2",
+        )
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mkv", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mkv"
+        assert processed.path == output_dir.resolve() / "Unknown.mkv"
+        assert any(call[1]["expected_container"] == "mkv" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_confirmed_matching_target_is_noop_without_processing(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Downloaded.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container="mp4",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+
+        processed = process_download(
+            result,
+            container="mp4",
+            output_dir=tmp_path / "processed",
+        )
+
+        assert workflow.find_calls == []
+        assert workflow.commands == []
+        assert workflow.inspect_calls == []
+        assert processed.operation == "none"
+        assert processed.container == "mp4"
+        assert processed.path == source
+        assert workflow.validate_calls[0][1]["expected_container"] == "mp4"
+
+    def test_process_download_confirmed_differing_target_remuxes(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Confirmed.mkv", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container="mkv",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container("mkv", "matroska,webm")
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Confirmed.mp4"
+        assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_fallback_actual_matching_target_noops_after_inspection(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(
+            "mp4",
+            "mov,mp4,m4a,3gp,3g2,mj2",
+        )
+
+        processed = process_download(
+            result,
+            container="mp4",
+            output_dir=tmp_path / "processed",
+        )
+
+        assert workflow.commands == []
+        assert workflow.inspect_calls
+        assert processed.operation == "none"
+        assert processed.container == "mp4"
+        assert processed.path == source
+        assert workflow.validate_calls[0][1]["expected_container"] == "mp4"
+
+    @pytest.mark.parametrize(
+        ("container", "format_name"),
+        [(None, None), ("weird-container", "weird-container")],
+        ids=["missing-container", "unrecognized-container"],
+    )
+    def test_process_download_unverifiable_actual_container_honors_explicit_target(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+        container: str | None,
+        format_name: str | None,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(container, format_name)
+        output_dir = tmp_path / "processed"
+
+        processed = process_download(result, container="mp4", output_dir=output_dir)
+
+        assert len(workflow.commands) == 1
+        assert processed.operation == "remux"
+        assert processed.container == "mp4"
+        assert processed.path == output_dir.resolve() / "Fallback.mp4"
+        assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
+        assert source.read_bytes() == b"downloaded source bytes"
 
     @pytest.mark.parametrize(
         (
@@ -2721,6 +2925,45 @@ class TestExtractorMetadataDiagnosticsIntegration:
             assert check.actual_present is True
             assert check.outcome is MetadataOutcome.UNVERIFIABLE
             assert check.source is MetadataSource.FORMAT
+
+    def test_downloader_unrecognized_extractor_codec_publishes_with_diagnostic(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_ffprobe: FakeFFprobe,
+        fake_download: Callable[[dict[str, tuple[bytes, str]]], Any],
+        tmp_path: Path,
+    ) -> None:
+        fake_download({"18": (b"muxed media", "mp4")})
+        extraction = self._format_extraction(
+            width=426,
+            height=240,
+            vcodec="weirdvideo",
+            acodec="mp4a",
+        )
+        selection = select_formats_by_id(extraction.formats, "18")
+        mock_ffprobe.set_payload(
+            probe_payload(
+                streams=[
+                    video_stream(0, width=426, height=240),
+                    audio_stream(1, codec_name="aac"),
+                ]
+            )
+        )
+        self._enable_real_validation(monkeypatch, mock_ffprobe)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        assert result.completed is True
+        assert result.primary_path.is_file()
+        assert [entry.name for entry in output_dir.iterdir()] == [result.primary_path.name]
+        video_check = next(check for check in result.codec_checks if check.stream == "video")
+        assert video_check.expected == "weirdvideo"
+        assert video_check.actual == "h264"
+        assert video_check.outcome is MetadataOutcome.UNVERIFIABLE
+        assert video_check.source is MetadataSource.FORMAT
+        audio_check = next(check for check in result.codec_checks if check.stream == "audio")
+        assert audio_check.outcome is MetadataOutcome.MATCH
 
     def test_downloader_missing_extractor_codec_metadata_invents_no_presence_requirement(
         self,

@@ -447,8 +447,11 @@ def _has_reported_video(fmt: MediaFormat) -> bool:
     """Whether selection can treat the format as having video evidence.
 
     Classification remains :attr:`StreamLayout.UNKNOWN` for a literal
-    ``"unknown"`` codec, but selection preserves the prior behavior of
-    treating an explicitly reported non-``"none"`` codec field as usable.
+    ``"unknown"`` or unrecognized codec string, but selection preserves the
+    prior permissive behavior of treating an explicitly reported non-``"none"``
+    codec field as usable. Unknown metadata is never silently reclassified as
+    confirmed; actual FFprobe validation and merge/remux structural checks
+    remain authoritative for the downloaded artifact.
     """
     if fmt.video_presence is StreamPresence.PRESENT:
         return True
@@ -468,7 +471,15 @@ def _can_select_as_audio_only(fmt: MediaFormat) -> bool:
 
 
 def _is_confirmed_video(fmt: MediaFormat) -> bool:
-    """Whether a format has enough video evidence for a merge component."""
+    """Whether selection can treat the format as a video component.
+
+    This includes the permissive compatibility fallback for formats whose
+    codec name is recognized as a codec string only by being explicitly
+    reported as non-``"none"``. Such formats keep an ``UNKNOWN`` stream
+    layout; downstream FFprobe validation detects an actual layout mismatch
+    and merge/remux operations remain structurally strict, so selection does
+    not need to reject them up front.
+    """
     return _has_reported_video(fmt)
 
 
@@ -591,8 +602,12 @@ class FormatSelection:
     confirmed video-only, or whose stream metadata is unknown/unverifiable
     represents a directly downloadable single format. A selection with both
     ``video`` and ``audio`` represents separate streams that must be merged;
-    the audio format is reliably audio-only and the video format has confirmed
-    video presence without confirmed audio.
+    the audio format is reliably audio-only and the video format has reported
+    video evidence without reported audio. A format with an unrecognized or
+    literal ``"unknown"`` non-``"none"`` codec string remains classified as
+    ``UNKNOWN`` but can still serve as the video component for selection
+    compatibility; actual FFprobe validation and merge/remux checks remain
+    authoritative.
     """
 
     video: MediaFormat | None = None

@@ -147,7 +147,11 @@ component:
   unknown rather than being guessed from a synthesized extension. A format
   whose video and audio codecs are both explicitly `"none"` remains unusable,
   while an unknown format is still selectable as a single generic format when
-  no classified video or audio-only format exists.
+  no classified video or audio-only format exists. For selection compatibility,
+  an explicitly reported non-`"none"` codec string that is not recognized stays
+  classified `UNKNOWN` while remaining usable as reported video/audio
+  evidence; actual FFprobe validation and merge/remux structural checks remain
+  authoritative.
 - `Quality` / `parse_quality` — documented presets: `best`, `1080p`, `720p`,
   `480p`, `360p` (case-insensitive). `parse_quality` also accepts any
   `<height>p` value such as `240p` and returns a `QualityLimit`, so every
@@ -243,11 +247,15 @@ component:
   retained only when both actual container and stream layout support them:
   audio-only MP4-family media may keep `.m4a`, while MP4-family media
   containing video is published as `.mp4`; Matroska media may retain `.webm`
-  only with a WebM-compatible codec layout, otherwise it is published as
-  `.mkv`. If actual container detection or suffix mapping is unavailable, the
-  extractor or downloaded-artifact extension is retained conservatively
-  without inventing a container, recorded as `ContainerProvenance.FALLBACK`
-  or `UNKNOWN`, and the check is recorded as `UNVERIFIABLE`.
+  only when every relevant playable video and audio stream uses a
+  WebM-compatible codec layout (attached artwork and non-playable subtitle or
+  data tracks are ignored), otherwise it is published as `.mkv`. Unknown or
+  incomplete stream codec evidence is treated conservatively as not confirmed
+  WebM-compatible. If actual container detection or suffix mapping is
+  unavailable, the extractor or downloaded-artifact extension is retained
+  conservatively without inventing a container, recorded as
+  `ContainerProvenance.FALLBACK` or `UNKNOWN`, and the check is recorded as
+  `UNVERIFIABLE`.
 - Every download is invoked with the exact selected format ID, with playlist
   handling, metadata sidecars, thumbnails, and yt-dlp post-download fixups
   disabled. Native HLS formats reported with an `mp4`/`m4a` extension can
@@ -297,7 +305,10 @@ component:
 - `DownloadedFile` exposes `format`, `path`, `size_bytes`, `container`, and
   `container_provenance`, plus `is_video` and `is_audio`. The container
   provenance distinguishes a container confirmed by FFprobe, a fallback suffix
-  retained when detection was unavailable, and an unknown container.
+  retained when detection was unavailable, and an unknown container. Non-empty
+  container identifiers are normalized (for example `.mp4` / `MP4` to `mp4`);
+  empty, whitespace-only, dot-only, path-like, or otherwise invalid identifiers
+  are rejected, and `CONFIRMED` provenance requires a valid container label.
   `DownloadResult` exposes `metadata`, `selection`,
   `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
   `audio_path`, `needs_merge`, `is_audio_only`, `total_bytes`, and the
@@ -604,7 +615,12 @@ parsers, and formatting helpers without writing output or depending on Rich.
   without requiring FFmpeg. No-op validation uses a confirmed actual container
   when available; a fallback filename suffix from an unverifiable container is
   never passed as a fatal expected container, while explicit validation and
-  genuine structural checks remain strict. Original downloaded files are
+  genuine structural checks remain strict. An explicit `container` request is
+  checked against the confirmed actual container: fallback or unknown
+  provenance is inspected first, a confirmed matching container remains a
+  no-op, and a differing or unverifiable actual container is remuxed to the
+  requested container rather than reported as an unchanged no-op. Original
+  downloaded files are
   preserved by default; setting `remove_sources=True` removes them only after
   a new processed output has been validated and published, including on merge
   or remux success.
@@ -1481,8 +1497,12 @@ FFprobe and returns a `"none"` result containing the existing file without
 invoking FFmpeg. A container confirmed by FFprobe is used for appropriate
 validation; a fallback suffix retained when container detection was
 unavailable does not become a fatal expected-container requirement. An
-explicit different container requests a remux, for example
-`process_download(download, container="mkv", output_dir="./processed")`.
+explicit container request is checked against the confirmed actual container
+and fallback/unknown provenance is inspected first; matching suffixes are not
+treated as confirmation, and a differing or unverifiable actual container is
+remuxed to the requested container. For example,
+`process_download(download, container="mkv", output_dir="./processed")`
+remuxes when the confirmed actual container does not satisfy the request.
 Validated files can also be inspected directly:
 
 ```python

@@ -8,6 +8,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **WebM compatibility now checks every relevant playable stream.** The
+  published suffix decision previously inspected only the primary video/audio
+  codec, so a Matroska artifact with primary VP9/Opus streams plus a secondary
+  H.264 video or AAC audio stream could be mislabeled `.webm`. Every relevant
+  playable video and audio stream must now use a WebM-compatible codec;
+  attached artwork, subtitle/data tracks, and other non-playable streams are
+  ignored, and incomplete or unknown stream codec information is treated
+  conservatively as not WebM-compatible. Actual FFprobe container detection
+  remains authoritative.
+- **Explicit container requests are no longer bypassed by fallback suffixes.**
+  No-op processing previously compared an explicit target container against a
+  filename suffix that could be fallback-derived. With `FALLBACK` or `UNKNOWN`
+  provenance, the artifact is now inspected before deciding a request is
+  already satisfied: a confirmed matching container remains a no-op without
+  FFmpeg, while a differing or unverifiable actual container is remuxed to the
+  requested target and reported truthfully. Confirmed actual containers are
+  used for matching and reporting, legacy unspecified provenance retains
+  suffix-based strict validation, and ordinary no-target downloads remain
+  no-op.
+- **Downloaded-file container identifiers are normalized safely.**
+  `DownloadedFile` now rejects empty, whitespace-only, dot-only, path-like,
+  and otherwise invalid container identifiers instead of normalizing values
+  such as `"."` to an empty string while retaining `CONFIRMED` provenance.
+  Valid identifiers and extension-like values such as `.mp4` / `MP4` preserve
+  their existing normalization.
+- `MediaFormat` selection compatibility for explicitly reported unrecognized
+  codec strings is documented and pinned: the format remains classified
+  `UNKNOWN` while staying permissively selectable, with actual FFprobe
+  validation and merge/remux structural checks remaining authoritative.
 - **Muxed yt-dlp formats with `audio_ext="none"` are classified correctly.**
   yt-dlp sets `audio_ext="none"` for every format whose video codec is not
   `"none"`, including ordinary muxed video+audio formats. MediaForge now

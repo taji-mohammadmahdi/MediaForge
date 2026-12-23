@@ -260,6 +260,27 @@ _UNSUPPORTED_URL_PATTERNS = (
     "no extractor found",
 )
 
+_CONTAINER_IDENTIFIER_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+def _normalize_downloaded_container(value: str) -> str | None:
+    """Normalize a downloaded-file container identifier safely.
+
+    Leading dots and surrounding whitespace are tolerated for compatibility
+    with extension-like inputs such as ``".mp4"``. Dot-only, path-like,
+    whitespace-containing, and otherwise non-identifier values return
+    ``None`` instead of being normalized into empty or ambiguous evidence.
+    """
+    cleaned = value.strip().lower()
+    if not cleaned or "/" in cleaned or "\\" in cleaned:
+        return None
+    normalized = cleaned.lstrip(".")
+    if not normalized or not normalized.isascii() or not normalized[0].isalnum():
+        return None
+    if any(character not in _CONTAINER_IDENTIFIER_CHARS for character in normalized):
+        return None
+    return normalized
+
 
 @dataclass(frozen=True, slots=True)
 class DownloadedFile:
@@ -296,11 +317,15 @@ class DownloadedFile:
         ):
             raise DownloadError("Downloaded file size_bytes must be a positive integer")
         if self.container is not None:
-            if not isinstance(self.container, str) or not self.container.strip():
-                raise DownloadError("Downloaded file container must be a non-empty string or None")
-            normalized = self.container.strip().lower().lstrip(".")
-            if normalized != self.container:
-                object.__setattr__(self, "container", normalized)
+            if not isinstance(self.container, str):
+                raise DownloadError("Downloaded file container must be a string or None")
+            normalized_container = _normalize_downloaded_container(self.container)
+            if normalized_container is None:
+                raise DownloadError(
+                    "Downloaded file container must be a valid container identifier or None"
+                )
+            if normalized_container != self.container:
+                object.__setattr__(self, "container", normalized_container)
         if self.container_provenance is not None:
             if not isinstance(self.container_provenance, ContainerProvenance):
                 raise DownloadError(
@@ -1344,7 +1369,63 @@ def _inspection_stream_presence(inspection: object, stream: str) -> bool | None:
     return None
 
 
-def _inspection_codec(inspection: object, stream: str) -> str | None:
+def _stream_codec_name(item: object) -> str | None:
+    codec = getattr(item, "codec_name", None)
+    if isinstance(codec, str) and codec.strip():
+        return codec
+    return None
+
+
+def _inspection_stream_is_relevant(
+    item: object,
+    stream: str,
+    *,
+    typed: bool,
+) -> bool:
+    if stream == "video":
+        if getattr(item, "attached_pic", False) is True:
+            return False
+        is_stream = getattr(item, "is_video", None)
+        if isinstance(is_stream, bool):
+            return is_stream
+    else:
+        is_stream = getattr(item, "is_audio", None)
+        if isinstance(is_stream, bool):
+            return is_stream
+    codec_type = getattr(item, "codec_type", None)
+    if isinstance(codec_type, str) and codec_type.strip():
+        return codec_type.strip().lower() == stream
+    return typed
+
+
+def _inspection_stream_codecs(
+    inspection: object,
+    stream: str,
+) -> tuple[str | None, ...] | None:
+    """Return all relevant stream codecs, or ``None`` when not represented.
+
+    Per-stream collections take precedence over raw stream lists so every
+    playable stream is checked. Raw collections are filtered to the requested
+    media type and exclude non-playable attached artwork.
+    """
+    typed_streams = getattr(inspection, f"{stream}_streams", None)
+    if isinstance(typed_streams, tuple):
+        return tuple(
+            _stream_codec_name(item)
+            for item in typed_streams
+            if _inspection_stream_is_relevant(item, stream, typed=True)
+        )
+    streams = getattr(inspection, "streams", None)
+    if isinstance(streams, tuple):
+        return tuple(
+            _stream_codec_name(item)
+            for item in streams
+            if _inspection_stream_is_relevant(item, stream, typed=False)
+        )
+    return None
+
+
+def _inspection_primary_codec(inspection: object, stream: str) -> str | None:
     value = getattr(inspection, f"{stream}_codec", None)
     if isinstance(value, str) and value.strip():
         return value
@@ -1353,12 +1434,6 @@ def _inspection_codec(inspection: object, stream: str) -> str | None:
         codec = getattr(primary, "codec_name", None)
         if isinstance(codec, str) and codec.strip():
             return codec
-    typed = getattr(inspection, f"{stream}_streams", None)
-    if isinstance(typed, tuple):
-        for item in typed:
-            codec = getattr(item, "codec_name", None)
-            if isinstance(codec, str) and codec.strip():
-                return codec
     return None
 
 
@@ -1370,18 +1445,34 @@ def _inspection_audio_only(inspection: object) -> bool:
 
 
 def _inspection_webm_compatible(inspection: object) -> bool:
+    """Whether every relevant stream uses a WebM-compatible codec.
+
+    Missing, unknown, or unverifiable stream information is treated
+    conservatively so an unconfirmed layout is never published as WebM.
+    """
     has_video = _inspection_stream_presence(inspection, "video")
     has_audio = _inspection_stream_presence(inspection, "audio")
     if has_video is None or has_audio is None or (not has_video and not has_audio):
         return False
-    if has_video:
-        video_codec = _inspection_codec(inspection, "video")
-        if video_codec is None or canonical_codec(video_codec) not in _WEBM_VIDEO_CODECS:
-            return False
-    if has_audio:
-        audio_codec = _inspection_codec(inspection, "audio")
-        if audio_codec is None or canonical_codec(audio_codec) not in _WEBM_AUDIO_CODECS:
-            return False
+    for stream, present, allowed in (
+        ("video", has_video, _WEBM_VIDEO_CODECS),
+        ("audio", has_audio, _WEBM_AUDIO_CODECS),
+    ):
+        codecs = _inspection_stream_codecs(inspection, stream)
+        if codecs is None:
+            if not present:
+                continue
+            primary = _inspection_primary_codec(inspection, stream)
+            if primary is None or canonical_codec(primary) not in allowed:
+                return False
+            continue
+        if not codecs:
+            if present:
+                return False
+            continue
+        for codec in codecs:
+            if codec is None or canonical_codec(codec) not in allowed:
+                return False
     return True
 
 

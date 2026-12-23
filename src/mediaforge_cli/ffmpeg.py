@@ -84,7 +84,10 @@ from mediaforge_cli.validation import (
     ResolutionCheck,
     StreamPresenceCheck,
     ValidatedMedia,
+    _container_label_recognized,
+    _container_labels_compatible,
     _format_metadata_expectations,
+    _inspection_container_label,
     _merge_metadata_expectations,
     _validate_duration_tolerance,
     inspect_media,
@@ -1770,20 +1773,53 @@ def process_download(
         return processed
 
     source = _validate_input_file(result.primary_path, "downloaded media")
+    primary_file = result.files[0]
     current_container = _source_container(source)
-    if target_container is None or target_container == current_container:
-        primary_file = result.files[0]
-        container_provenance = primary_file.container_provenance
-        confirmed_container = primary_file.container
+    container_provenance = primary_file.container_provenance
+    confirmed_container = primary_file.container
+
+    noop = target_container is None
+    reported_container = current_container
+    validation_container: str | None
+    if target_container is None:
         if (
             container_provenance is ContainerProvenance.CONFIRMED
             and confirmed_container is not None
         ):
             validation_container = confirmed_container
+            reported_container = confirmed_container
         elif container_provenance is None:
             validation_container = current_container
         else:
             validation_container = None
+    elif container_provenance is ContainerProvenance.CONFIRMED and confirmed_container is not None:
+        validation_container = confirmed_container
+        reported_container = confirmed_container
+        noop = _container_labels_compatible(confirmed_container, target_container)
+    elif container_provenance is None:
+        # Legacy results without provenance retain suffix-based validation;
+        # validate_media remains strict and rejects a confirmed mismatch.
+        validation_container = current_container
+        noop = target_container == current_container
+    else:
+        # FALLBACK and UNKNOWN provenance are not actual-container evidence.
+        # Inspect the artifact before deciding that an explicit target is
+        # already satisfied; otherwise remux to the requested container.
+        inspection = inspect_media(
+            source,
+            ffprobe_executable=ffprobe_executable,
+            timeout=validated_timeout,
+        )
+        inspected_container = _inspection_container_label(inspection)
+        if inspected_container is not None and _container_label_recognized(inspected_container):
+            validation_container = inspected_container
+            reported_container = inspected_container
+            noop = _container_labels_compatible(inspected_container, target_container)
+        else:
+            validation_container = None
+            noop = False
+
+    if noop:
         selected = (
             result.selection.audio if result.selection.is_audio_only else result.selection.video
         )
@@ -1807,7 +1843,7 @@ def process_download(
         )
         return ProcessedMedia(
             path=source,
-            container=current_container,
+            container=reported_container,
             size_bytes=_file_size(source),
             operation="none",
             source_paths=(source,),

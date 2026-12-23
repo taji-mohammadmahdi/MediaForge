@@ -369,7 +369,7 @@ class TestPackagingConfiguration:
             "pull_request:",
             "workflow_dispatch:",
             "ubuntu-latest",
-            "macos-15-intel",
+            "macos-15",
             "windows-latest",
             '"3.11"',
             '"3.12"',

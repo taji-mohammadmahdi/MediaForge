@@ -21,6 +21,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
+from mediaforge_cli._codecs import (
+    CODEC_ALIASES as _CODEC_ALIASES,
+    canonical_codec as _canonical_codec,
+    codec_is_absent as _codec_is_absent,
+    codec_token as _codec_token,
+)
 from mediaforge_cli._diagnostics import (
     clean_diagnostic as _clean_diagnostic,
     coerce_text as _coerce_text,
@@ -71,6 +77,7 @@ __all__ = [
     "DEFAULT_METADATA_DRIFT_LIMIT",
     "CodecCheck",
     "ContainerCheck",
+    "ContainerProvenance",
     "DurationCheck",
     "DurationExactness",
     "DurationOutcome",
@@ -166,65 +173,6 @@ _CONTAINER_EXPECTATION_TOKENS: dict[str, frozenset[str]] = {
     "mts": _MPEGTS_FAMILY_TOKENS,
     "flv": frozenset({"flv"}),
     "avi": frozenset({"avi"}),
-}
-
-_CODEC_ALIASES: dict[str, str] = {
-    "avc": "h264",
-    "avc1": "h264",
-    "avc3": "h264",
-    "x264": "h264",
-    "h264": "h264",
-    "hevc": "hevc",
-    "h265": "hevc",
-    "hvc1": "hevc",
-    "hev1": "hevc",
-    "x265": "hevc",
-    "av1": "av1",
-    "av01": "av1",
-    "vp8": "vp8",
-    "vp08": "vp8",
-    "vp9": "vp9",
-    "vp09": "vp9",
-    "mpeg4": "mpeg4",
-    "mp4v": "mpeg4",
-    "xvid": "mpeg4",
-    "divx": "mpeg4",
-    "mpeg2": "mpeg2video",
-    "mpeg2video": "mpeg2video",
-    "mjpeg": "mjpeg",
-    "theora": "theora",
-    "prores": "prores",
-    "vc1": "vc1",
-    "vc-1": "vc1",
-    "wmv3": "wmv3",
-    "aac": "aac",
-    "aac_latm": "aac",
-    "mp4a": "aac",
-    "he-aac": "aac",
-    "mp3": "mp3",
-    "mp3float": "mp3",
-    "libmp3lame": "mp3",
-    "opus": "opus",
-    "libopus": "opus",
-    "vorbis": "vorbis",
-    "flac": "flac",
-    "ac3": "ac3",
-    "ac-3": "ac3",
-    "eac3": "eac3",
-    "ec-3": "eac3",
-    "alac": "alac",
-    "dts": "dts",
-    "truehd": "truehd",
-    "wmav2": "wmav2",
-    "pcm_s16le": "pcm_s16le",
-    "pcm_s24le": "pcm_s24le",
-    "pcm_s32le": "pcm_s32le",
-    "pcm_f32le": "pcm_f32le",
-    "pcm_f64le": "pcm_f64le",
-    "pcm_u8": "pcm_u8",
-    "pcm_s16be": "pcm_s16be",
-    "pcm_s24be": "pcm_s24be",
-    "pcm_f32be": "pcm_f32be",
 }
 
 
@@ -575,6 +523,22 @@ class MetadataOutcome(str, Enum):
     MATCH = "match"
     DIFFERENT = "different"
     UNVERIFIABLE = "unverifiable"
+
+
+class ContainerProvenance(str, Enum):
+    """How a downloaded file's container was established.
+
+    Attributes:
+        CONFIRMED: FFprobe reliably identified a recognized actual container.
+        FALLBACK: The published suffix was retained as a documented fallback
+            because actual container detection or mapping was unavailable.
+        UNKNOWN: Neither a reliable FFprobe container nor a usable fallback
+            suffix established the container.
+    """
+
+    CONFIRMED = "confirmed"
+    FALLBACK = "fallback"
+    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -2188,19 +2152,6 @@ def _effective_bitrate(metadata: MediaMetadata) -> int | None:
     if stream_bitrates:
         return sum(stream_bitrates)
     return None
-
-
-def _codec_token(codec: str) -> str:
-    return codec.strip().lower().split(".", 1)[0].strip()
-
-
-def _canonical_codec(codec: str) -> str:
-    token = _codec_token(codec)
-    return _CODEC_ALIASES.get(token, token)
-
-
-def _codec_is_absent(expected: str) -> bool:
-    return expected.strip().lower() == "none"
 
 
 def _extractor_stream_presence(codec: str) -> bool | None:

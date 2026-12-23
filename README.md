@@ -135,14 +135,19 @@ component:
   `resolution` preserve normalized yt-dlp stream-layout metadata, and
   `video_presence`/`audio_presence` plus `StreamLayout` distinguish confirmed
   video-only, confirmed audio-only, confirmed muxed, and unknown/unverifiable
-  formats. HLS alternate-audio renditions with `vcodec="none"` and a missing
-  `acodec` are confirmed audio-only when normalized metadata evidences their
-  audio layout; format IDs or naming alone never establish audio presence,
-  and generic direct URLs with unreported codecs remain unknown rather than
-  being guessed from a synthesized extension. A format whose video and audio
-  codecs are both explicitly `"none"` remains unusable, while an unknown
-  format is still selectable as a single generic format when no classified
-  video or audio-only format exists.
+  formats. A recognized video or audio codec string is positive presence
+  evidence; explicit `"none"` establishes absence, while missing, empty,
+  unrecognized, or contradictory codec metadata remains unknown. A normalized
+  extension field never overrides a positive codec observation: yt-dlp sets
+  `audio_ext="none"` for ordinary muxed formats too, so it is not treated as
+  audio absence. HLS alternate-audio renditions with `vcodec="none"` and a
+  missing `acodec` are confirmed audio-only when normalized metadata
+  evidences their audio layout; format IDs or naming alone never establish
+  audio presence, and generic direct URLs with unreported codecs remain
+  unknown rather than being guessed from a synthesized extension. A format
+  whose video and audio codecs are both explicitly `"none"` remains unusable,
+  while an unknown format is still selectable as a single generic format when
+  no classified video or audio-only format exists.
 - `Quality` / `parse_quality` — documented presets: `best`, `1080p`, `720p`,
   `480p`, `360p` (case-insensitive). `parse_quality` also accepts any
   `<height>p` value such as `240p` and returns a `QualityLimit`, so every
@@ -234,12 +239,15 @@ component:
   diagnostically in `container_checks`, and a valid artifact is published
   with its appropriate actual-container suffix (for example Matroska media
   supplied with an extractor `mp4` extension is published as `.mkv`, and MP4
-  media supplied as `webm` is published as `.mp4`). Compatibility within a
-  container family preserves a more specific compatible extension such as
-  `.m4a` or `.webm`. If actual container detection or suffix mapping is
-  unavailable, the extractor or downloaded-artifact extension is retained
-  conservatively without inventing a container, and the check is recorded as
-  `UNVERIFIABLE`.
+  media supplied as `webm` is published as `.mp4`). Specialized suffixes are
+  retained only when both actual container and stream layout support them:
+  audio-only MP4-family media may keep `.m4a`, while MP4-family media
+  containing video is published as `.mp4`; Matroska media may retain `.webm`
+  only with a WebM-compatible codec layout, otherwise it is published as
+  `.mkv`. If actual container detection or suffix mapping is unavailable, the
+  extractor or downloaded-artifact extension is retained conservatively
+  without inventing a container, recorded as `ContainerProvenance.FALLBACK`
+  or `UNKNOWN`, and the check is recorded as `UNVERIFIABLE`.
 - Every download is invoked with the exact selected format ID, with playlist
   handling, metadata sidecars, thumbnails, and yt-dlp post-download fixups
   disabled. Native HLS formats reported with an `mp4`/`m4a` extension can
@@ -286,8 +294,11 @@ component:
   authentication, FFprobe, and output-validation failures are mapped to the
   structured domain errors described above, preserving the original exception
   as the cause.
-- `DownloadedFile` exposes `format`, `path`, and `size_bytes`, plus `is_video`
-  and `is_audio`. `DownloadResult` exposes `metadata`, `selection`,
+- `DownloadedFile` exposes `format`, `path`, `size_bytes`, `container`, and
+  `container_provenance`, plus `is_video` and `is_audio`. The container
+  provenance distinguishes a container confirmed by FFprobe, a fallback suffix
+  retained when detection was unavailable, and an unknown container.
+  `DownloadResult` exposes `metadata`, `selection`,
   `output_dir`, `files`, `completed`, `paths`, `primary_path`, `video_path`,
   `audio_path`, `needs_merge`, `is_audio_only`, `total_bytes`, and the
   diagnostic fields `duration_checks`, `stream_checks`,
@@ -473,8 +484,10 @@ parsers, and formatting helpers without writing output or depending on Rich.
   or corroborated HLS alternate-audio metadata indicate expected presence,
   `"none"` indicates expected absence, missing codec metadata records no
   presence requirement, and `"unknown"` or conflicting evidence is uncertain
-  rather than proof that a stream exists. Extractor `format.ext` is likewise
-  metadata, not proof of the downloaded container: `ContainerCheck` records
+  rather than proof that a stream exists. `audio_ext="none"` is not treated as
+  audio absence because yt-dlp also uses it for muxed formats. Extractor
+  `format.ext` is likewise metadata, not proof of the downloaded container:
+  `ContainerCheck` records
   the extractor expectation, actual FFprobe container, provenance, and
   `MATCH`/`DIFFERENT`/`UNVERIFIABLE` outcome in
   `DownloadResult.container_checks`; actual-container disagreement or
@@ -588,9 +601,13 @@ parsers, and formatting helpers without writing output or depending on Rich.
   `DownloadResult`. Separate video/audio downloads are merged, single files are
   remuxed only when an explicit different `container` is requested, and
   otherwise a single file is validated with FFprobe and returned unchanged
-  without requiring FFmpeg. Original downloaded files are preserved by default;
-  setting `remove_sources=True` removes them only after a new processed output
-  has been validated and published, including on merge or remux success.
+  without requiring FFmpeg. No-op validation uses a confirmed actual container
+  when available; a fallback filename suffix from an unverifiable container is
+  never passed as a fatal expected container, while explicit validation and
+  genuine structural checks remain strict. Original downloaded files are
+  preserved by default; setting `remove_sources=True` removes them only after
+  a new processed output has been validated and published, including on merge
+  or remux success.
 - `ProcessedMedia` is an immutable result with `path`, `container`, `size_bytes`,
   `operation` (`"merge"`, `"remux"`, or `"none"`), and `source_paths`.
 - Processing is lossless and container labels reflect the actual target
@@ -1461,7 +1478,10 @@ only after a new processed file has been validated and published successfully.
 
 For a single downloaded file, `process_download(download)` validates it with
 FFprobe and returns a `"none"` result containing the existing file without
-invoking FFmpeg. An explicit different container requests a remux, for example
+invoking FFmpeg. A container confirmed by FFprobe is used for appropriate
+validation; a fallback suffix retained when container detection was
+unavailable does not become a fatal expected-container requirement. An
+explicit different container requests a remux, for example
 `process_download(download, container="mkv", output_dir="./processed")`.
 Validated files can also be inspected directly:
 

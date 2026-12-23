@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from mediaforge_cli._codecs import is_recognized_codec
 from mediaforge_cli._diagnostics import (
     coerce_optional_text as _coerce_text,
     coerce_positive_float as _coerce_positive_float,
@@ -106,6 +107,8 @@ def _codec_stream_presence(codec: str | None) -> StreamPresence:
         return StreamPresence.ABSENT
     if token == "unknown":
         return StreamPresence.UNKNOWN
+    if not is_recognized_codec(codec):
+        return StreamPresence.UNKNOWN
     return StreamPresence.PRESENT
 
 
@@ -138,58 +141,43 @@ def _normalize_stream_resolution(value: str | None) -> str | None:
 def _stream_presence_from_format(fmt: MediaFormat, stream: str) -> StreamPresence:
     is_video = stream == "video"
     codec = fmt.vcodec if is_video else fmt.acodec
-    other_codec = fmt.acodec if is_video else fmt.vcodec
     video_ext = _normalize_stream_extension(fmt.video_ext)
     audio_ext = _normalize_stream_extension(fmt.audio_ext)
     resolution = _normalize_stream_resolution(fmt.resolution)
-    evidence = [_codec_stream_presence(codec)]
+    codec_presence = _codec_stream_presence(codec)
+    evidence = [codec_presence]
 
-    # A normalized layout label is stronger than a missing codec field, but
-    # only when it is one of the explicit stream-layout labels yt-dlp uses.
+    # Explicit normalized layout labels are independent corroboration.
     if resolution == "audio only":
         evidence.append(StreamPresence.ABSENT if is_video else StreamPresence.PRESENT)
     elif resolution == "video only":
         evidence.append(StreamPresence.PRESENT if is_video else StreamPresence.ABSENT)
 
-    stream_ext = video_ext if is_video else audio_ext
-    if stream_ext is not None:
-        if stream_ext == "none":
-            # Normalized absence is reliable when the codec field was
-            # reported, when the other stream is reliably present, or when
-            # a normalized layout label explicitly reports the layout.
-            if codec is not None:
-                evidence.append(StreamPresence.ABSENT)
-            elif _codec_stream_presence(other_codec) is StreamPresence.PRESENT or resolution in (
-                "audio only",
-                "video only",
-            ):
-                evidence.append(StreamPresence.ABSENT)
-        else:
-            # yt-dlp fills video_ext heuristically even when vcodec is
-            # missing. Require a reported codec field or a video/audio-only
-            # layout label before treating the extension as presence proof.
-            if codec is not None:
+    if is_video:
+        if video_ext is not None:
+            if video_ext == "none":
+                # video_ext="none" corroborates or contradicts reported codec
+                # evidence, but does not turn missing/unrecognized codecs
+                # into a confident absence.
+                if codec_presence in (StreamPresence.PRESENT, StreamPresence.ABSENT):
+                    evidence.append(StreamPresence.ABSENT)
+            elif codec_presence in (StreamPresence.PRESENT, StreamPresence.ABSENT):
                 evidence.append(StreamPresence.PRESENT)
-            elif resolution in ("audio only", "video only"):
-                evidence.append(StreamPresence.PRESENT)
-
-    if not is_video:
-        # An HLS alternate-audio rendition can have vcodec="none" and a
-        # missing acodec while normalized metadata still identifies it as
-        # audio. This corroborates the normalized fields rather than inferring
-        # audio from vcodec alone.
+    elif audio_ext not in (None, "none"):
+        # audio_ext is an audio-only-file indicator. yt-dlp sets it to the
+        # extension only for vcodec="none" formats. A positive value can
+        # corroborate HLS alternate audio, but it must not override an
+        # unrecognized codec unless normalized layout independently agrees.
         if (
-            audio_ext not in (None, "none")
-            and video_ext == "none"
-            and (fmt.vcodec == "none" or resolution == "audio only")
+            fmt.vcodec == "none"
+            or video_ext == "none"
+            or resolution == "audio only"
+            or codec_presence in (StreamPresence.PRESENT, StreamPresence.ABSENT)
         ):
             evidence.append(StreamPresence.PRESENT)
-    elif (
-        video_ext not in (None, "none")
-        and audio_ext == "none"
-        and (fmt.acodec == "none" or resolution == "video only")
-    ):
-        evidence.append(StreamPresence.PRESENT)
+    # audio_ext="none" deliberately contributes no absence evidence:
+    # yt-dlp sets it for every format with vcodec != "none", including
+    # ordinary muxed video+audio formats.
 
     return _combine_stream_presence(evidence)
 

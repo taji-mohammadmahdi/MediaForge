@@ -34,6 +34,7 @@ from typing import Any
 from yt_dlp.networking.exceptions import HTTPError, RequestError, TransportError
 from yt_dlp.utils import ContentTooShortError, DownloadCancelled
 
+from mediaforge_cli._codecs import canonical_codec
 from mediaforge_cli._diagnostics import (
     NETWORK_PATTERNS as _NETWORK_PATTERNS,
     REDIRECT_DETAIL as _REDIRECT_DETAIL,
@@ -102,10 +103,10 @@ from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
     CodecCheck,
     ContainerCheck,
+    ContainerProvenance,
     MetadataSource,
     ResolutionCheck,
     StreamPresenceCheck,
-    _container_inspection_matches,
     _container_label_recognized,
     _container_labels_compatible,
     _container_metadata_outcome,
@@ -268,11 +269,18 @@ class DownloadedFile:
         format: The selected format that was downloaded into the file.
         path: Absolute path to the verified output file.
         size_bytes: Actual size of the downloaded file in bytes.
+        container: Actual container label confirmed by FFprobe, when the
+            published output container is confirmed.
+        container_provenance: How the published container was established.
+            ``None`` preserves the legacy behavior for manually constructed
+            results whose provenance is unspecified.
     """
 
     format: MediaFormat
     path: Path
     size_bytes: int
+    container: str | None = None
+    container_provenance: ContainerProvenance | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.format, MediaFormat):
@@ -287,6 +295,24 @@ class DownloadedFile:
             or self.size_bytes <= 0
         ):
             raise DownloadError("Downloaded file size_bytes must be a positive integer")
+        if self.container is not None:
+            if not isinstance(self.container, str) or not self.container.strip():
+                raise DownloadError("Downloaded file container must be a non-empty string or None")
+            normalized = self.container.strip().lower().lstrip(".")
+            if normalized != self.container:
+                object.__setattr__(self, "container", normalized)
+        if self.container_provenance is not None:
+            if not isinstance(self.container_provenance, ContainerProvenance):
+                raise DownloadError(
+                    "Downloaded file container_provenance must be a ContainerProvenance or None"
+                )
+            if (
+                self.container_provenance is ContainerProvenance.CONFIRMED
+                and self.container is None
+            ):
+                raise DownloadError(
+                    "A confirmed downloaded-file container requires a container label"
+                )
 
     @property
     def is_video(self) -> bool:
@@ -495,6 +521,13 @@ class _DownloadPlan:
     artifact_prefix: str
     final_stem: str
     extension: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PublicationResolution:
+    extension: str | None
+    container: str | None
+    provenance: ContainerProvenance
 
 
 class _SilentLogger:
@@ -1279,46 +1312,184 @@ def _source_file_extension(path: Path) -> str | None:
         return None
 
 
-def _download_publication_extension(
+_WEBM_VIDEO_CODECS = frozenset({"vp8", "vp9", "av1"})
+_WEBM_AUDIO_CODECS = frozenset({"vorbis", "opus"})
+
+
+def _inspection_stream_presence(inspection: object, stream: str) -> bool | None:
+    direct = getattr(inspection, f"has_{stream}", None)
+    if isinstance(direct, bool):
+        return direct
+    typed = getattr(inspection, f"{stream}_streams", None)
+    if isinstance(typed, tuple):
+        return bool(typed)
+    streams = getattr(inspection, "streams", None)
+    if isinstance(streams, tuple):
+        for item in streams:
+            if stream == "video":
+                is_stream = getattr(item, "is_video", None)
+                if isinstance(is_stream, bool):
+                    if is_stream:
+                        return True
+                elif getattr(item, "codec_type", None) == "video":
+                    return True
+            else:
+                is_stream = getattr(item, "is_audio", None)
+                if isinstance(is_stream, bool):
+                    if is_stream:
+                        return True
+                elif getattr(item, "codec_type", None) == "audio":
+                    return True
+        return False
+    return None
+
+
+def _inspection_codec(inspection: object, stream: str) -> str | None:
+    value = getattr(inspection, f"{stream}_codec", None)
+    if isinstance(value, str) and value.strip():
+        return value
+    primary = getattr(inspection, f"primary_{stream}_stream", None)
+    if primary is not None:
+        codec = getattr(primary, "codec_name", None)
+        if isinstance(codec, str) and codec.strip():
+            return codec
+    typed = getattr(inspection, f"{stream}_streams", None)
+    if isinstance(typed, tuple):
+        for item in typed:
+            codec = getattr(item, "codec_name", None)
+            if isinstance(codec, str) and codec.strip():
+                return codec
+    return None
+
+
+def _inspection_audio_only(inspection: object) -> bool:
+    return (
+        _inspection_stream_presence(inspection, "video") is False
+        and _inspection_stream_presence(inspection, "audio") is True
+    )
+
+
+def _inspection_webm_compatible(inspection: object) -> bool:
+    has_video = _inspection_stream_presence(inspection, "video")
+    has_audio = _inspection_stream_presence(inspection, "audio")
+    if has_video is None or has_audio is None or (not has_video and not has_audio):
+        return False
+    if has_video:
+        video_codec = _inspection_codec(inspection, "video")
+        if video_codec is None or canonical_codec(video_codec) not in _WEBM_VIDEO_CODECS:
+            return False
+    if has_audio:
+        audio_codec = _inspection_codec(inspection, "audio")
+        if audio_codec is None or canonical_codec(audio_codec) not in _WEBM_AUDIO_CODECS:
+            return False
+    return True
+
+
+def _download_publication_resolution(
     plan: _DownloadPlan,
     inspection: object | None,
     source: Path,
-) -> str | None:
-    """Choose a collision-safe destination suffix from detected media.
+) -> _PublicationResolution:
+    """Choose a safe destination suffix and record container provenance.
 
     Extractor ``format.ext`` is metadata, not proof of the downloaded
-    container. When FFprobe has detected a container, a compatible extractor
-    or artifact-specific extension is preserved; otherwise the canonical
-    extension for the detected container is used. When detection or mapping
-    is unavailable, the extractor or artifact suffix remains a safe fallback
-    without inventing a new extension.
+    container. When FFprobe reliably identifies a recognized actual container,
+    that container and the inspected stream layout determine the published
+    suffix. A fallback extractor or artifact suffix is used only when the
+    actual container cannot be reliably established, and the returned
+    provenance prevents that fallback from becoming a fatal no-op container
+    expectation.
     """
     expected = plan.extension
     source_extension = _source_file_extension(source)
+    fallback_extension = expected if expected is not None else source_extension
     actual = _inspection_container_label(inspection)
 
-    if actual is None:
-        return expected if expected is not None else source_extension
+    if actual is None or not _container_label_recognized(actual):
+        if fallback_extension is not None:
+            return _PublicationResolution(
+                extension=fallback_extension,
+                container=None,
+                provenance=ContainerProvenance.FALLBACK,
+            )
+        return _PublicationResolution(
+            extension=None,
+            container=None,
+            provenance=ContainerProvenance.UNKNOWN,
+        )
 
-    if expected is not None and _container_inspection_matches(inspection, expected):
-        return expected
-    if source_extension is not None and _container_inspection_matches(inspection, source_extension):
-        return source_extension
+    canonical_extension = _DETECTED_CONTAINER_EXTENSIONS.get(actual)
+    if canonical_extension is None:
+        if fallback_extension is not None and _container_labels_compatible(
+            fallback_extension, actual
+        ):
+            return _PublicationResolution(
+                extension=fallback_extension,
+                container=actual,
+                provenance=ContainerProvenance.CONFIRMED,
+            )
+        return _PublicationResolution(
+            extension=None,
+            container=actual,
+            provenance=ContainerProvenance.CONFIRMED,
+        )
 
-    if not _container_label_recognized(actual):
-        return expected if expected is not None else source_extension
+    if _container_labels_compatible(actual, "mp4"):
+        # Actual MP4-family media containing video must not be published as
+        # .m4a. Audio-only MP4 media may keep the specialized .m4a suffix
+        # when the extractor or artifact indicated it.
+        if _inspection_audio_only(inspection):
+            if (
+                expected == "m4a"
+                or (expected is None and source_extension == "m4a")
+                or actual == "m4a"
+            ):
+                return _PublicationResolution(
+                    extension="m4a",
+                    container=actual,
+                    provenance=ContainerProvenance.CONFIRMED,
+                )
+        return _PublicationResolution(
+            extension="mp4",
+            container=actual,
+            provenance=ContainerProvenance.CONFIRMED,
+        )
 
-    actual_extension = _DETECTED_CONTAINER_EXTENSIONS.get(actual)
-    if actual_extension is not None:
-        return actual_extension
+    if _container_labels_compatible(actual, "mkv"):
+        desired = expected if expected is not None else source_extension
+        if actual == "webm":
+            video_presence = _inspection_stream_presence(inspection, "video")
+            audio_presence = _inspection_stream_presence(inspection, "audio")
+            if (video_presence is None and audio_presence is None) or (
+                _inspection_webm_compatible(inspection)
+            ):
+                return _PublicationResolution(
+                    extension="webm",
+                    container=actual,
+                    provenance=ContainerProvenance.CONFIRMED,
+                )
+            return _PublicationResolution(
+                extension="mkv",
+                container=actual,
+                provenance=ContainerProvenance.CONFIRMED,
+            )
+        if desired == "webm" and _inspection_webm_compatible(inspection):
+            return _PublicationResolution(
+                extension="webm",
+                container=actual,
+                provenance=ContainerProvenance.CONFIRMED,
+            )
+        return _PublicationResolution(
+            extension="mkv",
+            container=actual,
+            provenance=ContainerProvenance.CONFIRMED,
+        )
 
-    # A recognized container without a safe mapping must not be mislabeled.
-    # Reuse a compatible extension only; otherwise leave it un-suffixed.
-    if expected is not None and _container_labels_compatible(expected, actual):
-        return expected
-    if source_extension is not None and _container_labels_compatible(source_extension, actual):
-        return source_extension
-    return None
+    return _PublicationResolution(
+        extension=canonical_extension,
+        container=actual,
+        provenance=ContainerProvenance.CONFIRMED,
+    )
 
 
 def _publish_one_download(
@@ -1327,10 +1498,11 @@ def _publish_one_download(
     directory: Path,
     published: list[Path],
     *,
-    extension: str | None,
+    resolution: _PublicationResolution,
     unknown_extension: bool,
 ) -> DownloadedFile:
     source = downloaded.path
+    extension = resolution.extension
     candidate = _reserve_destination_path(
         directory,
         plan.final_stem,
@@ -1349,6 +1521,8 @@ def _publish_one_download(
         format=downloaded.format,
         path=candidate,
         size_bytes=downloaded.size_bytes,
+        container=resolution.container,
+        container_provenance=resolution.provenance,
     )
 
 
@@ -1358,7 +1532,7 @@ def _publish_downloads(
     directory: Path,
     published: list[Path],
     *,
-    extensions: tuple[str | None, ...],
+    resolutions: tuple[_PublicationResolution, ...],
     unknown_extensions: tuple[bool, ...],
 ) -> list[DownloadedFile]:
     return [
@@ -1367,13 +1541,13 @@ def _publish_downloads(
             plan,
             directory,
             published,
-            extension=extension,
+            resolution=resolution,
             unknown_extension=unknown_extension,
         )
-        for item, plan, extension, unknown_extension in zip(
+        for item, plan, resolution, unknown_extension in zip(
             downloaded_files,
             plans,
-            extensions,
+            resolutions,
             unknown_extensions,
             strict=True,
         )
@@ -1683,7 +1857,7 @@ def download_media(
         codec_checks: list[CodecCheck] = []
         stream_presence_checks: list[StreamPresenceCheck] = []
         container_checks: list[ContainerCheck] = []
-        publication_extensions: list[str | None] = []
+        publication_resolutions: list[_PublicationResolution] = []
         unknown_extensions: list[bool] = []
         for plan in plans:
             info = _execute_download(
@@ -1778,19 +1952,19 @@ def download_media(
                         ),
                     )
                 )
-            publication_extension = _download_publication_extension(
+            resolution = _download_publication_resolution(
                 plan,
                 inspection,
                 downloaded_file.path,
             )
-            publication_extensions.append(publication_extension)
-            unknown_extensions.append(plan.extension is None or publication_extension is None)
+            publication_resolutions.append(resolution)
+            unknown_extensions.append(plan.extension is None or resolution.extension is None)
         final_files = _publish_downloads(
             downloaded,
             plans,
             directory,
             published,
-            extensions=tuple(publication_extensions),
+            resolutions=tuple(publication_resolutions),
             unknown_extensions=tuple(unknown_extensions),
         )
     except BaseException as exc:

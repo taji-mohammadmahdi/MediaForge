@@ -80,6 +80,7 @@ from mediaforge_cli.progress import (
 from mediaforge_cli.validation import (
     STREAM_DURATION_TOLERANCE,
     CodecCheck,
+    ContainerProvenance,
     ResolutionCheck,
     StreamPresenceCheck,
     ValidatedMedia,
@@ -1771,6 +1772,18 @@ def process_download(
     source = _validate_input_file(result.primary_path, "downloaded media")
     current_container = _source_container(source)
     if target_container is None or target_container == current_container:
+        primary_file = result.files[0]
+        container_provenance = primary_file.container_provenance
+        confirmed_container = primary_file.container
+        if (
+            container_provenance is ContainerProvenance.CONFIRMED
+            and confirmed_container is not None
+        ):
+            validation_container = confirmed_container
+        elif container_provenance is None:
+            validation_container = current_container
+        else:
+            validation_container = None
         selected = (
             result.selection.audio if result.selection.is_audio_only else result.selection.video
         )
@@ -1783,7 +1796,7 @@ def process_download(
                 technical_expectations["duration_reference"] = reference
         validated = validate_media(
             source,
-            expected_container=current_container,
+            expected_container=validation_container,
             ffprobe_executable=ffprobe_executable,
             timeout=validated_timeout,
             duration_drift_limit=validated_drift_limit,

@@ -833,6 +833,31 @@ class TestInfoRendering:
         assert "Formats: none" in output
         assert "Available formats" not in output
 
+    def test_renders_muxed_normalized_format_with_audio_ext_none(self) -> None:
+        console, stream = make_console()
+        result = ExtractionResult(
+            metadata=MediaMetadata(source_url=VALID_URL, title="Muxed"),
+            formats=(
+                MediaFormat.from_ytdlp(
+                    {
+                        "format_id": "hls-720",
+                        "ext": "mp4",
+                        "vcodec": "avc1.64001f",
+                        "acodec": "mp4a.40.2",
+                        "video_ext": "mp4",
+                        "audio_ext": "none",
+                        "resolution": "720x576",
+                    }
+                ),
+            ),
+        )
+
+        info_command.render_media_info(result, console)
+        output = stream.getvalue()
+
+        assert "hls-720" in output
+        assert "video+audio" in output
+
     def test_escapes_markup_in_metadata_and_format_values(self) -> None:
         console, stream = make_console()
         result = ExtractionResult(

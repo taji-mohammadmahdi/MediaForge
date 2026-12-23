@@ -44,6 +44,7 @@ PACKAGING_TESTS_ENABLED = os.environ.get("MEDIAFORGE_CLI_PACKAGING_TESTS") == "1
 EXPECTED_PACKAGE_MODULES = (
     "src/mediaforge_cli/__init__.py",
     "src/mediaforge_cli/__main__.py",
+    "src/mediaforge_cli/_codecs.py",
     "src/mediaforge_cli/_diagnostics.py",
     "src/mediaforge_cli/_fsutil.py",
     "src/mediaforge_cli/_network.py",
@@ -71,6 +72,7 @@ METADATA_CHECK_SCRIPT = """
 import importlib.metadata as md
 import importlib.util
 import mediaforge_cli
+import mediaforge_cli._codecs
 import mediaforge_cli._diagnostics
 import mediaforge_cli._fsutil
 import mediaforge_cli._network

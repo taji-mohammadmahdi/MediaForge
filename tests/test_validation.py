@@ -38,6 +38,7 @@ from mediaforge_cli.formats import (
 )
 from mediaforge_cli.validation import (
     CodecCheck,
+    ContainerProvenance,
     MediaInspection,
     MediaStream,
     MetadataExpectations,
@@ -221,6 +222,15 @@ class FakeDownloaderProbe:
             format_name = "matroska,webm"
         else:
             format_name = container
+        if suffix in ("m4a", "m4b"):
+            has_video, has_audio = False, True
+            video_codec, audio_codec = None, "aac"
+        elif suffix == "webm":
+            has_video, has_audio = True, True
+            video_codec, audio_codec = "vp9", "opus"
+        else:
+            has_video, has_audio = True, True
+            video_codec, audio_codec = "h264", "aac"
         return SimpleNamespace(
             duration_check=None,
             stream_check=None,
@@ -231,6 +241,10 @@ class FakeDownloaderProbe:
             inspection=SimpleNamespace(
                 container=container,
                 format_name=format_name,
+                has_video=has_video,
+                has_audio=has_audio,
+                video_codec=video_codec,
+                audio_codec=audio_codec,
             ),
         )
 
@@ -2013,6 +2027,62 @@ class TestFFmpegValidationIntegration:
         assert processed.size_bytes == len(b"downloaded source bytes")
         assert processed.source_paths == (source,)
         assert source.read_bytes() == b"downloaded source bytes"
+
+    def test_process_download_noop_uses_confirmed_actual_container(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Misnamed.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container="mkv",
+                    container_provenance=ContainerProvenance.CONFIRMED,
+                ),
+            ),
+        )
+
+        processed = process_download(result)
+
+        assert workflow.validate_calls[0][1]["expected_container"] == "mkv"
+        assert processed.operation == "none"
+        assert processed.path == source
+
+    @pytest.mark.parametrize(
+        ("provenance", "filename"),
+        [
+            (ContainerProvenance.FALLBACK, "FallbackSuffix.mp4"),
+            (ContainerProvenance.UNKNOWN, "UnknownContainer.mp4"),
+        ],
+        ids=["fallback-suffix", "unknown-container"],
+    )
+    def test_process_download_noop_does_not_make_fallback_suffix_fatal(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+        provenance: ContainerProvenance,
+        filename: str,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", filename, "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=provenance,
+                ),
+            ),
+        )
+
+        processed = process_download(result)
+
+        assert workflow.validate_calls[0][1]["expected_container"] is None
+        assert processed.operation == "none"
+        assert processed.path == source
 
     @pytest.mark.parametrize(
         (

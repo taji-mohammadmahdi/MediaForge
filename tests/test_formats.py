@@ -830,17 +830,102 @@ class TestProvenanceAwareStreamClassification:
                 "ext": "m4a",
                 "vcodec": "none",
                 "acodec": "mp4a",
+                "video_ext": "none",
+                "audio_ext": "m4a",
             }
         )
 
+        assert fmt.video_presence is StreamPresence.ABSENT
+        assert fmt.audio_presence is StreamPresence.PRESENT
         assert fmt.stream_layout is StreamLayout.AUDIO_ONLY
 
     def test_muxed_audio_video_format_is_confirmed_muxed(self) -> None:
-        fmt = muxed("18", height=360)
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "hls-720",
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": "mp4a.40.2",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+                "resolution": "720x576",
+            }
+        )
 
         assert fmt.stream_layout is StreamLayout.MUXED
         assert fmt.video_presence is StreamPresence.PRESENT
         assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.has_video is True
+        assert fmt.has_audio is True
+
+        selection = select_format([fmt], "best")
+        assert selection.format_ids == ("hls-720",)
+        assert selection.needs_merge is False
+        by_id = select_formats_by_id([fmt], "hls-720")
+        assert by_id.format_ids == ("hls-720",)
+
+    def test_missing_audio_codec_with_audio_ext_none_remains_unknown(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "video-audio-unknown",
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": None,
+                "video_ext": "mp4",
+                "audio_ext": "none",
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.PRESENT
+        assert fmt.audio_presence is StreamPresence.UNKNOWN
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            {"format_id": "missing", "video_ext": "mp4", "audio_ext": "none"},
+            {
+                "format_id": "empty",
+                "vcodec": "",
+                "acodec": "",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+            },
+            {
+                "format_id": "unrecognized",
+                "vcodec": "weirdvideo",
+                "acodec": "weirdaudio",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+            },
+        ],
+        ids=["missing", "empty", "unrecognized"],
+    )
+    def test_missing_empty_and_unrecognized_codecs_remain_unknown(
+        self,
+        raw: dict[str, Any],
+    ) -> None:
+        fmt = MediaFormat.from_ytdlp(raw)
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.UNKNOWN
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
+
+    def test_contradictory_codec_and_extension_metadata_remains_unknown(self) -> None:
+        fmt = MediaFormat.from_ytdlp(
+            {
+                "format_id": "contradictory",
+                "ext": "mp4",
+                "vcodec": "avc1.64001f",
+                "acodec": "mp4a.40.2",
+                "video_ext": "none",
+                "audio_ext": "mp4",
+            }
+        )
+
+        assert fmt.video_presence is StreamPresence.UNKNOWN
+        assert fmt.audio_presence is StreamPresence.PRESENT
+        assert fmt.stream_layout is StreamLayout.UNKNOWN
 
     def test_unknown_generic_format_preserves_uncertainty(self) -> None:
         # yt-dlp synthesizes video_ext for generic URL formats whose codecs

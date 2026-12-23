@@ -8,6 +8,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Muxed yt-dlp formats with `audio_ext="none"` are classified correctly.**
+  yt-dlp sets `audio_ext="none"` for every format whose video codec is not
+  `"none"`, including ordinary muxed video+audio formats. MediaForge now
+  treats normalized extension fields as corroboration rather than overriding
+  positive codec observations: `acodec="mp4a.40.2"` with
+  `audio_ext="none"` remains confirmed audio presence, so a real muxed
+  H.264+AAC format is `MUXED`. Recognized codec aliases are shared between
+  classification and validation; missing, empty, unrecognized, or
+  contradictory codec metadata remains `UNKNOWN` rather than being guessed.
+  A video codec with a missing audio codec and `audio_ext="none"` is no
+  longer automatically treated as video-only, and HLS alternate-audio
+  classification remains preserved.
+- **Specialized output suffixes now require matching actual container and
+  stream layout.** Actual FFprobe container detection is authoritative for
+  ordinary downloads. Audio-only MP4-family media may retain `.m4a`, while
+  MP4-family media containing video is published as `.mp4`; Matroska media
+  retains `.webm` only with a WebM-compatible video/audio codec layout,
+  otherwise it is published as `.mkv`. Unknown or unrecognized actual
+  containers retain a conservative extractor/artifact fallback without
+  inventing an extension and are recorded with explicit fallback provenance.
+- **No-op processing no longer turns fallback suffixes into fatal container
+  requirements.** `DownloadedFile` now records `container` and
+  `container_provenance` (`CONFIRMED`, `FALLBACK`, or `UNKNOWN`). No-op
+  validation uses the confirmed FFprobe container when available and omits a
+  fatal expected container for fallback/unknown provenance, while explicit
+  `expected_container`, structural validation, corruption detection, and
+  legacy unspecified results keep their strict behavior.
 - **HLS alternate-audio renditions are classified and selected correctly.**
   Shaka HLS `#EXT-X-MEDIA:TYPE=AUDIO` renditions such as
   `default-audio-group-stream_5` have `vcodec="none"` and a missing `acodec`,
@@ -192,6 +219,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `DownloadResult.stream_presence_checks`,
   `ProcessedMedia.stream_presence_checks`,
   `ContainerCheck`, `DownloadResult.container_checks`,
+  `ContainerProvenance`, `DownloadedFile.container`,
+  `DownloadedFile.container_provenance`,
   `StreamLayout`, `StreamPresence`
   (`MediaFormat.video_presence`, `MediaFormat.audio_presence`,
   `MediaFormat.stream_layout`, and `MediaFormat.has_playable_stream`),
@@ -209,6 +238,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Testing
 
+- Added realistic `MediaFormat.from_ytdlp` coverage for muxed H.264+AAC
+  formats with `audio_ext="none"`, missing audio codecs, explicit
+  video-only/audio-only and HLS alternate-audio metadata, missing/empty/
+  unrecognized codec values, contradictory codec/extension metadata,
+  selection behavior, and CLI `video+audio` display. Added real and
+  deterministic suffix-resolution coverage for MP4 video with extractor
+  `m4a`, audio-only MP4 retaining `.m4a`, non-WebM Matroska with extractor
+  `webm`, WebM-compatible layout retaining `.webm`, extractor/actual
+  mismatch directions, unknown/missing container fallback, corrected-suffix
+  collision handling, atomic publication failure cleanup, and HLS audio-only
+  output. Added no-op provenance coverage for confirmed actual containers,
+  fallback/unknown suffix cases, a real valid Matroska file with a mismatching
+  `.mp4` fallback suffix, explicit validation mismatch preservation, and
+  legacy results. Corrected the optional live progress test to expect the
+  documented `Downloaded` completion row instead of post-processing
+  `Completed` for a no-op single-file download.
 - Added provenance-aware stream classification coverage for
   HLS alternate-audio renditions with missing codecs and normalized audio
   metadata, explicit audio codecs, video-only HLS renditions, ordinary

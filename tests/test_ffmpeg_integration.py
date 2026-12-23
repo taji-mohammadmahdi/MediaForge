@@ -30,6 +30,7 @@ from mediaforge_cli.ffmpeg import (
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat
 from mediaforge_cli.validation import (
+    ContainerProvenance,
     MetadataOutcome,
     MetadataSource,
     find_ffprobe,
@@ -709,6 +710,40 @@ class TestRealFFmpegIntegration:
         assert source.exists()
         assert list(downloads.iterdir()) == [source]
 
+    def test_real_process_download_noop_accepts_fallback_suffix_with_actual_mkv(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Fallback.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+
+        processed = process_download(result, remove_sources=True)
+
+        assert processed.path == source
+        assert processed.operation == "none"
+        assert source.exists()
+        assert inspect_media(source).container == "mkv"
+        assert list(downloads.iterdir()) == [source]
+
     def test_real_download_validation_accepts_generated_media(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -750,6 +785,143 @@ class TestRealFFmpegIntegration:
         )
         assert validation.has_video is True
         assert validation.has_audio is True
+
+    def test_real_download_video_mp4_with_extractor_m4a_publishes_mp4(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.muxed_mp4.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="m4a",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Video With M4A Metadata",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "Video With M4A Metadata.mp4"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mp4"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_audio_only_mp4_with_extractor_m4a_retains_m4a(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.aac_audio.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        audio_format = MediaFormat(
+            format_id="140",
+            ext="m4a",
+            vcodec="none",
+            acodec="mp4a",
+            abr=64,
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Audio With M4A Metadata",
+                id="abc123",
+            ),
+            formats=(audio_format,),
+        )
+        selection = FormatSelection(audio=audio_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "Audio With M4A Metadata.m4a"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mp4"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_matroska_with_extractor_webm_publishes_mkv(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        content = real_media.muxed_mkv.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="webm",
+            width=64,
+            height=48,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Matroska With WebM Metadata",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "Matroska With WebM Metadata.mkv"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mkv"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_webm_with_webm_compatible_layout_retains_webm(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        if real_media.vp9_video is None:
+            pytest.skip("FFmpeg encoder libvpx-vp9 is required for a real WebM fixture")
+        content = real_media.vp9_video.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="251",
+            ext="webm",
+            width=64,
+            height=48,
+            vcodec="vp9",
+            acodec="none",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="WebM With WebM Metadata",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+
+        result = download_media(extraction, selection, output_dir=tmp_path / "downloads")
+
+        expected_path = tmp_path.resolve() / "downloads" / "WebM With WebM Metadata.webm"
+        assert result.primary_path == expected_path
+        assert expected_path.read_bytes() == content
+        assert result.files[0].container == "mkv"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
 
     def test_real_download_with_extractor_stream_difference_publishes_with_diagnostic(
         self,

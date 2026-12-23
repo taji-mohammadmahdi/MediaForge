@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from rich.console import Console
 
 from ._integration_helpers import (
     FFMPEG_PATH,
     FFPROBE_PATH,
     available_encoders,
     copy_fixture,
+    plain,
     require_tool,
     run_real_ffmpeg,
 )
 from mediaforge_cli import downloader as downloader_module
+from mediaforge_cli.cli import build_parser, main
 from mediaforge_cli.cli import download as download_command
-from mediaforge_cli.cli import main
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult
 from mediaforge_cli.extraction import ExtractionResult, MediaMetadata
-from mediaforge_cli.formats import MediaFormat
-from mediaforge_cli.validation import inspect_media
+from mediaforge_cli.formats import FormatSelection, MediaFormat
+from mediaforge_cli.validation import ContainerProvenance, inspect_media
 
 VALID_URL = "https://example.com/watch?v=abc123"
 requires_real_ffmpeg = pytest.mark.skipif(
@@ -124,6 +128,60 @@ def cli_extraction() -> ExtractionResult:
             ),
         ),
     )
+
+
+def single_format_download_result(
+    extraction: ExtractionResult,
+    *,
+    source: Path,
+    container: str | None,
+    provenance: ContainerProvenance | None,
+) -> DownloadResult:
+    fmt = next(fmt for fmt in extraction.formats if fmt.format_id == "18")
+    selection = FormatSelection(video=fmt)
+    resolved = source.resolve()
+    return DownloadResult(
+        metadata=extraction.metadata,
+        selection=selection,
+        output_dir=resolved.parent,
+        files=(
+            DownloadedFile(
+                format=fmt,
+                path=resolved,
+                size_bytes=resolved.stat().st_size,
+                container=container,
+                container_provenance=provenance,
+            ),
+        ),
+    )
+
+
+def run_interactive_download(
+    monkeypatch: pytest.MonkeyPatch,
+    extraction: ExtractionResult,
+    result: DownloadResult,
+    argv: list[str],
+) -> tuple[int, str, str]:
+    monkeypatch.setattr(download_command, "extract_media", Mock(return_value=extraction))
+    monkeypatch.setattr(download_command, "download_media", Mock(return_value=result))
+    stdout = io.StringIO()
+    console = Console(
+        file=stdout,
+        width=160,
+        color_system=None,
+        force_terminal=False,
+    )
+    progress_stream = io.StringIO()
+    progress_console = Console(
+        file=progress_stream,
+        width=140,
+        color_system=None,
+        force_terminal=True,
+        legacy_windows=False,
+    )
+    args = build_parser().parse_args(argv)
+    code = args.handler(args, console, progress_console=progress_console)
+    return code, plain(stdout), plain(progress_stream)
 
 
 def install_real_content_youtube_dl(
@@ -339,3 +397,150 @@ class TestRealCliDownload:
         assert info.container == "mp4"
         assert info.has_video is True
         assert info.has_audio is True
+
+    def test_download_fallback_suffix_explicit_container_reports_processing_stage(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        extraction = cli_extraction()
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+        mkv_fixture = tmp_path / "source.mkv"
+        run_real_ffmpeg(
+            [
+                "-i",
+                str(real_media.muxed),
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                str(mkv_fixture),
+            ]
+        )
+        source = copy_fixture(mkv_fixture, downloads / "Fallback.mp4")
+        result = single_format_download_result(
+            extraction,
+            source=source,
+            container=None,
+            provenance=ContainerProvenance.FALLBACK,
+        )
+
+        code, summary, progress = run_interactive_download(
+            monkeypatch,
+            extraction,
+            result,
+            [
+                "download",
+                VALID_URL,
+                "--format",
+                "18",
+                "--container",
+                "mp4",
+                "--filename",
+                "Output",
+                "--output",
+                str(downloads),
+            ],
+        )
+
+        assert code == 0
+        assert "Processing media" in progress
+        assert "Remuxing media" in progress
+        assert "Validating output" not in progress
+        assert "Remuxed:" in summary
+        output = downloads / "Output.mp4"
+        assert output.is_file()
+        assert inspect_media(output).container == "mp4"
+        assert inspect_media(source).container == "mkv"
+
+    def test_download_confirmed_matching_container_reports_validation_stage(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        extraction = cli_extraction()
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+        source = copy_fixture(real_media.muxed, downloads / "Confirmed.mp4")
+        result = single_format_download_result(
+            extraction,
+            source=source,
+            container="mp4",
+            provenance=ContainerProvenance.CONFIRMED,
+        )
+
+        code, summary, progress = run_interactive_download(
+            monkeypatch,
+            extraction,
+            result,
+            [
+                "download",
+                VALID_URL,
+                "--format",
+                "18",
+                "--container",
+                "mp4",
+                "--filename",
+                "Confirmed",
+                "--output",
+                str(downloads),
+            ],
+        )
+
+        assert code == 0
+        assert "Validating output" in progress
+        assert "Processing media" not in progress
+        assert "Validated:" in summary
+        assert source.is_file()
+        assert list(downloads.iterdir()) == [source]
+
+    @pytest.mark.parametrize(
+        "provenance",
+        [ContainerProvenance.FALLBACK, ContainerProvenance.UNKNOWN],
+        ids=["fallback", "unknown"],
+    )
+    def test_download_untrusted_provenance_matching_actual_reports_validation_stage(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+        provenance: ContainerProvenance,
+    ) -> None:
+        extraction = cli_extraction()
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+        source = copy_fixture(real_media.muxed, downloads / "Inspected.mp4")
+        result = single_format_download_result(
+            extraction,
+            source=source,
+            container=None,
+            provenance=provenance,
+        )
+
+        code, summary, progress = run_interactive_download(
+            monkeypatch,
+            extraction,
+            result,
+            [
+                "download",
+                VALID_URL,
+                "--format",
+                "18",
+                "--container",
+                "mp4",
+                "--filename",
+                "Inspected",
+                "--output",
+                str(downloads),
+            ],
+        )
+
+        assert code == 0
+        assert "Validating output" in progress
+        assert "Processing media" not in progress
+        assert "Validated:" in summary
+        assert source.is_file()
+        assert list(downloads.iterdir()) == [source]

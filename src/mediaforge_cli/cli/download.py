@@ -29,13 +29,17 @@ from mediaforge_cli.cli._output import make_console
 from mediaforge_cli.cli._progress import TerminalProgress
 from mediaforge_cli.downloader import DownloadResult, download_media
 from mediaforge_cli.duration import DEFAULT_METADATA_DRIFT_LIMIT
-from mediaforge_cli.errors import InvalidQualityError
+from mediaforge_cli.errors import InvalidQualityError, MediaForgeError
 from mediaforge_cli.extraction import (
     DEFAULT_SOCKET_TIMEOUT,
     ExtractionResult,
     extract_media,
 )
-from mediaforge_cli.ffmpeg import ProcessedMedia, process_download
+from mediaforge_cli.ffmpeg import (
+    ProcessedMedia,
+    _planned_download_operation,
+    process_download,
+)
 from mediaforge_cli.formats import (
     Quality,
     parse_quality,
@@ -359,11 +363,21 @@ def run(
             download.needs_merge or args.container is not None
         )
         if should_process:
-            current_container = download.primary_path.suffix.lstrip(".").lower() or None
-            if download.needs_merge or args.container != current_container:
-                reporter.stage("Processing media")
-            else:
+            try:
+                planned_operation = _planned_download_operation(
+                    download,
+                    container=args.container,
+                    ffprobe_executable=args.ffprobe,
+                    timeout=args.process_timeout,
+                )
+            except MediaForgeError:
+                # Stage selection is presentation-only; let process_download
+                # surface the real failure inside the active progress context.
+                planned_operation = "remux"
+            if planned_operation == "none":
                 reporter.stage("Validating output")
+            else:
+                reporter.stage("Processing media")
             process_kwargs: dict[str, object] = {
                 "container": args.container,
                 "output_dir": download.output_dir,

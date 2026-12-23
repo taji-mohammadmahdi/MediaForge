@@ -2288,6 +2288,62 @@ class TestFFmpegValidationIntegration:
         assert any(call[1]["expected_container"] == "mp4" for call in workflow.validate_calls)
         assert source.read_bytes() == b"downloaded source bytes"
 
+    def test_process_download_unverifiable_actual_inspection_failure_preserves_source(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.inspection_error = OutputValidationError("actual container could not be inspected")
+        output_dir = tmp_path / "processed"
+
+        with pytest.raises(OutputValidationError, match="actual container could not be inspected"):
+            process_download(result, container="mp4", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert workflow.commands == []
+        assert source.read_bytes() == b"downloaded source bytes"
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+
+    def test_process_download_unverifiable_actual_remux_failure_is_surfaced_safely(
+        self,
+        workflow: FakeWorkflow,
+        tmp_path: Path,
+    ) -> None:
+        result, source = make_single_download(tmp_path / "downloads", "Fallback.mp4", "18")
+        result = replace(
+            result,
+            files=(
+                replace(
+                    result.files[0],
+                    container=None,
+                    container_provenance=ContainerProvenance.FALLBACK,
+                ),
+            ),
+        )
+        workflow.source_inspection = inspection_with_container(None, None)
+        workflow.validation_error = OutputValidationError("remuxed output invalid")
+        output_dir = tmp_path / "processed"
+
+        with pytest.raises(OutputValidationError, match="remuxed output invalid"):
+            process_download(result, container="mp4", output_dir=output_dir)
+
+        assert workflow.inspect_calls
+        assert len(workflow.commands) == 1
+        assert source.read_bytes() == b"downloaded source bytes"
+        assert output_dir.exists()
+        assert list(output_dir.iterdir()) == []
+
     @pytest.mark.parametrize(
         (
             "selected",

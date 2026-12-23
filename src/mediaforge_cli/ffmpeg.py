@@ -49,7 +49,7 @@ from mediaforge_cli._subprocess import (
     run_bounded_subprocess,
     terminate_process_tree,
 )
-from mediaforge_cli.downloader import DownloadResult, _duration_reference
+from mediaforge_cli.downloader import DownloadedFile, DownloadResult, _duration_reference
 from mediaforge_cli.duration import (
     DEFAULT_METADATA_DRIFT_LIMIT,
     ContainerTimelineCheck,
@@ -134,9 +134,15 @@ class ProcessedMedia:
     Attributes:
         path: Absolute path to the final processed media file. For a no-op
             result, this is the existing downloaded file.
-        container: Output container extension used for the result, or the
-            source extension for a no-op result. ``None`` is used only when a
-            no-op source has no extension.
+        container: Container reported for the result. Merge and remux outputs
+            report their validated target container. A no-op with
+            ``CONFIRMED`` provenance reports the confirmed actual container; a
+            no-op with ``FALLBACK`` or ``UNKNOWN`` provenance and an explicit
+            container target reports the inspected actual container when
+            available. Legacy ``container_provenance=None`` results and
+            no-target fallback no-op results may report the source extension
+            for compatibility. ``None`` is used only when a no-op source has
+            no extension.
         size_bytes: Size of the resulting media file in bytes.
         operation: ``"merge"`` for combined separate streams, ``"remux"`` for
             container conversion, or ``"none"`` when no processing was needed.
@@ -1630,6 +1636,102 @@ def _source_technical_expectations(
     return expectations
 
 
+def _plan_single_file_container(
+    primary_file: DownloadedFile,
+    source: Path,
+    *,
+    target_container: str | None,
+    ffprobe_executable: str | os.PathLike[str] | None,
+    timeout: float | None,
+) -> tuple[bool, str | None, str | None]:
+    """Resolve no-op versus remux semantics for one downloaded file.
+
+    Returns ``(noop, validation_container, reported_container)``. The
+    provenance-aware decision is shared by ``process_download`` and the CLI
+    stage planner so both agree on whether conversion is required.
+    """
+    current_container = _source_container(source)
+    container_provenance = primary_file.container_provenance
+    confirmed_container = primary_file.container
+
+    noop = target_container is None
+    reported_container = current_container
+    validation_container: str | None
+    if target_container is None:
+        if (
+            container_provenance is ContainerProvenance.CONFIRMED
+            and confirmed_container is not None
+        ):
+            validation_container = confirmed_container
+            reported_container = confirmed_container
+        elif container_provenance is None:
+            validation_container = current_container
+        else:
+            validation_container = None
+    elif container_provenance is ContainerProvenance.CONFIRMED and confirmed_container is not None:
+        validation_container = confirmed_container
+        reported_container = confirmed_container
+        noop = _container_labels_compatible(confirmed_container, target_container)
+    elif container_provenance is None:
+        # Legacy results without provenance retain suffix-based validation;
+        # validate_media remains strict and rejects a confirmed mismatch.
+        validation_container = current_container
+        noop = target_container == current_container
+    else:
+        # FALLBACK and UNKNOWN provenance are not actual-container evidence.
+        # Inspect the artifact before deciding that an explicit target is
+        # already satisfied; otherwise remux to the requested container.
+        inspection = inspect_media(
+            source,
+            ffprobe_executable=ffprobe_executable,
+            timeout=timeout,
+        )
+        inspected_container = _inspection_container_label(inspection)
+        if inspected_container is not None and _container_label_recognized(inspected_container):
+            validation_container = inspected_container
+            reported_container = inspected_container
+            noop = _container_labels_compatible(inspected_container, target_container)
+        else:
+            validation_container = None
+            noop = False
+    return noop, validation_container, reported_container
+
+
+def _planned_download_operation(
+    result: DownloadResult,
+    *,
+    container: str | None = None,
+    ffprobe_executable: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+) -> ProcessingOperation:
+    """Return the operation :func:`process_download` will perform.
+
+    The CLI uses this before selecting its progress stage. Single-file
+    explicit-container requests follow the same provenance-aware no-op versus
+    remux decision as ``process_download`` without validating or publishing
+    output media.
+    """
+    if not isinstance(result, DownloadResult):
+        raise TypeError("result must be a DownloadResult")
+    if not result.files:
+        raise FFmpegError("Download result contains no downloaded files")
+    if result.selection.needs_merge:
+        return "merge"
+    if container is None:
+        return "none"
+    target_container = _validate_container(container)
+    validated_timeout = _validate_timeout(timeout)
+    source = result.primary_path.expanduser().resolve()
+    noop, _, _ = _plan_single_file_container(
+        result.files[0],
+        source,
+        target_container=target_container,
+        ffprobe_executable=ffprobe_executable,
+        timeout=validated_timeout,
+    )
+    return "none" if noop else "remux"
+
+
 def process_download(
     result: DownloadResult,
     *,
@@ -1773,51 +1875,13 @@ def process_download(
         return processed
 
     source = _validate_input_file(result.primary_path, "downloaded media")
-    primary_file = result.files[0]
-    current_container = _source_container(source)
-    container_provenance = primary_file.container_provenance
-    confirmed_container = primary_file.container
-
-    noop = target_container is None
-    reported_container = current_container
-    validation_container: str | None
-    if target_container is None:
-        if (
-            container_provenance is ContainerProvenance.CONFIRMED
-            and confirmed_container is not None
-        ):
-            validation_container = confirmed_container
-            reported_container = confirmed_container
-        elif container_provenance is None:
-            validation_container = current_container
-        else:
-            validation_container = None
-    elif container_provenance is ContainerProvenance.CONFIRMED and confirmed_container is not None:
-        validation_container = confirmed_container
-        reported_container = confirmed_container
-        noop = _container_labels_compatible(confirmed_container, target_container)
-    elif container_provenance is None:
-        # Legacy results without provenance retain suffix-based validation;
-        # validate_media remains strict and rejects a confirmed mismatch.
-        validation_container = current_container
-        noop = target_container == current_container
-    else:
-        # FALLBACK and UNKNOWN provenance are not actual-container evidence.
-        # Inspect the artifact before deciding that an explicit target is
-        # already satisfied; otherwise remux to the requested container.
-        inspection = inspect_media(
-            source,
-            ffprobe_executable=ffprobe_executable,
-            timeout=validated_timeout,
-        )
-        inspected_container = _inspection_container_label(inspection)
-        if inspected_container is not None and _container_label_recognized(inspected_container):
-            validation_container = inspected_container
-            reported_container = inspected_container
-            noop = _container_labels_compatible(inspected_container, target_container)
-        else:
-            validation_container = None
-            noop = False
+    noop, validation_container, reported_container = _plan_single_file_container(
+        result.files[0],
+        source,
+        target_container=target_container,
+        ffprobe_executable=ffprobe_executable,
+        timeout=validated_timeout,
+    )
 
     if noop:
         selected = (

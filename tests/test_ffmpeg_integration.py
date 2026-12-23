@@ -744,6 +744,39 @@ class TestRealFFmpegIntegration:
         assert inspect_media(source).container == "mkv"
         assert list(downloads.iterdir()) == [source]
 
+    def test_real_process_download_legacy_provenance_misleading_suffix_fails_validation(
+        self,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        downloads = tmp_path / "downloads"
+        source = copy_fixture(
+            real_media.muxed_mkv,
+            downloads / "Legacy.mp4",
+        )
+        selection = muxed_selection()
+        result = DownloadResult(
+            metadata=metadata(),
+            selection=selection,
+            output_dir=downloads.resolve(),
+            files=(
+                DownloadedFile(
+                    format=selection.formats[0],
+                    path=source,
+                    size_bytes=source.stat().st_size,
+                ),
+            ),
+        )
+        output_dir = tmp_path / "processed"
+
+        with pytest.raises(OutputValidationError, match="container mismatch"):
+            process_download(result, container="mp4", output_dir=output_dir)
+
+        assert source.exists()
+        assert inspect_media(source).container == "mkv"
+        assert list(downloads.iterdir()) == [source]
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+
     def test_real_process_download_fallback_suffix_explicit_mp4_remuxes_mkv(
         self,
         tmp_path: Path,
@@ -1067,6 +1100,74 @@ class TestRealFFmpegIntegration:
         assert expected_path.read_bytes() == content
         assert result.files[0].container == "mkv"
         assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+
+    def test_real_download_incompatible_multistream_webm_publishes_mkv(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        real_media: SimpleNamespace,
+    ) -> None:
+        if real_media.vp9_video is None or real_media.opus_audio is None:
+            pytest.skip("FFmpeg encoders libvpx-vp9 and libopus are required for WebM")
+        fixture = tmp_path / "incompatible-multistream.mkv"
+        run_real_ffmpeg(
+            [
+                "-i",
+                str(real_media.vp9_video),
+                "-i",
+                str(real_media.opus_audio),
+                "-i",
+                str(real_media.h264_video),
+                "-i",
+                str(real_media.aac_audio),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "2:v:0",
+                "-map",
+                "3:a:0",
+                "-c",
+                "copy",
+                "-f",
+                "matroska",
+                str(fixture),
+            ]
+        )
+        content = fixture.read_bytes()
+        install_real_content_youtube_dl(monkeypatch, content)
+        video_format = MediaFormat(
+            format_id="18",
+            ext="webm",
+            width=64,
+            height=48,
+            vcodec="vp9",
+            acodec="opus",
+        )
+        extraction = ExtractionResult(
+            metadata=MediaMetadata(
+                source_url="https://example.com/watch?v=abc123",
+                title="Multi Stream WebM",
+                id="abc123",
+            ),
+            formats=(video_format,),
+        )
+        selection = FormatSelection(video=video_format)
+        output_dir = tmp_path / "downloads"
+
+        result = download_media(extraction, selection, output_dir=output_dir)
+
+        expected_path = output_dir.resolve() / "Multi Stream WebM.mkv"
+        assert result.primary_path == expected_path
+        assert result.files[0].container == "mkv"
+        assert result.files[0].container_provenance is ContainerProvenance.CONFIRMED
+        assert not expected_path.with_suffix(".webm").exists()
+        info = inspect_media(expected_path)
+        assert len(info.video_streams) == 2
+        assert len(info.audio_streams) == 2
+        assert {stream.codec_name for stream in info.video_streams} == {"vp9", "h264"}
+        assert {stream.codec_name for stream in info.audio_streams} == {"opus", "aac"}
 
     def test_real_download_with_extractor_stream_difference_publishes_with_diagnostic(
         self,

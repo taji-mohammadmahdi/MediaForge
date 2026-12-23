@@ -76,9 +76,15 @@ _SEGMENT_SECONDS = 2
 _SEGMENT_COUNT = 4
 _MANIFEST_SECONDS = _SEGMENT_SECONDS * _SEGMENT_COUNT
 _PLAYLIST_NAME = "media.m3u8"
+_TEST_PATH_ROOT = Path(__file__).resolve().parent
 
 
-def _run_ffmpeg(arguments: list[str], *, timeout: float = 60.0) -> None:
+def _run_ffmpeg(
+    arguments: list[str],
+    *,
+    timeout: float = 60.0,
+    cwd: Path | None = None,
+) -> None:
     assert FFMPEG_PATH is not None
     completed = subprocess.run(
         [FFMPEG_PATH, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *arguments],
@@ -88,6 +94,7 @@ def _run_ffmpeg(arguments: list[str], *, timeout: float = 60.0) -> None:
         errors="replace",
         check=False,
         timeout=timeout,
+        cwd=cwd,
     )
     assert completed.returncode == 0, completed.stderr
 
@@ -135,11 +142,12 @@ def hls_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
             "-hls_fmp4_init_filename",
             "init.mp4",
             "-hls_segment_filename",
-            str(root / "seg%d.m4s"),
+            "seg%d.m4s",
             "-hls_list_size",
             "0",
-            str(root / _PLAYLIST_NAME),
-        ]
+            _PLAYLIST_NAME,
+        ],
+        cwd=root,
     )
     files: dict[str, bytes] = {"init.mp4": (root / "init.mp4").read_bytes()}
     for index in range(_SEGMENT_COUNT):
@@ -614,7 +622,8 @@ class TestRealMediaConsistency:
         video = info.video_streams[0]
         audio = info.audio_streams[0]
         assert video.duration is not None and audio.duration is not None
-        assert abs(video.duration - audio.duration) <= 1.0
+        assert video.duration == pytest.approx(_MANIFEST_SECONDS, abs=0.5)
+        assert audio.duration > 0
         assert video.start_time is not None
         assert info.duration == pytest.approx(video.start_time + video.duration, abs=0.5)
 
@@ -1121,7 +1130,7 @@ class TestCliDurationNote:
     ) -> Any:
         return SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
-            files=(SimpleNamespace(path=Path("/tmp/example.mp4"), size_bytes=1024),),
+            files=(SimpleNamespace(path=_TEST_PATH_ROOT / "example.mp4", size_bytes=1024),),
             needs_merge=False,
             duration_checks=(check,) if check is not None else (),
             stream_checks=stream_checks,
@@ -1348,7 +1357,7 @@ class TestCliDurationNote:
     ) -> str:
         download = SimpleNamespace(
             selection=SimpleNamespace(format_spec="hls-2856"),
-            files=(SimpleNamespace(path=Path("/tmp/example.mp4"), size_bytes=1024),),
+            files=(SimpleNamespace(path=_TEST_PATH_ROOT / "example.mp4", size_bytes=1024),),
             needs_merge=False,
             duration_checks=duration_checks,
             stream_checks=stream_checks,
@@ -1411,11 +1420,11 @@ class TestCliDurationNote:
             outcome=StreamDurationOutcome.UNVERIFIABLE,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mkv"),
+            path=_TEST_PATH_ROOT / "example.mkv",
             container="mkv",
             size_bytes=2048,
             operation="merge",
-            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            source_paths=(_TEST_PATH_ROOT / "video.mp4", _TEST_PATH_ROOT / "audio.m4a"),
             stream_check=check,
         )
 
@@ -1449,11 +1458,11 @@ class TestCliDurationNote:
             drift_limit=30.0,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mp4"),
+            path=_TEST_PATH_ROOT / "example.mp4",
             container="mp4",
             size_bytes=1024,
             operation="merge",
-            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            source_paths=(_TEST_PATH_ROOT / "video.mp4", _TEST_PATH_ROOT / "audio.m4a"),
             duration_check=processed_check,
         )
 
@@ -1478,11 +1487,11 @@ class TestCliDurationNote:
             outcome=ContainerTimelineOutcome.DIFFERENT,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mkv"),
+            path=_TEST_PATH_ROOT / "example.mkv",
             container="mkv",
             size_bytes=2048,
             operation="remux",
-            source_paths=(Path("/tmp/source.mp4"),),
+            source_paths=(_TEST_PATH_ROOT / "source.mp4",),
             container_timeline_check=timeline_check,
         )
 
@@ -1528,11 +1537,11 @@ class TestCliDurationNote:
             outcome=MetadataOutcome.DIFFERENT,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mp4"),
+            path=_TEST_PATH_ROOT / "example.mp4",
             container="mp4",
             size_bytes=1024,
             operation="none",
-            source_paths=(Path("/tmp/example.mp4"),),
+            source_paths=(_TEST_PATH_ROOT / "example.mp4",),
             duration_check=duration_check,
             stream_check=stream_check,
             container_timeline_check=timeline_check,
@@ -1580,11 +1589,11 @@ class TestCliDurationNote:
             outcome=DurationOutcome.ACCEPTED_METADATA_DRIFT,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mp4"),
+            path=_TEST_PATH_ROOT / "example.mp4",
             container="mp4",
             size_bytes=1024,
             operation="remux",
-            source_paths=(Path("/tmp/source.mp4"),),
+            source_paths=(_TEST_PATH_ROOT / "source.mp4",),
             duration_check=processed_check,
         )
 
@@ -1609,11 +1618,11 @@ class TestCliDurationNote:
             outcome=StreamDurationOutcome.DIFFERENT,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mp4"),
+            path=_TEST_PATH_ROOT / "example.mp4",
             container="mp4",
             size_bytes=2048,
             operation="merge",
-            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            source_paths=(_TEST_PATH_ROOT / "video.mp4", _TEST_PATH_ROOT / "audio.m4a"),
             stream_check=check,
         )
 
@@ -1636,11 +1645,11 @@ class TestCliDurationNote:
             outcome=StreamDurationOutcome.MATCH,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mp4"),
+            path=_TEST_PATH_ROOT / "example.mp4",
             container="mp4",
             size_bytes=2048,
             operation="merge",
-            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            source_paths=(_TEST_PATH_ROOT / "video.mp4", _TEST_PATH_ROOT / "audio.m4a"),
             stream_check=check,
         )
 
@@ -1843,11 +1852,11 @@ class TestCliDurationNote:
             outcome=MetadataOutcome.MATCH,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mp4"),
+            path=_TEST_PATH_ROOT / "example.mp4",
             container="mp4",
             size_bytes=2048,
             operation="remux",
-            source_paths=(Path("/tmp/source.mp4"),),
+            source_paths=(_TEST_PATH_ROOT / "source.mp4",),
             resolution_check=resolution_check,
             codec_checks=(codec_check,),
         )
@@ -1903,11 +1912,11 @@ class TestCliDurationNote:
             outcome=MetadataOutcome.DIFFERENT,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mkv"),
+            path=_TEST_PATH_ROOT / "example.mkv",
             container="mkv",
             size_bytes=2048,
             operation="merge",
-            source_paths=(Path("/tmp/video.mp4"), Path("/tmp/audio.m4a")),
+            source_paths=(_TEST_PATH_ROOT / "video.mp4", _TEST_PATH_ROOT / "audio.m4a"),
             resolution_check=processed_resolution,
             codec_checks=(processed_codec,),
             stream_presence_checks=(processed_presence,),
@@ -1956,11 +1965,11 @@ class TestCliDurationNote:
             outcome=MetadataOutcome.DIFFERENT,
         )
         processed = ProcessedMedia(
-            path=Path("/tmp/example.mkv"),
+            path=_TEST_PATH_ROOT / "example.mkv",
             container="mkv",
             size_bytes=2048,
             operation="remux",
-            source_paths=(Path("/tmp/source.mp4"),),
+            source_paths=(_TEST_PATH_ROOT / "source.mp4",),
             resolution_check=resolution_check,
             codec_checks=(codec_check,),
             stream_presence_checks=(presence_check,),

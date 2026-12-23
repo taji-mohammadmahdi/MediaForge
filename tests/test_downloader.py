@@ -157,7 +157,6 @@ def make_http_error(status: int, reason: str = "Error") -> HTTPError:
 
 def webm_inspection(streams: tuple[MediaStream, ...]) -> ValidationMediaMetadata:
     return ValidationMediaMetadata(
-        path=Path("/tmp/phase712-webm-inspection.mkv"),
         format_name="matroska,webm",
         container="mkv",
         streams=streams,

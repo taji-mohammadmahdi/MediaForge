@@ -17,6 +17,7 @@ from mediaforge_cli.cli._common import (
     processing_container,
     proxy_url,
     render_codec_check,
+    render_container_check,
     render_container_timeline_check,
     render_duration_check,
     render_processed_diagnostics,
@@ -243,6 +244,12 @@ def _render_stream_presence_notes(console: Console, download: DownloadResult) ->
         render_stream_presence_check(console, check)
 
 
+def _render_container_notes(console: Console, download: DownloadResult) -> None:
+    """Report extractor-derived container comparisons as diagnostics."""
+    for check in getattr(download, "container_checks", ()):
+        render_container_check(console, check)
+
+
 def _render_resolution_notes(console: Console, download: DownloadResult) -> None:
     """Report extractor-derived resolution comparisons as diagnostics."""
     for check in getattr(download, "resolution_checks", ()):
@@ -274,6 +281,7 @@ def render_download_result(
     _render_duration_notes(console, download)
     _render_stream_notes(console, download)
     _render_container_timeline_notes(console, download)
+    _render_container_notes(console, download)
     _render_stream_presence_notes(console, download)
     _render_resolution_notes(console, download)
     _render_codec_notes(console, download)

@@ -27,6 +27,7 @@ from mediaforge_cli.ffmpeg import ProcessedMedia
 from mediaforge_cli.progress import format_bytes, format_duration as _format_duration
 from mediaforge_cli.validation import (
     CodecCheck,
+    ContainerCheck,
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
@@ -280,6 +281,37 @@ def render_stream_presence_check(
         f"[yellow]Note:[/yellow] {prefix}{check.stream} stream is {actual} (FFprobe) "
         f"while {source} indicated it was {expected}; the {subject} was kept "
         "because this is a metadata expectation, not proof of media corruption."
+    )
+
+
+def render_container_check(
+    console: Console,
+    check: ContainerCheck,
+    *,
+    label: str | None = None,
+) -> None:
+    """Render an extractor/actual container comparison as a diagnostic."""
+    if check.outcome is MetadataOutcome.MATCH:
+        return
+    subject = label or "downloaded output"
+    source = _metadata_source_text(check.source)
+    expected = check.expected
+    if check.outcome is MetadataOutcome.UNVERIFIABLE:
+        if check.actual is None:
+            actual = "FFprobe container detection was unavailable"
+        else:
+            actual = f"FFprobe reported {check.actual!r}"
+        console.print(
+            f"[yellow]Note:[/yellow] {subject} container could not be verified "
+            f"against {source} container {expected!r}: {actual}; the {subject} "
+            "was kept without inventing an extension."
+        )
+        return
+    console.print(
+        f"[yellow]Note:[/yellow] {subject} container {check.actual!r} differs "
+        f"from {source} container {expected!r}; the {subject} was kept and named "
+        "from the detected container when possible because this is metadata, "
+        "not proof of media corruption."
     )
 
 

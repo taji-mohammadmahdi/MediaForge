@@ -8,6 +8,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **HLS alternate-audio renditions are classified and selected correctly.**
+  Shaka HLS `#EXT-X-MEDIA:TYPE=AUDIO` renditions such as
+  `default-audio-group-stream_5` have `vcodec="none"` and a missing `acodec`,
+  but yt-dlp normalizes them with `audio_ext="mp4"`, `video_ext="none"`, and
+  `resolution="audio only"`. MediaForge previously derived presence only from
+  codec values, so it rejected the rendition as having no recognized stream
+  and failed `video+audio` selection. `MediaFormat` now preserves normalized
+  stream-layout metadata and exposes provenance-aware `video_presence`/
+  `audio_presence` plus `StreamLayout` (`VIDEO_ONLY`, `AUDIO_ONLY`, `MUXED`,
+  and `UNKNOWN`). Reliable HLS alternate-audio evidence makes the rendition
+  audio-only and usable as the audio component of a merge selection; format
+  IDs or naming alone never establish audio presence, missing codecs or
+  `vcodec="none"` alone do not prove audio, and generic direct formats remain
+  `UNKNOWN`. Explicit stream, muxed, video-only, and audio-only cases keep
+  their prior behavior, and merge selection still rejects muxed video plus
+  separate audio, two audio formats, two video formats, and unknown formats
+  without confirmed video/audio evidence. Extractor stream-presence
+  diagnostics now also use normalized HLS audio evidence.
+- **Extractor container metadata no longer rejects valid downloads or
+  mislabels their published suffix.** Ordinary `download_media` previously
+  passed extractor `format.ext` to `validate_media` as a fatal expected
+  container and derived the destination suffix from the same metadata, so a
+  valid artifact could fail or be named `.mp4` even when FFprobe detected
+  Matroska. Extractor `format.ext` is now metadata rather than proof:
+  downloaded artifacts are inspected with FFprobe, mandatory structural
+  validation still runs before publication, and a recognized actual container
+  determines the safe published suffix whenever possible (preserving
+  compatible family-specific extensions such as `.m4a` and `.webm`).
+  Extractor/actual disagreements are recorded as diagnostic
+  `ContainerCheck` values in `DownloadResult.container_checks`; undetectable
+  containers or unavailable mappings produce `UNVERIFIABLE` diagnostics and
+  conservative fallback without inventing an extension. Corrected suffixes
+  remain collision-safe and atomically published inside the operation
+  workspace, and no-op `process_download` stays consistent with the corrected
+  suffix. Explicit `validate_media(expected_container=…)`, merge/remux, and
+  source-measured remux container/layout checks remain strict and fatal.
 - **Duration validation no longer rejects complete media because a website's
   item-level duration understates the rendition it serves.** A reported
   download failed with `Output media duration mismatch … expected 569 seconds
@@ -155,9 +191,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `StreamPresenceCheck`, `ValidatedMedia.stream_presence_checks`,
   `DownloadResult.stream_presence_checks`,
   `ProcessedMedia.stream_presence_checks`,
+  `ContainerCheck`, `DownloadResult.container_checks`,
+  `StreamLayout`, `StreamPresence`
+  (`MediaFormat.video_presence`, `MediaFormat.audio_presence`,
+  `MediaFormat.stream_layout`, and `MediaFormat.has_playable_stream`),
   `StreamDurationCheck.audio_durations`, `MetadataExpectations`,
   `MetadataSource`, `MetadataOutcome`, `ResolutionCheck`, `CodecCheck`,
-  and `MediaFormat.duration`.
+  `MediaFormat.duration`, and normalized `MediaFormat.video_ext`,
+  `audio_ext`, and `resolution` metadata.
 - `download_media` and `process_download` accept `duration_drift_limit` and
   `strict_duration_drift`; `download_media`, `process_download`,
   `merge_video_audio`, and `remux_media` accept `stream_duration_tolerance`
@@ -168,6 +209,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Testing
 
+- Added provenance-aware stream classification coverage for
+  HLS alternate-audio renditions with missing codecs and normalized audio
+  metadata, explicit audio codecs, video-only HLS renditions, ordinary
+  audio-only and muxed formats, generic formats whose extensions are
+  yt-dlp heuristics, audio-group-looking IDs without reliable evidence,
+  invalid two-part selections, valid video plus alternate-audio selection,
+  unrelated unknown formats, and merge-input structural validation. Added
+  container-metadata drift coverage for extractor `webm` with actual MP4,
+  extractor `mp4` with actual Matroska, matching containers, undetectable
+  containers with safe extension fallback and no invented suffix,
+  `UNVERIFIABLE` versus `DIFFERENT` diagnostics, malformed-output
+  non-publication, corrected-suffix collision handling, no-op processing
+  consistency, workspace isolation/cleanup, and CLI container-note rendering.
+  Existing explicit `validate_media(expected_container=…)`, merge/remux, and
+  source-measured structural tests remain enforced.
 - Added disclosure coverage for default non-fatal shortfalls and surpluses,
   strict duration-drift behavior in both directions, extreme shortfall
   warnings, configurable drift limits, format-duration provenance,

@@ -53,6 +53,7 @@ from mediaforge_cli.ffmpeg import ProcessedMedia
 from mediaforge_cli.formats import FormatSelection, MediaFormat, select_formats_by_id
 from mediaforge_cli.validation import (
     CodecCheck,
+    ContainerCheck,
     MetadataOutcome,
     MetadataSource,
     ResolutionCheck,
@@ -1540,6 +1541,69 @@ class TestDownloadCommand:
         assert "format metadata indicated it was present" in normalized
         assert "not proof of media corruption" in normalized
         assert "Note:" in captured.out
+        assert "Error:" not in captured.out
+        assert "failed" not in captured.out.lower()
+        assert captured.err == ""
+
+    def test_download_renders_container_diagnostics_without_failing(
+        self,
+        download_api: SimpleNamespace,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        extraction = download_api.extraction
+        selection = select_formats_by_id(extraction.formats, "18")
+        base = make_download_result(extraction, selection, tmp_path)
+        mismatch = ContainerCheck(
+            expected="mp4",
+            actual="mkv",
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.DIFFERENT,
+        )
+        unverifiable = ContainerCheck(
+            expected="webm",
+            actual=None,
+            source=MetadataSource.FORMAT,
+            outcome=MetadataOutcome.UNVERIFIABLE,
+        )
+        download = DownloadResult(
+            metadata=base.metadata,
+            selection=base.selection,
+            output_dir=base.output_dir,
+            files=base.files,
+            container_checks=(mismatch, unverifiable),
+        )
+        download_api.download.side_effect = None
+        download_api.download.return_value = download
+
+        assert (
+            main(
+                [
+                    "download",
+                    VALID_URL,
+                    "--quality",
+                    "720p",
+                    "--output",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+
+        download_api.process.assert_not_called()
+        captured = capsys.readouterr()
+        normalized = " ".join(captured.out.split())
+        assert "downloaded output container 'mkv' differs from format metadata container 'mp4'" in (
+            normalized
+        )
+        assert "kept and named from the detected container" in normalized
+        assert "not proof of media corruption" in normalized
+        assert (
+            "downloaded output container could not be verified against format metadata "
+            "container 'webm'" in normalized
+        )
+        assert "FFprobe container detection was unavailable" in normalized
+        assert "was kept without inventing an extension" in normalized
         assert "Error:" not in captured.out
         assert "failed" not in captured.out.lower()
         assert captured.err == ""

@@ -39,7 +39,6 @@ from mediaforge_cli.errors import (
     FFmpegExecutionError,
     FFmpegNotFoundError,
     InvalidMediaFormatError,
-    OutputValidationError,
 )
 from mediaforge_cli.extraction import (
     ExtractionResult,
@@ -47,7 +46,7 @@ from mediaforge_cli.extraction import (
     extract_media,
 )
 from mediaforge_cli.formats import FormatSelection, MediaFormat, select_format
-from mediaforge_cli.validation import inspect_media
+from mediaforge_cli.validation import MetadataOutcome, inspect_media
 
 requires_real_ffmpeg = pytest.mark.skipif(
     FFMPEG_PATH is None or FFPROBE_PATH is None,
@@ -675,7 +674,7 @@ class TestHlsDownloadContainerFixup:
         assert output_dir.exists()
         assert list(output_dir.iterdir()) == []
 
-    def test_hls_fixup_rejects_unexpected_result_container_and_cleans_up(
+    def test_hls_fixup_accepts_detected_result_container_and_reports_diagnostic(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -708,17 +707,23 @@ class TestHlsDownloadContainerFixup:
         )
         output_dir = tmp_path / "downloads"
 
-        with pytest.raises(OutputValidationError, match="container mismatch") as excinfo:
-            download_media(
-                extraction,
-                FormatSelection(video=fmt),
-                output_dir=output_dir,
-            )
+        result = download_media(
+            extraction,
+            FormatSelection(video=fmt),
+            output_dir=output_dir,
+        )
 
-        assert "expected 'mp4'" in str(excinfo.value)
-        assert "mkv" in str(excinfo.value)
-        assert output_dir.exists()
-        assert list(output_dir.iterdir()) == []
+        output = result.primary_path
+        assert output == output_dir.resolve() / "Wrong Container.mkv"
+        assert output.is_file()
+        info = inspect_media(output)
+        assert info.container == "mkv"
+        assert len(result.container_checks) == 1
+        check = result.container_checks[0]
+        assert check.expected == "mp4"
+        assert check.actual == "mkv"
+        assert check.outcome is MetadataOutcome.DIFFERENT
+        assert {entry.name for entry in output_dir.iterdir()} == {output.name}
 
     def test_non_hls_downloads_do_not_invoke_hls_fixup(
         self,

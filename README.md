@@ -130,12 +130,19 @@ component:
 
 - `MediaFormat` / `MediaFormat.from_ytdlp` / `parse_formats` — immutable
   normalized view of format metadata (codecs, resolution, fps, bitrates, sizes,
-  protocol). Optional numeric fields that are missing or invalid are treated as
-  unknown; stream presence is derived from codecs. A format whose video and
-  audio codecs are both unreported (for example a direct media URL handled by
-  yt-dlp's generic extractor) is not misclassified as video or audio, but it is
-  still selectable as a single generic format when no classified video or
-  audio-only format exists.
+  protocol, and normalized stream-layout fields). Optional numeric fields that
+  are missing or invalid are treated as unknown. `video_ext`, `audio_ext`, and
+  `resolution` preserve normalized yt-dlp stream-layout metadata, and
+  `video_presence`/`audio_presence` plus `StreamLayout` distinguish confirmed
+  video-only, confirmed audio-only, confirmed muxed, and unknown/unverifiable
+  formats. HLS alternate-audio renditions with `vcodec="none"` and a missing
+  `acodec` are confirmed audio-only when normalized metadata evidences their
+  audio layout; format IDs or naming alone never establish audio presence,
+  and generic direct URLs with unreported codecs remain unknown rather than
+  being guessed from a synthesized extension. A format whose video and audio
+  codecs are both explicitly `"none"` remains unusable, while an unknown
+  format is still selectable as a single generic format when no classified
+  video or audio-only format exists.
 - `Quality` / `parse_quality` — documented presets: `best`, `1080p`, `720p`,
   `480p`, `360p` (case-insensitive). `parse_quality` also accepts any
   `<height>p` value such as `240p` and returns a `QualityLimit`, so every
@@ -143,15 +150,22 @@ component:
   requested.
 - `select_format` — selects the best format(s) for a quality constraint. A
   requested resolution is treated as a maximum height and is never silently
-  exceeded.
+  exceeded. Reliably identified alternate-audio renditions are eligible as the
+  audio component of a separate video+audio selection, while formats with
+  insufficient evidence remain unknown instead of being assumed audio-only.
 - `select_formats_by_id` — selects explicit format IDs, supporting a single
   format ID or `video_id+audio_id`, including a single generic format with
-  unreported codec metadata.
+  unreported codec metadata and a reliably identified alternate-audio format
+  as the audio component of a valid pair. Two audio-only formats, two video
+  formats, muxed video plus separate audio, and an unknown format paired as
+  audio remain invalid structural combinations.
 - `FormatSelection` — exposes selected `video`/`audio` formats, `format_ids`,
   `format_spec` (for example `137+140`), `needs_merge`, `is_audio_only`, and
   `selected_height`. A single directly downloadable format may occupy the
   `video` slot when its stream metadata is unknown; it is not merged or
-  reported as audio-only.
+  reported as audio-only. A merged pair requires a video format with reported
+  video evidence and no reported audio plus a reliable audio-only format, so
+  merge input validation remains structurally enforced.
 
 ### Media metadata extraction (`mediaforge_cli.extraction`)
 
@@ -214,8 +228,18 @@ component:
   `True` for that result.
 - Output names are sanitized and collision-safe. Existing files and stale
   `.part`/`.ytdl` sidecars cause a new unique path to be allocated rather than
-  overwritten. Formats whose extension is unknown use yt-dlp's actual extension
-  instead of being given a fabricated one.
+  overwritten. The destination suffix is determined from the container
+  FFprobe detects in the downloaded artifact whenever possible, not solely
+  from extractor `format.ext`: an extractor/actual disagreement is reported
+  diagnostically in `container_checks`, and a valid artifact is published
+  with its appropriate actual-container suffix (for example Matroska media
+  supplied with an extractor `mp4` extension is published as `.mkv`, and MP4
+  media supplied as `webm` is published as `.mp4`). Compatibility within a
+  container family preserves a more specific compatible extension such as
+  `.m4a` or `.webm`. If actual container detection or suffix mapping is
+  unavailable, the extractor or downloaded-artifact extension is retained
+  conservatively without inventing a container, and the check is recorded as
+  `UNVERIFIABLE`.
 - Every download is invoked with the exact selected format ID, with playlist
   handling, metadata sidecars, thumbnails, and yt-dlp post-download fixups
   disabled. Native HLS formats reported with an `mp4`/`m4a` extension can
@@ -228,16 +252,22 @@ component:
 - Each output is verified to be a non-empty regular file inside the destination
   directory, with no remaining partial-download sidecars and with metadata
   identifying the selected format. It is inspected with FFprobe and must be
-  valid media with a compatible container and at least one playable video/audio
-  stream before the download is considered complete. The selected format's
-  extractor-derived `vcodec`/`acodec` values are recorded as non-fatal
-  stream-presence diagnostics (`stream_presence_checks`), not fatal
+  valid media with at least one playable video/audio stream before the
+  download is considered complete. Extractor `format.ext` is metadata rather
+  than proof of the actual container, so ordinary downloads do not pass it as
+  a fatal expected container to validation; explicit
+  `validate_media(expected_container=…)` calls and merge/remux/source-measured
+  container checks remain strict and fatal. Extractor-derived
+  `vcodec`/`acodec` values and normalized stream-presence metadata are
+  recorded as non-fatal diagnostics (`stream_presence_checks`), not fatal
   `expect_video`/`expect_audio` requirements: `"none"` records an expected
-  absence, missing codec metadata records no presence observation, and
-  `"unknown"` or unrecognized codec names are uncertain (`UNVERIFIABLE`)
+  absence, recognized codec or normalized HLS audio evidence records an
+  expected stream, missing codec metadata records no presence observation,
+  and `"unknown"` or conflicting evidence is uncertain (`UNVERIFIABLE`)
   rather than proof that a stream exists. Actual stream presence always comes
-  from FFprobe inspection of the final output; extractor differences or
-  uncertain evidence are reported without rejecting a usable download.
+  from FFprobe inspection of the final output; extractor differences,
+  uncertain evidence, and container-metadata drift are reported without
+  rejecting a usable download.
 - Disk-space preflight enforces totals from known exact `filesize` values.
   Extractor `filesize_approx` estimates are advisory rather than hard
   rejection thresholds, so an approximate-only selection is not rejected
@@ -262,7 +292,8 @@ component:
   `audio_path`, `needs_merge`, `is_audio_only`, `total_bytes`, and the
   diagnostic fields `duration_checks`, `stream_checks`,
   `container_timeline_checks`, `duration_references`,
-  `stream_presence_checks`, `resolution_checks`, and `codec_checks`.
+  `stream_presence_checks`, `resolution_checks`, `codec_checks`, and
+  `container_checks`.
 - `progress_hook` is passed through unchanged to yt-dlp progress callbacks;
   mediaforge-cli does not render a terminal progress display in this module.
 - `progress_callback` accepts a callback receiving terminal-independent
@@ -433,26 +464,42 @@ parsers, and formatting helpers without writing output or depending on Rich.
   containers that report no per-stream durations, such as Matroska and WebM,
   skip the container-timeline reconciliation instead of guessing a
   convention.
-- Extractor-derived stream presence, resolution, and codec metadata is
-  compared diagnostically. `MediaFormat.width`, `height`, `vcodec`, and
-  `acodec` (and extracted source metadata dimensions) are source metadata
-  observations, not measured properties of the output. Codec metadata is also
-  used only to infer an extractor expectation of stream presence: a recognized
-  codec indicates expected presence, `"none"` indicates expected absence,
-  missing codec metadata records no presence requirement, and `"unknown"` or
-  unrecognized codec names are uncertain rather than proof that a stream
-  exists. Differences or unavailable evidence are recorded in
-  `ValidatedMedia.stream_presence_checks`, `ValidatedMedia.resolution_check`,
-  and `ValidatedMedia.codec_checks` (and the corresponding plural fields on
-  `DownloadResult` and `ProcessedMedia`), and rendered as CLI notes. They
-  never fail a usable output by default: for example, 427×240 extractor
-  metadata with an actual 426×240 output, or an extractor-muxed format that
-  actually produced video-only media, publishes with diagnostics. Each check
-  records its provenance (`MetadataSource.FORMAT` for selected format
-  metadata, `WEBPAGE` for extracted source metadata, and `UNKNOWN` for other
-  metadata objects). Actual stream presence always comes from FFprobe
-  inspection of the validated output; CLI formatting suppresses duplicate
-  identical diagnostics but still renders materially different observations.
+- Extractor-derived stream presence, container metadata, resolution, and codec
+  metadata is compared diagnostically. `MediaFormat.width`, `height`, `vcodec`,
+  `acodec`, and normalized stream-layout fields (and extracted source
+  metadata dimensions) are source metadata observations, not measured
+  properties of the output. Codec and normalized layout metadata is used only
+  to infer an extractor expectation of stream presence: recognized codec names
+  or corroborated HLS alternate-audio metadata indicate expected presence,
+  `"none"` indicates expected absence, missing codec metadata records no
+  presence requirement, and `"unknown"` or conflicting evidence is uncertain
+  rather than proof that a stream exists. Extractor `format.ext` is likewise
+  metadata, not proof of the downloaded container: `ContainerCheck` records
+  the extractor expectation, actual FFprobe container, provenance, and
+  `MATCH`/`DIFFERENT`/`UNVERIFIABLE` outcome in
+  `DownloadResult.container_checks`; actual-container disagreement or
+  undetectable containers never fail an ordinary download by default.
+  Differences or unavailable evidence for stream presence, dimensions, codecs,
+  and containers are recorded in `ValidatedMedia.stream_presence_checks`,
+  `ValidatedMedia.resolution_check`, `ValidatedMedia.codec_checks`, and
+  `DownloadResult.container_checks` (with corresponding plural fields on
+  `ProcessedMedia` for processed stream-presence, resolution, and codec
+  diagnostics), and rendered as CLI notes. They never fail a usable
+  output by default: for example, 427×240 extractor metadata with an actual
+  426×240 output, an extractor-muxed format that actually produced video-only
+  media, or a valid Matroska artifact whose extractor metadata said `mp4`
+  publishes with diagnostics. Each check records its provenance
+  (`MetadataSource.FORMAT` for selected format metadata, `WEBPAGE` for
+  extracted source metadata, and `UNKNOWN` for other metadata objects). Actual
+  stream presence and container always come from FFprobe inspection of the
+  validated output; CLI formatting suppresses duplicate identical diagnostics
+  but still renders materially different observations.
+- Explicit container validation remains exact and fatal when
+  `validate_media(expected_container=…)` is supplied, and merge/remux and
+  source-measured remux container/layout checks remain strict. Ordinary
+  downloads choose their published suffix from reliable actual-container
+  detection whenever possible and fall back conservatively without inventing an
+  extension when detection or mapping is unavailable.
 - Explicit resolution validation is exact when `expected_width`,
   `expected_height`, or `expected_resolution` is supplied, and explicit
   codec validation is exact when `expected_video_codec` or
@@ -732,7 +779,7 @@ available through the library and the CLI.
   existence, nonzero size, readable container, expected container, actual
   video/audio streams, duration tolerance, explicit/measured resolution and
   codecs, and optional bitrate range before success is reported. Extractor
-  stream-presence, resolution, and codec differences are recorded
+  stream-presence, container, resolution, and codec differences are recorded
   diagnostically and do not fail default publication. Download and processing
   workflows pass extractor expectations as diagnostics and source-measured
   checks remain exact; validation also covers single-file no-op processing
@@ -1165,10 +1212,11 @@ Options:
   with `--no-process`.
 - `--no-process` — skip optional post-download merging/processing and leave
   the verified downloaded files as they are. Required native HLS MPEG-TS
-  container correction still runs during download so the verified file's
-  actual container matches its extension. For separate video/audio streams a
-  note explains that they were not merged. `--container` and
-  `--remove-sources` are ignored with this flag.
+  container correction still runs during download; if that required
+  correction cannot complete, the download fails rather than publishing an
+  unvalidated artifact. For separate video/audio streams a note explains that
+  they were not merged. `--container` and `--remove-sources` are ignored
+  with this flag.
 - `--remove-sources` — remove original downloaded files only after a new
   processed output has been validated and published. Validation-only no-op
   results and `--no-process` keep the original downloads.
@@ -1558,8 +1606,11 @@ transcoding:
   exposes the same choice through `--container mp4|mkv` on `download` and
   `process` commands.
 - mediaforge-cli never renames a file to `.mp4` when its actual container is not
-  MP4. Output extensions are derived from the target container passed to
-  FFmpeg, and FFmpeg failure prevents publication.
+  MP4. Processed output extensions are derived from the target container passed
+  to FFmpeg, and FFmpeg failure prevents publication. Ordinary downloads
+  derive their published suffix from the container FFprobe detects in the
+  downloaded artifact whenever possible and keep the extractor/artifact fallback
+  without inventing an extension when detection is unavailable.
 - Existing files are never overwritten. Processed output names are sanitized
   and allocated a collision-free ` (1)`, ` (2)`, ... name when needed.
 - Temporary output lives inside an operation-private workspace under a trusted
@@ -1600,11 +1651,14 @@ segments need normalization into the selected `mp4`/`m4a` container also use
 MediaForge's lossless local FFmpeg remux with explicit local protocol
 whitelisting and the configured `ffmpeg`/`ffprobe` executables; the download
 API's `process_timeout` and CLI `--process-timeout` apply to its FFprobe
-inspection and FFmpeg correction subprocesses; if that
-correction cannot run, validation still fails closed on a container mismatch.
-Single-file no-op processing does not invoke FFmpeg, but it still validates
-the existing file with FFprobe. `--no-process` skips optional MediaForge
-merging/processing but does not disable required HLS container correction.
+inspection and FFmpeg correction subprocesses; if that required correction
+cannot run, the operation fails closed rather than publishing an unvalidated
+artifact. Ordinary extractor/actual container differences that leave a valid
+artifact are published under the detected container suffix and reported in
+`container_checks`. Single-file no-op processing does not invoke FFmpeg, but
+it still validates the existing file with FFprobe. `--no-process` skips
+optional MediaForge merging/processing but does not disable required HLS
+container correction.
 When a
 processing progress callback is supplied, FFprobe is also used for a
 best-effort duration probe before FFmpeg starts; if that probe fails or reports

@@ -206,6 +206,21 @@ class FakeDownloaderProbe:
             self.on_validate(resolved, kwargs)
         if self.error is not None:
             raise self.error
+        suffix = resolved.suffix.lstrip(".").lower()
+        container = {
+            "mp4": "mp4",
+            "m4a": "mp4",
+            "mov": "mp4",
+            "mkv": "mkv",
+            "webm": "mkv",
+            "ts": "mpegts",
+        }.get(suffix, suffix or None)
+        if container == "mp4":
+            format_name = "mov,mp4,m4a,3gp,3g2,mj2"
+        elif container in ("mkv", "webm"):
+            format_name = "matroska,webm"
+        else:
+            format_name = container
         return SimpleNamespace(
             duration_check=None,
             stream_check=None,
@@ -213,6 +228,10 @@ class FakeDownloaderProbe:
             resolution_check=None,
             codec_checks=(),
             stream_presence_checks=(),
+            inspection=SimpleNamespace(
+                container=container,
+                format_name=format_name,
+            ),
         )
 
 
@@ -1408,7 +1427,6 @@ class TestDownloaderValidationIntegration:
             assert validation_path.parent.parent.name.startswith(".mediaforge-cli-download-")
             assert call["existed"] is True
             expected_kwargs = {
-                "expected_container": container,
                 "ffprobe_executable": FAKE_FFPROBE,
                 "duration_drift_limit": 30.0,
                 "strict_duration_drift": False,
@@ -1518,7 +1536,6 @@ class TestDownloaderValidationIntegration:
         assert result.completed is True
         assert [call["kwargs"] for call in downloader_probe.calls] == [
             {
-                "expected_container": "mp4",
                 "ffprobe_executable": FAKE_FFPROBE,
                 "duration_drift_limit": 30.0,
                 "strict_duration_drift": False,
@@ -1531,7 +1548,6 @@ class TestDownloaderValidationIntegration:
                 ),
             },
             {
-                "expected_container": None,
                 "ffprobe_executable": FAKE_FFPROBE,
                 "duration_drift_limit": 30.0,
                 "strict_duration_drift": False,

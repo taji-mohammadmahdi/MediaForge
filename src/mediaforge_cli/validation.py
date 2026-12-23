@@ -64,11 +64,13 @@ from mediaforge_cli.errors import (
     OutputValidationError,
     PermissionDeniedError,
 )
+from mediaforge_cli.formats import StreamPresence
 
 __all__ = [
     "DEFAULT_DURATION_TOLERANCE",
     "DEFAULT_METADATA_DRIFT_LIMIT",
     "CodecCheck",
+    "ContainerCheck",
     "DurationCheck",
     "DurationExactness",
     "DurationOutcome",
@@ -810,6 +812,58 @@ class StreamPresenceCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class ContainerCheck:
+    """Diagnostic comparison of extractor container metadata with FFprobe.
+
+    The extractor format extension is metadata, not proof of the downloaded
+    container. For ordinary downloads, a disagreement is reported here and
+    does not reject valid media. An explicit
+    :func:`validate_media` ``expected_container`` argument remains a fatal
+    structural requirement separate from this diagnostic.
+
+    Attributes:
+        expected: Container label supplied by extractor format metadata.
+        actual: Container detected from the downloaded artifact by FFprobe,
+            or ``None`` when detection was unavailable.
+        source: Provenance of the expected container metadata.
+        outcome: Classification of the comparison. ``DIFFERENT`` and
+            ``UNVERIFIABLE`` are diagnostics, not integrity failures.
+    """
+
+    expected: str
+    actual: str | None
+    source: MetadataSource
+    outcome: MetadataOutcome
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.expected, str):
+            raise TypeError("container check expected must be a string")
+        expected = self.expected.strip().lower().lstrip(".")
+        if not expected:
+            raise ValueError("container check expected must be a non-empty string")
+        object.__setattr__(self, "expected", expected)
+        if self.actual is not None:
+            if not isinstance(self.actual, str):
+                raise TypeError("container check actual must be a string or None")
+            actual = self.actual.strip().lower().lstrip(".")
+            if not actual:
+                raise ValueError("container check actual must be a non-empty string or None")
+            object.__setattr__(self, "actual", actual)
+        object.__setattr__(self, "source", MetadataSource(self.source))
+        object.__setattr__(self, "outcome", MetadataOutcome(self.outcome))
+
+    @property
+    def differs(self) -> bool:
+        """Whether reliable container evidence differed."""
+        return self.outcome is MetadataOutcome.DIFFERENT
+
+    @property
+    def unverifiable(self) -> bool:
+        """Whether actual container detection was unavailable or uncertain."""
+        return self.outcome is MetadataOutcome.UNVERIFIABLE
+
+
+@dataclass(frozen=True, slots=True)
 class ValidatedMedia:
     """Result of successfully validating a media output file.
 
@@ -1255,23 +1309,43 @@ def _build_metadata_expectations(
     )
 
 
+def _presence_expectation(
+    fmt: object | None,
+    stream: str,
+) -> tuple[bool | None, bool]:
+    if fmt is None:
+        return None, False
+    presence = getattr(fmt, f"{stream}_presence", None)
+    if isinstance(presence, StreamPresence) and presence is not StreamPresence.UNKNOWN:
+        return presence is StreamPresence.PRESENT, True
+    return None, False
+
+
 def _format_metadata_expectations(fmt: object | None) -> MetadataExpectations | None:
     """Build diagnostic expectations from selected format metadata.
 
-    Format width, height, codec names, and codec-derived stream-presence
+    Format width, height, codec names, and provenance-aware stream-presence
     observations are extractor/HLS metadata, not measured properties of the
     output. They are compared diagnostically and never fail validation by
     themselves. Explicit stream-presence, dimension, codec, and container
-    checks remain structural and separate.
+    checks remain structural and separate. Normalized HLS audio renditions
+    therefore contribute reliable audio presence even when ``acodec`` is
+    missing.
     """
     if fmt is None:
         return None
+    video_present, video_presence_observed = _presence_expectation(fmt, "video")
+    audio_present, audio_presence_observed = _presence_expectation(fmt, "audio")
     return _build_metadata_expectations(
         width=_optional_expectation_dimension(getattr(fmt, "width", None)),
         height=_optional_expectation_dimension(getattr(fmt, "height", None)),
         video_codec=_optional_expectation_codec(getattr(fmt, "vcodec", None)),
         audio_codec=_optional_expectation_codec(getattr(fmt, "acodec", None)),
         source=MetadataSource.FORMAT,
+        video_present=video_present,
+        audio_present=audio_present,
+        video_presence_observed=video_presence_observed,
+        audio_presence_observed=audio_presence_observed,
     )
 
 
@@ -1282,6 +1356,8 @@ def _merge_metadata_expectations(
     """Build diagnostic expectations for separate video/audio formats."""
     if video is None and audio is None:
         return None
+    video_present, video_presence_observed = _presence_expectation(video, "video")
+    audio_present, audio_presence_observed = _presence_expectation(audio, "audio")
     return _build_metadata_expectations(
         width=(
             _optional_expectation_dimension(getattr(video, "width", None))
@@ -1304,6 +1380,10 @@ def _merge_metadata_expectations(
             else None
         ),
         source=MetadataSource.FORMAT,
+        video_present=video_present,
+        audio_present=audio_present,
+        video_presence_observed=video_presence_observed,
+        audio_presence_observed=audio_presence_observed,
     )
 
 
@@ -1550,6 +1630,84 @@ def _detect_container(format_tokens: tuple[str, ...]) -> str:
     if any(token in _MP4_FAMILY_TOKENS for token in format_tokens):
         return "mp4"
     return format_tokens[0]
+
+
+_KNOWN_CONTAINER_LABELS = (
+    frozenset(_CONTAINER_EXPECTATION_TOKENS)
+    | frozenset(token for tokens in _CONTAINER_EXPECTATION_TOKENS.values() for token in tokens)
+    | frozenset({"mpegts"})
+)
+
+
+def _normalize_container_label(value: str) -> str:
+    cleaned = value.strip().lower().lstrip(".")
+    if "," in cleaned:
+        tokens = _format_tokens(cleaned)
+        if tokens:
+            return _detect_container(tokens)
+    return cleaned
+
+
+def _container_label_tokens(label: str) -> frozenset[str]:
+    normalized = _normalize_container_label(label)
+    return _CONTAINER_EXPECTATION_TOKENS.get(normalized, frozenset({normalized}))
+
+
+def _container_labels_compatible(expected: str, actual: str) -> bool:
+    expected_tokens = _container_label_tokens(expected)
+    actual_tokens = _container_label_tokens(actual)
+    return bool(expected_tokens.intersection(actual_tokens))
+
+
+def _container_label_recognized(label: str) -> bool:
+    return _normalize_container_label(label) in _KNOWN_CONTAINER_LABELS
+
+
+def _inspection_container_label(inspection: object) -> str | None:
+    if inspection is None:
+        return None
+    container = getattr(inspection, "container", None)
+    if isinstance(container, str) and container.strip():
+        return _normalize_container_label(container)
+    format_name = getattr(inspection, "format_name", None)
+    if isinstance(format_name, str) and format_name.strip():
+        tokens = _format_tokens(format_name)
+        if tokens:
+            return _detect_container(tokens)
+    return None
+
+
+def _container_inspection_matches(inspection: object, expected_container: str) -> bool:
+    expected = _normalize_container_label(expected_container)
+    if not expected:
+        return False
+    if isinstance(inspection, MediaMetadata):
+        return _container_matches(inspection, expected)
+    format_name = getattr(inspection, "format_name", None)
+    if isinstance(format_name, str) and format_name.strip():
+        tokens = _format_tokens(format_name)
+        accepted_tokens = _CONTAINER_EXPECTATION_TOKENS.get(
+            expected,
+            frozenset({expected}),
+        )
+        if tokens:
+            return bool(accepted_tokens.intersection(tokens))
+    actual = _inspection_container_label(inspection)
+    if actual is None:
+        return False
+    return _container_labels_compatible(expected, actual)
+
+
+def _container_metadata_outcome(
+    expected_container: str,
+    inspection: object,
+) -> MetadataOutcome:
+    actual = _inspection_container_label(inspection)
+    if actual is None or not _container_label_recognized(actual):
+        return MetadataOutcome.UNVERIFIABLE
+    if _container_inspection_matches(inspection, expected_container):
+        return MetadataOutcome.MATCH
+    return MetadataOutcome.DIFFERENT
 
 
 def _clean_optional_text(value: Any) -> str | None:

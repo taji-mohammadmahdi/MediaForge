@@ -23,6 +23,7 @@ from yt_dlp.utils import (
 
 from mediaforge_cli import downloader as downloader_module
 from mediaforge_cli import extraction as extraction_module
+from mediaforge_cli import ffmpeg as ffmpeg_module
 from mediaforge_cli.downloader import (
     DownloadedFile,
     DownloadResult,
@@ -43,6 +44,7 @@ from mediaforge_cli.errors import (
     MediaForgeError,
     MediaUnavailableError,
     NetworkError,
+    OutputValidationError,
     PermissionDeniedError,
     UnsupportedURLError,
 )
@@ -57,6 +59,11 @@ from mediaforge_cli.formats import (
     MediaFormat,
     select_format,
     select_formats_by_id,
+)
+from mediaforge_cli.validation import (
+    ContainerCheck,
+    MetadataOutcome,
+    MetadataSource,
 )
 
 VALID_URL = "https://example.com/watch?v=abc123"
@@ -147,6 +154,29 @@ def make_http_error(status: int, reason: str = "Error") -> HTTPError:
 
 @pytest.fixture
 def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
+    state = {"inspection": None}
+
+    def make_inspection(container: str | None) -> SimpleNamespace:
+        if container is None:
+            return SimpleNamespace(
+                container=None,
+                format_name=None,
+                audio_codec=None,
+            )
+        normalized = container.strip().lower()
+        format_names = {
+            "mp4": "mov,mp4,m4a,3gp,3g2,mj2",
+            "mkv": "matroska,webm",
+            "webm": "matroska,webm",
+            "mpegts": "mpegts",
+            "ts": "mpegts",
+        }
+        return SimpleNamespace(
+            container=normalized,
+            format_name=format_names.get(normalized, normalized),
+            audio_codec=None,
+        )
+
     class FakeYoutubeDL:
         instances: list[FakeYoutubeDL] = []
         handler: Any = None
@@ -177,38 +207,51 @@ def fake_ytdlp(monkeypatch: pytest.MonkeyPatch):
             self.calls.append((url, download))
             return type(self).handler(self, url, download)
 
+    def fake_validate(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            duration_check=None,
+            stream_check=None,
+            container_timeline_check=None,
+            inspection=state["inspection"],
+        )
+
+    def fake_inspect(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        return state["inspection"]
+
+    state["inspection"] = make_inspection("mp4")
     monkeypatch.setattr(downloader_module, "YoutubeDL", FakeYoutubeDL)
     monkeypatch.setattr(
         downloader_module,
         "find_ffprobe",
         lambda executable=None: Path("/fake/tools/ffprobe"),
     )
-    monkeypatch.setattr(
-        downloader_module,
-        "validate_media",
-        lambda *args, **kwargs: SimpleNamespace(
-            duration_check=None, stream_check=None, container_timeline_check=None
-        ),
-    )
-    monkeypatch.setattr(
-        downloader_module,
-        "inspect_media",
-        lambda *args, **kwargs: SimpleNamespace(
-            container="mp4",
-            audio_codec=None,
-        ),
-    )
+    monkeypatch.setattr(downloader_module, "validate_media", fake_validate)
+    monkeypatch.setattr(downloader_module, "inspect_media", fake_inspect)
 
     def configure(
         *,
         handler: Any = None,
         extension: str = "mp4",
         content: bytes = b"downloaded media bytes",
+        container: str | None = "auto",
     ) -> type[FakeYoutubeDL]:
         FakeYoutubeDL.instances = []
         FakeYoutubeDL.extension = extension
         FakeYoutubeDL.content = content
         FakeYoutubeDL.handler = handler if handler is not None else FakeYoutubeDL.default_extract
+        if container == "auto":
+            normalized_extension = extension.strip().lower().lstrip(".")
+            if normalized_extension in ("mp4", "m4a", "mov"):
+                detected_container: str | None = "mp4"
+            elif normalized_extension in ("mkv", "webm", "matroska"):
+                detected_container = "mkv"
+            elif normalized_extension in ("ts", "mpegts", "m2ts", "mts"):
+                detected_container = "mpegts"
+            else:
+                detected_container = extension or None
+        else:
+            detected_container = container
+        state["inspection"] = make_inspection(detected_container)
         return FakeYoutubeDL
 
     return configure
@@ -808,6 +851,254 @@ class TestDestinationAndFilenames:
         assert result.video_path.name == "Example Video.f137 (1).mp4"
         assert result.audio_path.name == "Example Video.f140.m4a"
         assert existing.read_bytes() == b"old-video"
+
+
+class TestContainerMetadataDrift:
+    @staticmethod
+    def muxed_extraction(ext: str | None, *, title: str = "Example Video") -> ExtractionResult:
+        fmt = MediaFormat(
+            format_id="18",
+            ext=ext,
+            height=720,
+            vcodec="avc1",
+            acodec="mp4a",
+        )
+        return make_extraction(formats=(fmt,), title=title)
+
+    @staticmethod
+    def record_validation_calls(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> list[dict[str, Any]]:
+        fake_validate = downloader_module.validate_media
+        calls: list[dict[str, Any]] = []
+
+        def recording_validate(path: object, **kwargs: Any) -> Any:
+            calls.append(dict(kwargs))
+            return fake_validate(path, **kwargs)
+
+        monkeypatch.setattr(downloader_module, "validate_media", recording_validate)
+        return calls
+
+    @pytest.mark.parametrize(
+        ("extractor_ext", "actual_container", "expected_name"),
+        [
+            ("webm", "mp4", "Example Video.mp4"),
+            ("mp4", "mkv", "Example Video.mkv"),
+        ],
+    )
+    def test_extractor_container_disagreement_is_accepted_and_named_from_actual(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        extractor_ext: str,
+        actual_container: str,
+        expected_name: str,
+    ) -> None:
+        fake_ytdlp(
+            extension=extractor_ext,
+            content=b"actual-container-content",
+            container=actual_container,
+        )
+        extraction = self.muxed_extraction(extractor_ext)
+        selection = select_formats_by_id(extraction.formats, "18")
+        validation_calls = self.record_validation_calls(monkeypatch)
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path == (tmp_path.resolve() / expected_name)
+        assert result.primary_path.read_bytes() == b"actual-container-content"
+        assert len(validation_calls) == 1
+        assert "expected_container" not in validation_calls[0]
+        assert result.container_checks == (
+            ContainerCheck(
+                expected=extractor_ext,
+                actual=actual_container,
+                source=MetadataSource.FORMAT,
+                outcome=MetadataOutcome.DIFFERENT,
+            ),
+        )
+        assert set(tmp_path.resolve().iterdir()) == {result.primary_path}
+        assert_no_temporary_artifacts(tmp_path.resolve())
+
+    def test_matching_extractor_and_actual_container_remains_unchanged(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp(extension="mp4", container="mp4", content=b"matching-content")
+        extraction = self.muxed_extraction("mp4")
+        selection = select_formats_by_id(extraction.formats, "18")
+        validation_calls = self.record_validation_calls(monkeypatch)
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path == tmp_path.resolve() / "Example Video.mp4"
+        assert result.primary_path.read_bytes() == b"matching-content"
+        assert "expected_container" not in validation_calls[0]
+        check = result.container_checks[0]
+        assert check.expected == "mp4"
+        assert check.actual == "mp4"
+        assert check.outcome is MetadataOutcome.MATCH
+        assert check.differs is False
+        assert check.unverifiable is False
+
+    @pytest.mark.parametrize(
+        ("extractor_ext", "artifact_extension", "expected_name", "has_check"),
+        [
+            ("mp4", "mp4", "Example Video.mp4", True),
+            (None, "webm", "Example Video.webm", False),
+        ],
+        ids=["known-extractor-extension", "artifact-extension-fallback"],
+    )
+    def test_unverifiable_actual_container_keeps_safe_extension_without_fatal(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        extractor_ext: str | None,
+        artifact_extension: str,
+        expected_name: str,
+        has_check: bool,
+    ) -> None:
+        fake_ytdlp(
+            extension=artifact_extension,
+            container=None,
+            content=b"unverifiable-container-content",
+        )
+        extraction = self.muxed_extraction(extractor_ext)
+        selection = select_formats_by_id(extraction.formats, "18")
+        validation_calls = self.record_validation_calls(monkeypatch)
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path == tmp_path.resolve() / expected_name
+        assert result.primary_path.read_bytes() == b"unverifiable-container-content"
+        assert "expected_container" not in validation_calls[0]
+        if has_check:
+            check = result.container_checks[0]
+            assert check.expected == "mp4"
+            assert check.actual is None
+            assert check.outcome is MetadataOutcome.UNVERIFIABLE
+            assert check.unverifiable is True
+        else:
+            assert result.container_checks == ()
+        assert_no_temporary_artifacts(tmp_path.resolve())
+
+    def test_validation_failure_prevents_corrected_container_publication(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp(extension="mp4", container="mkv")
+        extraction = self.muxed_extraction("mp4")
+        selection = select_formats_by_id(extraction.formats, "18")
+        error = OutputValidationError("downloaded media is malformed")
+
+        def failing_validate(path: object, **kwargs: Any) -> Any:
+            raise error
+
+        monkeypatch.setattr(downloader_module, "validate_media", failing_validate)
+
+        with pytest.raises(OutputValidationError) as excinfo:
+            download_media(extraction, selection, output_dir=tmp_path)
+
+        assert excinfo.value is error
+        assert list(tmp_path.resolve().iterdir()) == []
+        assert not any(
+            entry.name.startswith(".mediaforge-cli-download-") for entry in tmp_path.iterdir()
+        )
+
+    def test_corrected_suffix_preserves_collision_handling(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp(extension="mp4", content=b"new-content", container="mkv")
+        existing = tmp_path / "Example Video.mkv"
+        existing.write_bytes(b"existing-content")
+        extraction = self.muxed_extraction("mp4")
+        selection = select_formats_by_id(extraction.formats, "18")
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path == tmp_path.resolve() / "Example Video (1).mkv"
+        assert existing.read_bytes() == b"existing-content"
+        assert result.primary_path.read_bytes() == b"new-content"
+        assert set(tmp_path.resolve().iterdir()) == {
+            existing,
+            result.primary_path,
+        }
+        assert_no_temporary_artifacts(tmp_path.resolve())
+
+    def test_noop_processing_uses_corrected_container_suffix(
+        self,
+        fake_ytdlp: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp(extension="mp4", content=b"muxed-content", container="mkv")
+        extraction = self.muxed_extraction("mp4")
+        selection = select_formats_by_id(extraction.formats, "18")
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+        assert result.primary_path.name == "Example Video.mkv"
+
+        validate_calls: list[dict[str, Any]] = []
+
+        def fake_validate(path: object, **kwargs: Any) -> SimpleNamespace:
+            validate_calls.append({"path": Path(path), **kwargs})
+            return SimpleNamespace(
+                duration_check=None,
+                stream_check=None,
+                container_timeline_check=None,
+                resolution_check=None,
+                codec_checks=(),
+                stream_presence_checks=(),
+                inspection=SimpleNamespace(
+                    container="mkv",
+                    format_name="matroska,webm",
+                ),
+            )
+
+        monkeypatch.setattr(ffmpeg_module, "validate_media", fake_validate)
+
+        processed = ffmpeg_module.process_download(result)
+
+        assert processed.operation == "none"
+        assert processed.container == "mkv"
+        assert processed.path == result.primary_path
+        assert validate_calls[0]["expected_container"] == "mkv"
+        assert processed.path.read_bytes() == b"muxed-content"
+
+    def test_corrected_container_keeps_workspace_isolation_and_cleanup(
+        self,
+        fake_ytdlp: Any,
+        tmp_path: Path,
+    ) -> None:
+        fake_ytdlp(extension="mp4", content=b"drifted-content", container="mkv")
+        orphan_workspace = tmp_path / ".mediaforge-cli-download-orphan"
+        orphan_workspace.mkdir()
+        stale_file = orphan_workspace / "partial.bin"
+        stale_file.write_bytes(b"stale-content")
+        unrelated = tmp_path / "keep.txt"
+        unrelated.write_bytes(b"keep-me")
+        extraction = self.muxed_extraction("mp4")
+        selection = select_formats_by_id(extraction.formats, "18")
+
+        result = download_media(extraction, selection, output_dir=tmp_path)
+
+        assert result.primary_path == tmp_path.resolve() / "Example Video.mkv"
+        assert result.primary_path.read_bytes() == b"drifted-content"
+        assert stale_file.read_bytes() == b"stale-content"
+        assert unrelated.read_bytes() == b"keep-me"
+        assert set(tmp_path.resolve().iterdir()) == {
+            result.primary_path,
+            orphan_workspace,
+            unrelated,
+        }
 
 
 class TestInputValidation:

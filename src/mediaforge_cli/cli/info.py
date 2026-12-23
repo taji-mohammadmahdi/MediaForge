@@ -24,7 +24,7 @@ from mediaforge_cli.extraction import (
     MediaMetadata,
     extract_media,
 )
-from mediaforge_cli.formats import MediaFormat
+from mediaforge_cli.formats import MediaFormat, StreamLayout
 
 __all__ = ["add_parser", "render_media_info", "run"]
 
@@ -65,11 +65,12 @@ def _field(console: Console, label: str, value: object) -> None:
 
 
 def _format_type(fmt: MediaFormat) -> str:
-    if fmt.has_video and fmt.has_audio:
+    layout = fmt.stream_layout
+    if layout is StreamLayout.MUXED:
         return "video+audio"
-    if fmt.has_video:
+    if layout is StreamLayout.VIDEO_ONLY:
         return "video only"
-    if fmt.has_audio:
+    if layout is StreamLayout.AUDIO_ONLY:
         return "audio only"
     return "unknown"
 

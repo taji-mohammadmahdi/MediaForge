@@ -183,10 +183,12 @@ component:
   an `ExtractionResult`. Playlists and multi-item results are rejected with
   `UnsupportedURLError`. Only public network destinations are allowed:
   loopback, private, link-local, unique-local, unspecified, reserved,
-  multicast, special-use IPv4/IPv6 ranges, and IPv4-mapped/6to4/Teredo/NAT64
-  restricted IPv6 addresses, and localhost/internal hostnames are rejected;
-  hostnames are resolved and validated (with all DNS answers required to be
-  public) at the request boundary and connections are pinned to a vetted IP.
+  multicast, special-use IPv4/IPv6 ranges (including the RFC 6598 shared
+  address space `100.64.0.0/10` used for Carrier-Grade NAT/CGNAT), and
+  IPv4-mapped/6to4/Teredo/NAT64 restricted IPv6 addresses, and
+  localhost/internal hostnames are rejected; hostnames are resolved and
+  validated (with all DNS answers required to be public) at the request
+  boundary and connections are pinned to a vetted IP.
   Redirect destinations are validated before being followed. By default
   connections are direct and ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
   environment variables are ignored so destination pinning cannot be bypassed;
@@ -1793,6 +1795,23 @@ no duration, processing continues and progress is shown without a percentage.
   non-public addresses. Use a public URL, or pass an explicit trusted proxy
   with `proxy=`/`--proxy` when direct access is not possible; explicit proxy
   mode still validates target hostnames but cannot pin proxy-side DNS.
+- **Destination resolves to a CGNAT or other non-public address** — MediaForge
+  validates every resolved IP address, not just the hostname. `100.64.0.0/10`
+  is the RFC 6598 Shared Address Space reserved for Carrier-Grade NAT (CGNAT);
+  it is not publicly routable, so connections to it are blocked even when the
+  requested hostname is a well-known public site. This result does not prove
+  DNS interception: possible causes include DNS resolver configuration, VPN or
+  overlay-network settings, proxy configuration, ISP-level filtering or
+  interception, or local hosts configuration. Check which resolver is active
+  and how the hostname resolves (for example
+  `dig +short www.youtube.com A`, `dig +short www.youtube.com AAAA`,
+  `nslookup www.youtube.com`, or
+  `socket.getaddrinfo("www.youtube.com", 443, 0, socket.SOCK_STREAM)`), review
+  VPN and proxy configuration, and retry after correcting DNS or using a
+  trusted resolver that returns publicly routable addresses. An explicit
+  `proxy=`/`--proxy` still resolves and validates the target hostname locally,
+  so proxy mode alone does not bypass a non-public DNS answer. SSRF protection
+  is intentional and is not disabled or bypassed for well-known domains.
 - **Blocked download protocol** — downloads that would require an unverified
   external-process downloader (RTMP/RTMPE, live HLS, WebSocket fragments, or
   HLS fallback to FFmpeg) are rejected before an external process is spawned.

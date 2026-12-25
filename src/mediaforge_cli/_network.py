@@ -73,6 +73,7 @@ _INTERNAL_SUFFIXES = (
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _PROXY_SCHEMES = frozenset({"http", "socks4", "socks4a", "socks5", "socks5h"})
 _NAT64_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
+_CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 _SPECIAL_RESTRICTED_IPV4 = (
     ipaddress.IPv4Network("192.0.0.0/24"),
     ipaddress.IPv4Network("192.88.99.0/24"),
@@ -98,6 +99,12 @@ _SAFE_DOWNLOADERS = frozenset(
 )
 _HLS_WRAPPERS = frozenset({HlsFD, BunnyCdnFD, SoopVodFD})
 _DISABLED_YTDLP_FFMPEG = ""
+_NON_PUBLIC_DESTINATION_GUIDANCE = (
+    "MediaForge's SSRF protection blocks connections to non-public destinations. "
+    "This may be caused by DNS resolver configuration, VPN or proxy settings, "
+    "ISP-level filtering, or DNS interception. Check your DNS and network "
+    "configuration and retry."
+)
 
 
 class RestrictedNetworkError(RequestError):
@@ -188,6 +195,18 @@ def is_restricted_address(
 ) -> bool:
     """Return True when an address is not a suitable public web destination."""
     return _is_restricted_address(address)
+
+
+def _describe_non_public_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> str:
+    """Return a diagnostic explanation for a restricted address."""
+    if isinstance(address, ipaddress.IPv4Address) and address in _CGNAT_NETWORK:
+        return (
+            "this address is in the RFC 6598 shared address space used for "
+            "Carrier-Grade NAT (CGNAT), which is not a publicly routable destination"
+        )
+    return "this address is not a publicly routable destination"
 
 
 def _validate_public_hostname(
@@ -342,7 +361,8 @@ def resolve_and_validate_host(
         if is_restricted_address(literal):
             raise RestrictedNetworkError(
                 f"Blocked network destination: host {hostname!r} uses non-public "
-                f"address {literal}{_url_suffix(original_url)}"
+                f"address {literal}{_url_suffix(original_url)}: "
+                f"{_describe_non_public_address(literal)}"
             )
         host = str(literal)
     else:
@@ -380,7 +400,9 @@ def resolve_and_validate_host(
         if is_restricted_address(address):
             raise RestrictedNetworkError(
                 f"Blocked network destination: host {hostname!r} resolved to "
-                f"non-public address {address}{_url_suffix(original_url)}"
+                f"non-public address {address}{_url_suffix(original_url)}: "
+                f"{_describe_non_public_address(address)}. "
+                f"{_NON_PUBLIC_DESTINATION_GUIDANCE}"
             )
         validated.append(info)
     return validated

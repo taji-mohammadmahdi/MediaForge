@@ -32,6 +32,7 @@ from mediaforge_cli._network import (
     validate_public_url,
     validate_transport_url,
 )
+from mediaforge_cli.cli import main as cli_main
 from mediaforge_cli.errors import InvalidURLError, NetworkError
 from mediaforge_cli.extraction import (
     ExtractionResult,
@@ -560,6 +561,190 @@ class TestHostnameResolutionBoundary:
 
         with pytest.raises(_network.RestrictedNetworkError, match="non-public"):
             resolve_and_validate_host("ipv6.example", 443)
+
+
+class TestBlockedDestinationDiagnostics:
+    @pytest.mark.parametrize(
+        ("address", "expected"),
+        [
+            ("100.63.255.255", False),
+            ("100.64.0.0", True),
+            ("100.64.0.181", True),
+            ("100.127.255.255", True),
+            ("100.128.0.0", False),
+        ],
+    )
+    def test_cgnat_boundaries_remain_restricted(self, address: str, expected: bool) -> None:
+        assert is_restricted_address(ipaddress.ip_address(address)) is expected
+
+    def test_reported_cgnat_literal_url_remains_rejected(self) -> None:
+        with pytest.raises(InvalidURLError) as excinfo:
+            validate_media_url("http://100.64.0.181/video")
+
+        message = str(excinfo.value)
+        assert "100.64.0.181" in message
+        assert "not a public network destination" in message
+
+    def test_literal_cgnat_resolution_explains_shared_address_space(self) -> None:
+        with pytest.raises(_network.RestrictedNetworkError) as excinfo:
+            resolve_and_validate_host("100.64.0.181", 443)
+
+        message = str(excinfo.value)
+        assert "Blocked network destination" in message
+        assert "100.64.0.181" in message
+        assert "RFC 6598" in message
+        assert "shared address space" in message
+        assert "Carrier-Grade NAT (CGNAT)" in message
+        assert "not a publicly routable destination" in message
+
+    def test_cgnat_dns_resolution_message_explains_shared_address_space(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls = _install_dns(monkeypatch, {"www.youtube.com": "100.64.0.181"})
+
+        with pytest.raises(_network.RestrictedNetworkError) as excinfo:
+            resolve_and_validate_host("www.youtube.com", 443)
+
+        message = str(excinfo.value)
+        assert "Blocked network destination" in message
+        assert "host 'www.youtube.com' resolved to non-public address 100.64.0.181" in message
+        assert "RFC 6598" in message
+        assert "shared address space" in message
+        assert "Carrier-Grade NAT (CGNAT)" in message
+        assert "not a publicly routable destination" in message
+        assert "SSRF protection" in message
+        assert "may be caused by" in message
+        assert "DNS resolver configuration" in message
+        assert "VPN or proxy settings" in message
+        assert "ISP-level filtering" in message
+        assert "DNS interception" in message
+        assert "Check your DNS and network configuration and retry" in message
+        assert any(host == "www.youtube.com" for host, _ in calls)
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "100.64.0.181",
+            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "fd00::1",
+        ],
+    )
+    def test_resolved_non_public_answers_remain_blocked_with_diagnostic(
+        self,
+        address: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _install_dns(monkeypatch, {"blocked.example": address})
+
+        with pytest.raises(_network.RestrictedNetworkError) as excinfo:
+            resolve_and_validate_host("blocked.example", 443)
+
+        message = str(excinfo.value)
+        assert "Blocked network destination" in message
+        assert f"non-public address {address}" in message
+        assert "not a publicly routable destination" in message
+        assert "SSRF protection" in message
+        assert "Check your DNS and network configuration and retry" in message
+
+    def test_private_dns_diagnostic_does_not_claim_cgnat(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _install_dns(monkeypatch, {"private.example": "10.0.0.1"})
+
+        with pytest.raises(_network.RestrictedNetworkError) as excinfo:
+            resolve_and_validate_host("private.example", 443)
+
+        message = str(excinfo.value)
+        assert "non-public address 10.0.0.1" in message
+        assert "not a publicly routable destination" in message
+        assert "SSRF protection" in message
+        assert "may be caused by" in message
+        assert "RFC 6598" not in message
+        assert "CGNAT" not in message
+
+    def test_mixed_public_and_cgnat_answers_remain_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _install_dns(monkeypatch, {"mixed.example": ["8.8.8.8", "100.64.0.181"]})
+
+        with pytest.raises(_network.RestrictedNetworkError) as excinfo:
+            resolve_and_validate_host("mixed.example", 443)
+
+        message = str(excinfo.value)
+        assert "mixed.example" in message
+        assert "100.64.0.181" in message
+        assert "RFC 6598" in message
+
+    def test_cgnat_resolution_through_extract_media_is_network_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _install_dns(monkeypatch, {"example.com": "100.64.0.181"})
+
+        with pytest.raises(NetworkError) as excinfo:
+            extract_media("https://example.com/video", socket_timeout=2.0)
+
+        error = excinfo.value
+        assert not isinstance(error, InvalidURLError)
+        message = str(error)
+        assert "Blocked network destination" in message
+        assert "host 'example.com' resolved to non-public address 100.64.0.181" in message
+        assert "RFC 6598" in message
+        assert "CGNAT" in message
+        assert "SSRF protection" in message
+        assert "Check your DNS and network configuration and retry" in message
+
+    def test_cli_info_reports_cgnat_diagnostic_and_exit_code(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _install_dns(monkeypatch, {"example.com": "100.64.0.181"})
+
+        assert cli_main(["info", "https://example.com/video", "--socket-timeout", "2"]) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        error_text = " ".join(captured.err.split())
+        assert "Error:" in error_text
+        assert "Blocked network destination" in error_text
+        assert "example.com" in error_text
+        assert "100.64.0.181" in error_text
+        assert "RFC 6598" in error_text
+        assert "CGNAT" in error_text
+        assert "SSRF protection" in error_text
+        assert "Check your DNS and network configuration and retry" in error_text
+
+    def test_cgnat_target_through_proxy_remains_blocked_before_connection(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _install_dns(monkeypatch, {"www.youtube.com": "100.64.0.181"})
+
+        def fail_socket(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("socket created despite blocked target")
+
+        monkeypatch.setattr(_network.socket, "socket", fail_socket)
+        options = {
+            "quiet": True,
+            "no_warnings": True,
+            "proxy": "http://127.0.0.1:3128",
+        }
+
+        with SecureYoutubeDL(options) as ydl:
+            with pytest.raises(_network.RestrictedNetworkError) as excinfo:
+                ydl.urlopen(Request("https://www.youtube.com/watch?v=abc"))
+
+        message = str(excinfo.value)
+        assert "host 'www.youtube.com' resolved to non-public address 100.64.0.181" in message
+        assert "for 'https://www.youtube.com/watch?v=abc'" in message
+        assert "RFC 6598" in message
+        assert "CGNAT" in message
 
 
 class TestRedirectBoundary:
